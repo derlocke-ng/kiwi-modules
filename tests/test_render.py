@@ -1793,6 +1793,57 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "kiwi", "federation-ask")) as f:
             self.assertEqual(f.read().split(), ["kiwi2", "internal", "10-8-0-0-16"])        # its own mesh, as the partner names it
 
+    def test_a_partners_values_are_its_own_characters_and_quoted_in_the_script(self):
+        """A partner's values come from its card, from someone else. The start script wrote its
+        endpoint into a command line as it was (2 Dec 2026): each value is quoted there now, and a
+        value with a character that is not its own is refused before anything is rendered."""
+        def start(partner, name="kiwi2"):
+            m = json.loads(json.dumps(MACHINES["gate"]))
+            m["master"].setdefault("vpn-server", {})["federation"] = {name: partner}
+            m["dns_records"] = RECORDS
+            with open(os.path.join(self.render("gate-fed-" + str(abs(hash(json.dumps([name, partner])))), m), "km-vpn-server", "start.sh")) as f:
+                return f.read()
+        def refused(partner, name="kiwi2"):
+            m = json.loads(json.dumps(MACHINES["gate"]))
+            m["master"].setdefault("vpn-server", {})["federation"] = {name: partner}
+            m["dns_records"] = RECORDS
+            TestRender.stack_of(self, m)
+        honest = start(self.PARTNER)
+        self.assertIn("endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25", honest)   # as it was
+        self.assertIn("# kiwi2: 10.10.0.0/16 at 198.51.100.9:51822", honest)
+        six = start(dict(self.PARTNER, endpoint="[2001:db8::7]:51822"))
+        self.assertIn("endpoint '[2001:db8::7]:51822' allowed-ips", six)                    # brackets are the shell's too
+        for field, value in (("endpoint", "198.51.100.9;touch /tmp/x"), ("endpoint", "198.51.100.9 x"), ("endpoint", "$(id)"),
+                             ("endpoint", "198.51.100.9\n"), ("public_key", self.PARTNER["public_key"] + ";id"),
+                             ("public_key", self.PARTNER["public_key"] + "\n"), ("mesh", "10.10.0.0/16;id"), ("mesh", "10.10.0.0/16\n"),
+                             ("domain", "internal;x"), ("domain", "internal\n"), ("dns", "10.10.0.1;server=/#/203.0.113.9"),
+                             ("dns", "10.10.0.1\n"), ("endpoint", 5)):
+            with self.assertRaises(KiwiError, msg=(field, value)) as e:
+                refused(dict(self.PARTNER, **{field: value}))
+            # (a line break in what Pi-hole's lines take breaks that part's compose file first: refused there)
+            self.assertRegex(str(e.exception), "holds a character that is not its own|rendered compose is not valid YAML", (field, value))
+        for name in ("kiwi 2", "kiwi2\n", "$(id)", "a;b"):
+            with self.assertRaises(KiwiError, msg=name) as e:
+                refused(self.PARTNER, name)
+            self.assertIn("holds a character that is not its own", str(e.exception))
+
+    def test_a_module_that_is_off_keeps_its_settings(self):
+        """A part with a setting of its own could not be switched off in a settings form: the list
+        was saved without it, its settings stayed in the file, and that was an error ("module paste
+        is not enabled here; add it to modules:"). They wait now. A key that is no module's stays one."""
+        for name in ("m1", "gate"):                                                         # a node and a master
+            m = json.loads(json.dumps(MACHINES[name]))
+            role = m["role"]
+            m[role] = dict(m[role], paste={"title": "Our pastes"})
+            self.assertNotIn("paste", m[role].get("modules") or [])
+            out = self.render(name + "-waiting", m)
+            with open(os.path.join(out, "stack.sh")) as f:
+                self.assertNotIn("paste", f.read())                                         # off, and nothing of it rendered
+        m[role]["no-such-thing"] = {"x": 1}
+        with self.assertRaises(KiwiError) as e:
+            TestRender.stack_of(self, m)
+        self.assertIn("unknown key(s): no-such-thing", str(e.exception))
+
     def test_a_partner_with_this_networks_mesh_and_domain_is_translated_at_the_link(self):
         """docs/design/federation.md in kiwi-server: seen here under another /16 and domain; the link's
         DNS translates its names, NETMAP its addresses, its answers go back over the link."""

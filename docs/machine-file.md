@@ -54,6 +54,9 @@ Everything else goes into a block named after the role, here `node:`.
   `auto_update`.
 - Each module's settings go into a block named after the module, for example
   `cloud:` or `reverse-proxy:`.
+- A block for a module that is off (not in the list) is kept and not used: its
+  settings wait until the module is on again. A block whose name is no
+  module's is an error.
 
 `kiwi-modules modules -v` prints every setting of every module with its
 default. `kiwi-modules profiles` prints the profiles and presets.
