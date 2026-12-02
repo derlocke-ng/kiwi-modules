@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.145.0 — a part that is off keeps its settings; a partner's values are quoted
+
+- **A module that is off keeps its settings.** A block for a module that is not in `modules:` was
+  an error ("module paste is not enabled here; add it to modules:"). A settings form that
+  switches a part off saves the list without it and leaves its settings: the file was refused,
+  so a part with a setting of its own could not be switched off. The settings now wait:
+  nothing of the module is rendered, and switched on again it has them. `host.waiting` names
+  such modules. A key that is no module's is an error as before.
+- **vpn-server**: a partner's values (its endpoint, link key, mesh, the addresses it comes from)
+  are quoted wherever they stand in a command of the start script; a partner's name stays on its
+  comment line. They come from the partner's card, from someone else, and the endpoint stood in
+  the `wg set` line as it was written. A value of the usual form renders as before.
+- **vpn-server, dns**: a partner whose name, endpoint, public_key, mesh, domain or dns holds a
+  character that is not its own is refused before anything is rendered.
+- A template test `whole`: the whole value matches and nothing follows it (`match` with a
+  pattern ending in `$` lets a line break at the end through).
+
 ## 0.144.0 — the network's accounts log in to its managed computers
 
 - **accounts**: Kanidm gets the groups `computers` (who may log in to the network's managed
