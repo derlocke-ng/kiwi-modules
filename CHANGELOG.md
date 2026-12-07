@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.152.1 — the timeout that works
+
+- **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
+  `net.netfilter.nf_conntrack_udp_timeout` to 3; answered flows keep 120 s). 0.152.0's nftables
+  `ct timeout` for the WireGuard port did not attach on the lab's Debian 13 master: a new flow still got
+  30 s. With the setting, a desktop whose tries had been tracked without the forward reached the
+  master again 20 s later. The nftables file of 0.152.0 is gone.
+
 ## 0.152.0 — a master's VPN server is heard again at once after a restart
 
 - **vpn-server: a WireGuard try that got no answer is forgotten after 2 s** (`kn-wg-conntrack.service`, an
