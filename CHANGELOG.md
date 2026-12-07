@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
+  docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
+  vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and
+  how fixes are announced. `.github/workflows/sbom.yml` attaches CycloneDX SBOMs made by Syft to each release:
+  one of the tree, and one of each of this repository's own images (tang, strfry, ejabberd, keepalived) at the
+  tag the modules use. `.github/workflows/image-scan.yml` scans those images with Trivy every Monday and after
+  an image is pushed; it only reports, to the run's summary and the Security tab. New actions are pinned to
+  commits. The changelog test now skips this "Unreleased" heading.
+
 ## 0.152.1 — the timeout that works
 
 - **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
