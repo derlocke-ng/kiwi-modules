@@ -298,6 +298,19 @@ class TestRender(unittest.TestCase):
         self.assertIn("relay_gate()", script)                                     # the gate of enrolled machines' addresses
         self.assertEqual(subprocess.run(["bash", "-n", start]).returncode, 0)
 
+    def test_a_node_whose_master_is_named_reads_the_resolved_config(self):
+        """gluetun takes only an address for the master. Where the client config names it (a dynamic DNS
+        name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
+        mounts that one. kiwi-server sets endpoint_named; without it nothing changes."""
+        node = json.loads(json.dumps(MACHINES["min"]))
+        with open(os.path.join(self.render("min-numbered", node), "docker-compose.yml")) as f:
+            self.assertIn("kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf", f.read())
+        node["node"]["vpn-client"] = dict(node["node"].get("vpn-client") or {}, endpoint_named=True)
+        with open(os.path.join(self.render("min-named", node), "docker-compose.yml")) as f:
+            text = f.read()
+        self.assertIn("kn-vpn-client/wg0.resolved.conf:/gluetun/wireguard/wg0.conf", text)
+        self.assertNotIn("kn-vpn-client/wg0.conf:/gluetun", text)
+
     def test_a_node_whose_master_has_a_standby_switches_its_tunnel(self):
         def files(out):
             return {os.path.relpath(os.path.join(d, f), out) for d, _ds, fs in os.walk(out) for f in fs}
@@ -2686,7 +2699,9 @@ class TestFederation(unittest.TestCase):
         self.assertIn("allow all;", report)
         self.assertIn("proxy_pass", report)
         # and so are a person's computer's, from any VPN group it is in (a pentest system's has no admin pages)
-        for where in ("location = /api/client-report", "location ^~ /api/client/"):
+        # and so are a machine's requests for the pieces it should run (kiwi-server's engine): signed with its
+        # key, the secrets among them sealed for it (the proxy answered 403, a lab, 7 Dec 2026)
+        for where in ("location = /api/client-report", "location ^~ /api/client/", "location ^~ /api/pieces/"):
             client = site[site.index(where):]
             client = client[:client.index("}")]
             self.assertIn("allow all;", client)
