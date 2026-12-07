@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.149.0 — game servers pause, the download station is kept, databases are dumped
+
+- **games: the servers pause while their worlds are read**, so a save in progress is never copied
+  half-written. A restore of a part whose folders have all moved from one kind of snapshot to the
+  other falls back to the older kind (worlds were read with the servers running before).
+- **downloader: a backup.** Transmission's and JDownloader's own folders always; the download
+  folder with `backup_downloads: true` (off: downloads can be large). The incomplete folder,
+  `*.part` files and JDownloader's logs and tmp stay out.
+- **backup: `before:` commands**, once per run before anything is read; one that fails marks the
+  run as failed (retried), the part's files are still stored. `dump_postgres CONTAINER` writes a
+  `pg_dumpall` (plain SQL, 0600) into the part's folder in the same snapshot: cloud, immich,
+  paperless, firefox-sync and btcpay use it, so a restore survives a PostgreSQL major version.
+
 ## 0.148.0 — a named master with a standby
 
 - **vpn-client: the switch to the standby reaches the VPN client of a node whose master is named.**
