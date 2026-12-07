@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.147.0 — a restore that empties nothing; backups that hold everything of a part
+
+- **backup: a restore puts back only what the snapshot holds.** A folder a part has had since the
+  snapshot (a Nextcloud share added later, a sign-up page's folder) was mounted with the others,
+  and `restic restore --delete` emptied it. Now it is left as it is and named; a snapshot that
+  holds none of a part's folders, or whose contents cannot be read, puts nothing back and says why.
+- **accounts and xmpp: the sign-up page's folder is in their backup** (the invite codes given out,
+  the requests waiting, its key to Kanidm).
+- **sftp: its own folder is in its backup** when it has no `sftp_dir` and no download station.
+
 ## 0.146.0 — a machine may fetch its pieces; a master that is named
 
 - **control: `/api/pieces/` is open to machines as `/api/report` is.** kiwi-server's engine lets
