@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.146.0 — a machine may fetch its pieces; a master that is named
+
+- **control: `/api/pieces/` is open to machines as `/api/report` is.** kiwi-server's engine lets
+  a machine fetch what it should run from the control node. The request is signed with the
+  machine's own key, the answer too, and the secrets among it are sealed for that machine, so
+  the proxy needs no login and no address rule for it. Without the rule the control node's own
+  proxy answered 403.
+- **vpn-client: `endpoint_named`.** gluetun takes only an address for the master in its
+  WireGuard config; with a name (a dynamic DNS name) a node's VPN client ended at once. For a
+  node whose client config names its master, kiwi-server sets `endpoint_named`, and the VPN
+  client mounts `wg0.resolved.conf`, which kiwi-stack 0.9.47 writes on the machine with the
+  name's address and keeps current. Without the setting nothing changes.
+
 ## 0.145.0 — a part that is off keeps its settings; a partner's values are quoted
 
 - **A module that is off keeps its settings.** A block for a module that is not in `modules:` was
