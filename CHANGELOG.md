@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.148.0 — a named master with a standby
+
+- **vpn-client: the switch to the standby reaches the VPN client of a node whose master is named.**
+  The client reads `wg0.resolved.conf` there; the switch wrote `wg0.conf` only and restarted the
+  client, which stayed on the master's address. Now kiwi-stack (0.9.48) writes the resolved config
+  from it and restarts the client.
+
 ## 0.147.0 — a restore that empties nothing; backups that hold everything of a part
 
 - **backup: a restore puts back only what the snapshot holds.** A folder a part has had since the
