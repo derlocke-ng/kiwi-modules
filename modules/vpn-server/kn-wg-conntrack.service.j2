@@ -1,0 +1,12 @@
+[Unit]
+Description=kiwi stack: a WireGuard try that got no answer is forgotten after 2 s (peers are heard again at once after the VPN server restarts)
+Before={{ container_prefix }}-vpn-server.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; nft -f {{ docker_dir }}/{{ container_prefix }}-vpn-server/wg-conntrack.nft'
+ExecStop=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; nft delete table inet kiwi_wg_ct 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target

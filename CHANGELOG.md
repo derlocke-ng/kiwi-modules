@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.152.0 — a master's VPN server is heard again at once after a restart
+
+- **vpn-server: a WireGuard try that got no answer is forgotten after 2 s** (`kn-wg-conntrack.service`, an
+  nftables table `kiwi_wg_ct` for the WireGuard port and the federation's). While the VPN server's container
+  was stopped, peers kept trying; their tries were tracked without the forward to the container and, renewed
+  every few seconds, never expired: the master no longer heard that peer after it ran again. In the lab a
+  desktop came back after 10 s with it, not at all in 3 minutes without. Answered flows keep their times.
+
 ## 0.151.0 — a master started again has its nodes back at once
 
 - **mesh: a packet to each master every 10 s** (`kn-mesh-watch.service`). A node behind a NAT sent
