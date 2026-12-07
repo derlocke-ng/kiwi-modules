@@ -1326,7 +1326,9 @@ esac
         self.assertIn('FREEZE[vault]="kn-vault"', script)
         self.assertIn('FROZEN[vault]="/home/user/docker/kn-vault:/source/home/user/docker/kn-vault"', script)
         self.assertIn('FREEZE[paperless]="kn-paperless-db"', script)
-        self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db"', script)
+        # (and its pg_dumpall, made before the backup, in the same snapshot: kiwi/backup/dumps/<part>)
+        self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db /home/user/docker/kiwi/backup/dumps/paperless:'
+                      '/source/home/user/docker/kiwi/backup/dumps/paperless"', script)
         self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
 
