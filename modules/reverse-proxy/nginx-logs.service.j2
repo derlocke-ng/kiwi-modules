@@ -1,8 +1,17 @@
 [Unit]
+{% if logs_kept %}
+Description=nginx's log files on {{ hostname }}, kept {{ logs_days | int }} days (fail2ban reads them)
+{% else %}
 Description=A day of nginx's log files on {{ hostname }} (fail2ban reads them)
+{% endif %}
 Documentation=https://github.com/derlocke-ng/kiwi-server
 
 [Service]
 Type=oneshot
+{% if logs_kept %}
+# kept {{ logs_days | int }} days (privacy.logs_days): copied aside and emptied in place, the oldest copy deleted
+ExecStart=/bin/sh {{ docker_dir }}/kiwi/nginx-logs.sh
+{% else %}
 # kept for a day: copied aside and emptied in place, nginx appends on (no reopen needed)
 ExecStart=/bin/sh -c 'cd {{ docker_dir }}/{{ container_prefix }}-nginx/log && for f in access.log error.log; do [ -f "$f" ] && cp -p "$f" "$f.1" && : > "$f"; done; true'
+{% endif %}

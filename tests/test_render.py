@@ -2247,6 +2247,85 @@ class TestFederation(unittest.TestCase):
         self.assertIn("/home/user/docker/km-nginx/log:/var/log/nginx:z", svcs["km-nginx"]["volumes"])
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "km-nginx-logs.timer")))
 
+    def test_the_logs_with_addresses_are_kept_as_many_days_as_set(self):
+        """kiwi-server's privacy.logs_days and privacy.dns_days arrive as reverse-proxy.logs_days,
+        fail2ban.logs_days and dns.query_days. Unset (0), every file is as it was; set, Pi-hole's
+        query log, nginx's log files and fail2ban's memory of banned addresses are kept that long."""
+        m = TestRender.public_hub(self)
+        m["master"] = dict(m["master"], modules=list(m["master"].get("modules") or
+                           ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"]) + ["fail2ban"])
+        f2b = os.path.join("km-fail2ban", "config", "fail2ban", "fail2ban.d", "kiwi.local")
+        kept = os.path.join("km-fail2ban", "init", "52-kiwi-kept")
+
+        def env(out):
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                return yaml.safe_load(f)["services"]["km-pihole"]["environment"]
+        out = self.render("hub-keep-as-ever", m)
+        self.assertFalse([e for e in env(out) if "maxDBdays" in e or "queryLogging" in e])
+        self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "nginx-logs.sh")))
+        self.assertIn("cp -p \"$f\" \"$f.1\"", read(out, "host-units/km-nginx-logs.service"))
+        self.assertFalse(os.path.exists(os.path.join(out, f2b)) or os.path.exists(os.path.join(out, kept)))
+
+        m["master"]["dns"] = dict(m["master"].get("dns") or {}, query_days=3)
+        m["master"]["reverse-proxy"] = dict(m["master"]["reverse-proxy"], logs_days=7)
+        m["master"]["fail2ban"] = {"logs_days": 7}
+        out = self.render("hub-keep-7", m)
+        self.assertIn("FTLCONF_database_maxDBdays=3", env(out))
+        self.assertIn("FTLCONF_dns_queryLogging=false", env(out))     # its text log would keep six days
+        self.assertIn("ExecStart=/bin/sh /home/user/docker/kiwi/nginx-logs.sh", read(out, "host-units/km-nginx-logs.service"))
+        self.assertIn("dbpurgeage = 7d", read(out, f2b))
+        self.assertIn("rotate 6\n", read(out, kept))
+        self.assertIn("    daily\n", read(out, kept))
+        r = subprocess.run(["bash", "-n", os.path.join(out, kept)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        # a longer query log keeps Pi-hole's text log; an own FTLCONF_ setting is the operator's
+        m["master"]["dns"]["query_days"] = 14
+        self.assertNotIn("FTLCONF_dns_queryLogging=false", env(self.render("hub-keep-14", m)))
+        m["master"]["dns"]["extra_env"] = {"FTLCONF_database_maxDBdays": "30"}
+        e = env(self.render("hub-keep-own", m))
+        self.assertIn("FTLCONF_database_maxDBdays=30", e)
+        self.assertNotIn("FTLCONF_database_maxDBdays=14", e)
+
+        # nginx's script: today's file emptied, copies shifted, none older than the days set
+        script = read(out, "kiwi/nginx-logs.sh")
+        logs = os.path.join(self.tmp, "nginx-log")
+        os.makedirs(logs)
+        r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "nginx-logs.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        run = os.path.join(self.tmp, "nginx-logs.sh")
+
+        def day(n, text):
+            with open(run, "w") as f:
+                f.write(script.replace("/home/user/docker/km-nginx/log", logs).replace("keep=6", "keep=%d" % (n - 1)))
+            for name in ("access.log", "error.log"):
+                with open(os.path.join(logs, name), "a") as f:
+                    f.write(text + "\n")
+            subprocess.run(["sh", run], check=True)
+        with open(os.path.join(logs, "access.log.12"), "w") as f:
+            f.write("left from a longer setting\n")
+        for d in range(1, 10):
+            day(7, "day %d" % d)
+        self.assertEqual(sorted(os.listdir(logs)), sorted(["access.log", "error.log"] + ["%s.log.%d" % (k, i)
+                                                          for k in ("access", "error") for i in range(1, 7)]))
+        self.assertEqual(read(logs, "access.log"), "")
+        self.assertEqual(read(logs, "access.log.1"), "day 9\n")
+        self.assertEqual(read(logs, "access.log.6"), "day 4\n")
+        day(2, "day 10")                    # shorter now: one copy beside today's
+        self.assertEqual(sorted(os.listdir(logs)), ["access.log", "access.log.1", "error.log", "error.log.1"])
+        self.assertEqual(read(logs, "error.log.1"), "day 10\n")
+        day(1, "day 11")                    # today's only
+        self.assertEqual(sorted(os.listdir(logs)), ["access.log", "error.log"])
+
+        # a number of days below 0 is refused
+        for part, key in (("dns", "query_days"), ("reverse-proxy", "logs_days"), ("fail2ban", "logs_days")):
+            bad = json.loads(json.dumps(m))
+            bad["master"][part] = dict(bad["master"].get(part) or {}, **{key: -1})
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertNotEqual(cli.main(["render", self.write("hub-bad-days", bad), "-o", os.path.join(self.tmp, "bad")]), 0)
+            self.assertIn("%s is a number of days" % key, err.getvalue())
+
     def test_every_wireguard_provider_of_gluetun_is_an_exit(self):
         def env(name, vc):
             m = json.loads(json.dumps(MACHINES["gate"]))
@@ -4027,7 +4106,8 @@ class TestVersion(unittest.TestCase):
         with open(os.path.join(ROOT, "kiwi.manifest")) as f:
             manifest = next(line.split("=", 1)[1].strip() for line in f if line.startswith("VERSION="))
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
-            changelog = next(line.split()[1] for line in f if line.startswith("## "))
+            # what is merged and not released yet waits above it, under "## Unreleased"
+            changelog = next(line.split()[1] for line in f if line.startswith("## ") and line.strip() != "## Unreleased")
         self.assertEqual(VERSION, manifest)
         self.assertEqual(VERSION, changelog)
 

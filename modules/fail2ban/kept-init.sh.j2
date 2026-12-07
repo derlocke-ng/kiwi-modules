@@ -1,0 +1,19 @@
+#!/usr/bin/with-contenv bash
+# kiwi-server: fail2ban's own log on {{ hostname }} names the addresses it banned. It is turned over every
+# day and kept {{ f2b_days }} days (privacy.logs_days), not every week and up to eight weeks as the image has it.
+# The same lines as the image's, but those two; written each time the container starts.
+cat > /etc/logrotate.d/fail2ban <<'KIWI'
+/config/log/fail2ban/fail2ban.log {
+    daily
+    rotate {{ f2b_days | int - 1 }}
+    missingok
+    compress
+    delaycompress
+    nodateext
+    postrotate
+        /usr/bin/fail2ban-client flushlogs 1>/dev/null || true
+    endscript
+    su abc abc
+}
+KIWI
+chmod 644 /etc/logrotate.d/fail2ban

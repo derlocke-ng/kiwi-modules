@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **How long logs with addresses are kept, in days** (kiwi-server's `privacy:` setting, proposal 1 of
+  its design `docs/design/compliance.md`). Three new settings, which kiwi-server fills in; `0`, the
+  default, renders every file as before, byte for byte.
+  - `dns.query_days`: Pi-hole's query log (`FTLCONF_database_maxDBdays`). Under 6 days its text log of
+    the queries (`pihole.log`, kept about six days by Pi-hole's own rotation) is not written either
+    (`FTLCONF_dns_queryLogging=false`). An `FTLCONF_` of the same name in `extra_env` wins.
+  - `reverse-proxy.logs_days`: nginx's log files on a machine with public sites. A script,
+    `kiwi/nginx-logs.sh`, shifts the daily copies and deletes the ones older than the days set, also
+    those left from a longer setting; `0` keeps today's file and yesterday's copy, as before.
+  - `fail2ban.logs_days`: what fail2ban remembers of banned addresses (`dbpurgeage` in
+    `fail2ban.d/kiwi.local`) and its own log, turned over daily instead of weekly (an init script
+    writes the container's logrotate file).
+  The journal of each machine is kiwi-server's to limit; with podman it holds the containers' output too.
+
 ## 0.152.1 — the timeout that works
 
 - **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
