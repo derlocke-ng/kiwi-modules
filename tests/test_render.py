@@ -368,6 +368,25 @@ class TestRender(unittest.TestCase):
         self.assertIn("the next return to the master waits 0 minutes", log)       # doubled (0 s checks here)
         with open(conf) as f:
             self.assertIn("Endpoint = 198.51.100.9:51820", f.read())
+        # a master that is named: the VPN client reads wg0.resolved.conf, which kiwi-stack writes from wg0.conf and
+        # restarts the client with: the switch has kiwi-stack do it, else the client stayed on the master's address
+        with open(os.path.join(t, "wg0.resolved.conf"), "w") as f:
+            f.write("[Peer]\nEndpoint = 198.51.100.9:51820\n")
+        with open(os.path.join(t, "bin", "kiwi-stack"), "w") as f:
+            f.write('#!/bin/bash\necho "$1 $(sed -n "s/^Endpoint *= *//p" "$KIWI_SWITCH_CONF")" >> "$T/log"\n')
+        os.chmod(os.path.join(t, "bin", "kiwi-stack"), 0o755)
+        for name in ("log", "n", "state"):
+            if os.path.exists(os.path.join(t, name)):
+                os.remove(os.path.join(t, name))
+        with open(os.path.join(t, "alive"), "w") as f:
+            f.write("198.51.100.9\n")
+        subprocess.run(["bash", path, "watch"], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"],
+                       T=t, KIWI_SWITCH_CONF=conf, KIWI_SWITCH_STATE=os.path.join(t, "state"), KIWI_SWITCH_EVERY="0",
+                       KIWI_STACK_BIN=os.path.join(t, "bin", "kiwi-stack")), capture_output=True, timeout=60)
+        with open(os.path.join(t, "log")) as f:
+            log = f.read()
+        self.assertEqual(re.findall(r"^endpoint (\S+)$", log, re.M)[:2], ["192.168.2.70:51820", "198.51.100.9:51820"], log)
+        self.assertEqual(re.findall(r"^restart (\S+)$", log, re.M), [], log)
 
     def test_vpn_false_never_drops_the_vpn_client_a_module_sends_its_traffic_through(self):
         """The downloader, the gateway and BTCPay leave through the VPN client: on a machine with no
