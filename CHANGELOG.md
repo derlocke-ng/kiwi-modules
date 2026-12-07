@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.150.0 — the mesh part: the machine's own WireGuard to each master
+
+- **mesh: a node's place on each master in use by the kernel's WireGuard** (kiwi-server's design
+  "two masters, both in use"). `kiwi/mesh.sh` writes systemd-networkd files per master
+  (`kiwi-mesh-a`, `kiwi-mesh-b`): the key and preshared key in files of their own, AllowedIPs and
+  the route only that master's range, from the machine's address there, so its own Internet stays
+  as it is; NetworkManager leaves the interfaces alone. `kn-mesh.service` runs it before the stack.
+  The ranges and the second master's config come from kiwi-server. Tried in its lab: a site on the
+  node reached by name through either master while the other was off.
+
 ## 0.149.0 — game servers pause, the download station is kept, databases are dumped
 
 - **games: the servers pause while their worlds are read**, so a save in progress is never copied
