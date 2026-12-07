@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.151.0 — a master started again has its nodes back at once
+
+- **mesh: a packet to each master every 10 s** (`kn-mesh-watch.service`). A node behind a NAT sent
+  keepalives only, which do not make WireGuard shake hands anew: a master whose VPN server started
+  again got the node back only at its next key renewal, more than a minute later in the lab. Now
+  within about 25 s. The ranges are read from the interfaces' routes.
+
 ## 0.150.0 — the mesh part: the machine's own WireGuard to each master
 
 - **mesh: a node's place on each master in use by the kernel's WireGuard** (kiwi-server's design
