@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **backup: restore tests that run by themselves** (`backup.restore_test: weekly`; the default
+  `off` changes nothing). Once a week one part's newest copy is restored into a scratch folder of its
+  own under `/var/tmp`, checked and deleted. The part's own data is never touched and nothing stops.
+  The test checks that restic read every file back, that as many bytes came back as the copy holds,
+  that the copy is not empty, and that a part's database dump (`pg_dumpall.sql`) is whole: its last
+  line says it is complete. A part that does not fit into `/var/tmp` (a tenth of the disk and 2 GiB
+  stay free) is read through with `restic dump` and not written. The parts take turns, the one tested
+  longest ago first; one that failed is tried again the next day. Each part's last result is a line
+  in `kiwi/backup/restore-test`, with counts and fixed words and without a file's name, for
+  kiwi-server's recovery report. `kn-backup-test.timer` asks every day, two hours after the backup;
+  `backup.sh test-due` decides. By hand: `kiwi/backup.sh restore-test [PART]`. Module version 1.2.0.
+  GDPR Art. 32(1)(d), BSI CON.3 (kiwi-server's `docs/design/compliance.md`, proposal 4).
+- An enum setting takes an unquoted `off`, `on`, `no` or `yes`, which YAML reads as false or true, as
+  the option it was written as.
+
 ## 0.152.1 — the timeout that works
 
 - **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
