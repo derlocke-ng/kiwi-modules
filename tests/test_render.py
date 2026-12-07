@@ -1321,8 +1321,12 @@ esac
         # a machine without public names has none to keep, and the backup would say so every night
         self.assertNotIn("letsencrypt", read(self.backup_node("backup8"), "kiwi/backup.sh"))
 
-    def test_a_backup_leaves_out_what_is_not_set_here(self):
+    def test_a_backup_holds_sftps_own_folder_and_leaves_out_the_downloads(self):
+        # without sftp_dir and without a download station, sftp serves a folder of its own: it is backed up
         out = self.backup_node("backup2", modules=("sftp",), sftp={"sftp_password": "x"})
+        self.assertIn('BULK[sftp]="/home/user/docker/sftp:/source/home/user/docker/sftp"', read(out, "kiwi/backup.sh"))
+        # with a download station it serves the downloads, which are not its own: left out
+        out = self.backup_node("backup2b", modules=("sftp", "downloader"), sftp={"sftp_password": "x"})
         self.assertIn('BULK[sftp]=""', read(out, "kiwi/backup.sh"))
 
     def test_a_restore_can_only_empty_the_folders_it_puts_back(self):
