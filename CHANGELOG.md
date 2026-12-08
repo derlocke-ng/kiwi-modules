@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **The VPN server sets the host's route of the mesh at each of its starts.** On a master the proxy and DNS
+  live in the VPN server's network namespace; restarted alone (by hand, after a crash, by an update) it took
+  its stack network and the host's route of the mesh with it, and the master reached no machine of the mesh
+  until the next start of the whole stack (lab, 8 Dec 2026: gate's own reports to the control node stopped).
+  The quadlet of the container the host routes the mesh through (the VPN server on a master, the VPN client
+  on a node) runs `kiwi-stack mesh-route` after each start (kiwi-stack 0.9.51). Only with the podman
+  runtime and only on the mesh.
+
 ## 0.158.0 — A VPN group reaches of the master only what it was given
 
 - **vpn-server: a group reaches of the master only what it was given.** Before, every group of the VPN reached
