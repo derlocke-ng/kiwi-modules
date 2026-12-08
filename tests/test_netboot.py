@@ -110,6 +110,7 @@ class TestNetbootServer(unittest.TestCase):
         self.assertIn("port=0", conf)                                       # no DNS
         self.assertIn("interface=enp1s0", conf)
         self.assertNotIn("dhcp-mac", conf)                                  # nobody waits: nobody is answered
+        self.assertIn("dhcp-ignore=tag:!install", conf)
         self.assertTrue(all("tag:chain" in ln or "tag:script" in ln for ln in conf.splitlines() if ln.startswith("pxe-service")))
         conf = self.nb.dnsmasq_conf("enp1s0", "10.81.0.10", net, 8067, [MAC])
         self.assertIn("dhcp-mac=set:install,%s" % MAC, conf)

@@ -144,6 +144,9 @@ def dnsmasq_conf(interface, address, network, port, macs, tftp=TFTP):
          "dhcp-userclass=set:ipxe,iPXE",
          "dhcp-match=set:ipxe,175"]
     L += ["dhcp-mac=set:install,%s" % m for m in macs]
+    # everybody else gets no answer at all: without this, dnsmasq offered every PXE client of the LAN an empty
+    # boot menu (UEFI firmware said "Remote boot cancelled", iPXE "Nothing to boot")
+    L += ["dhcp-ignore=tag:!install"]
     L += ["tag-if=set:chain,tag:install,tag:!ipxe",
           "tag-if=set:script,tag:install,tag:ipxe"]
     for csa in ("x86PC", "X86-64_EFI", "BC_EFI"):
