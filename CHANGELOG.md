@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.157.0 — Titles and help follow the word list
 
 - **Titles and help follow the word list** (kiwi-server's naming round of 8 Dec 2026): titles say what runs, in
   the standard term — *DNS server (Pi-hole)*, *Reverse proxy (nginx)*, *Tang server (NBDE)*, *Virtual IP (VRRP)*,
