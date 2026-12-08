@@ -16,6 +16,11 @@
   GDPR Art. 32(1)(d), BSI CON.3 (kiwi-server's `docs/design/compliance.md`, proposal 4).
 - An enum setting takes an unquoted `off`, `on`, `no` or `yes`, which YAML reads as false or true, as
   the option it was written as.
+## 0.152.2 — fail2ban reads Nextcloud's log where it is
+
+- **cloud: fail2ban reads Nextcloud's log where it is.** The jail followed `/mnt/ncdata/nextcloud.log`;
+  Nextcloud AIO writes `/var/www/html/data/nextcloud.log` (its entrypoint sets `logfile` there), so no
+  wrong login was ever seen.
 
 ## 0.152.1 — the timeout that works
 
