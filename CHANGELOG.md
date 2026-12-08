@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.159.0 — The VPN server sets the host's route of the mesh at each start
 
 - **The VPN server sets the host's route of the mesh at each of its starts.** On a master the proxy and DNS
   live in the VPN server's network namespace; restarted alone (by hand, after a crash, by an update) it took
