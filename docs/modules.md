@@ -51,7 +51,7 @@ choose; nothing that keeps data does by default.
 | `onion` | master, node | Sites of the machine as Tor hidden services, for people who are not on the VPN. Tor shares the VPN client's network: it leaves at the master, never through the machine's own connection. |
 | `fail2ban` | master, node | Bans addresses that keep failing to log in: over SSH, and at public sites, where each app says what a wrong login looks like in its log. Never a visitor for loading a page, never the network's own addresses. Comes by itself with a node whose sites strangers reach. |
 | `portainer` | master, node | Portainer CE, a web page for the containers on the machine. |
-| `backup` | master, node | Saves the machine's data with restic, encrypted, to a node that runs `backup-server`, every night. |
+| `backup` | master, node | Saves the machine's data with restic, encrypted, to a node that runs `backup-server`, every night. With `restore_test: weekly` it also tests a restore of one part each week. |
 | `backup-server` | node | Stores the backups of other machines: restic's REST server behind the reverse proxy. |
 | `cache` | node | Keeps container images and Debian packages that the machines on the LAN would each fetch from the Internet. |
 | `cloud` | node | Nextcloud, from the containers of the AIO project without its master container. `company: true` keeps what a company's tax documents need (see below). |

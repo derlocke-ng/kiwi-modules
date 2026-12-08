@@ -37,6 +37,28 @@
   read when it started, so two units setting values at once lose one of them.
   `kn-cloud-retention.service` and `kn-cloud-accounts.service` take turns (`flock` on
   `/run/kn-cloud-config.lock`).
+- **backup: restore tests that run by themselves** (`backup.restore_test: weekly`; the default
+  `off` changes nothing). Once a week one part's newest copy is restored into a scratch folder of its
+  own under `/var/tmp`, checked and deleted. The part's own data is never touched and nothing stops.
+  The test checks that restic read every file back, that as many bytes came back as the copy holds,
+  that the copy is not empty, and that a part's database dump (`pg_dumpall.sql`) is whole: its last
+  line says it is complete. The machine keeps a twentieth of its disk free for its own work (at least
+  1 GiB, at most 10 GiB). A part that does not fit is read through with `restic dump` and not written;
+  a database part that does not fit is noted as not tested, which is no failure. restic's own lock is
+  taken, so a prune from home waits for the test. The parts take turns, the one tested longest ago
+  first; one that failed is tried again the next day. A test holds the backup's lock from start to
+  end: it runs only after the machine's first backup of its own (a rebuilt machine restores first, a
+  master in RAM never tests at boot), waits up to six hours for a backup or a restore that runs, and
+  is stopped by one that starts (a test started by hand is not; the backup then says so). A test that
+  missed its turn so is noted in `kiwi/backup/restore-test.missed`. A stopped test's scratch folder
+  goes at once (`ExecStopPost`, 30 minutes to delete a big one), and leftovers go first thing at the
+  next test. Each part's last result is a line in `kiwi/backup/restore-test`, with counts and fixed
+  words and without a file's name, for kiwi-server's recovery report. `kn-backup-test.timer` asks every
+  day, two hours after the backup; `backup.sh test-due` decides. By hand: `kiwi/backup.sh restore-test
+  [PART]`. Module version 1.2.0. GDPR Art. 32(1)(d), BSI CON.3 (kiwi-server's
+  `docs/design/compliance.md`, proposal 4).
+- An enum setting takes an unquoted `off`, `on`, `no` or `yes`, which YAML reads as false or true, as
+  the option it was written as.
 
 ## 0.152.2 — fail2ban reads Nextcloud's log where it is
 
