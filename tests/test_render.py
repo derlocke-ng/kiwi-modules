@@ -4,6 +4,7 @@ fleet there and from a machine file here, must give the same bytes (the
 secrets derive from the same seed). Run: python3 -m unittest discover -s tests
 """
 import base64
+import calendar
 import contextlib
 import difflib
 import hashlib
@@ -1162,6 +1163,178 @@ esac
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-talk.service")))
         self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "cloud-talk.sh")))
 
+    def test_a_company_nextcloud_keeps_its_records(self):
+        """GoBD Rz. 107-111 and 134 (kiwi-server's docs/design/compliance.md, proposal 7): `company`
+        turns the audit log on, keeps file versions and deleted files ten years, the activity 90 days,
+        rotates the logs at 100 MB and leaves end-to-end encryption out. A setting of its own changes
+        one value of that."""
+        out = self.render("rec1", self.folders_data(company=True))
+        script = read(out, "kiwi/cloud-retention.sh")
+        for line in ('system versions_retention_obligation "3650, 3650"', 'system trashbin_retention_obligation "3650, 3650"',
+                     "system activity_expire_days 90 integer", "system log_rotate_size 104857600 integer",
+                     "occ_set app:enable admin_audit", "occ_set app:disable end_to_end_encryption"):
+            self.assertIn(line, script)
+        self.assertIn("kiwi/cloud-retention.sh", read(out, "host-units/kn-cloud-retention.service"))
+        apps = re.search(r"STARTUP_APPS=(.*)", read(out, "docker-compose.yml")).group(1).split()
+        self.assertEqual(apps, ["deck", "twofactor_totp", "tasks", "calendar", "contacts", "notes"])
+        # the rest of a list of one's own stays as it is
+        out = self.render("rec2", self.folders_data(company=True, versions_keep_days=365, log_rotate_mb=20,
+                                                    startup_apps="deck end_to_end_encryption -dashboard"))
+        script = read(out, "kiwi/cloud-retention.sh")
+        self.assertIn('system versions_retention_obligation "365, 365"', script)
+        self.assertIn('system trashbin_retention_obligation "3650, 3650"', script)
+        self.assertIn("system log_rotate_size 20971520 integer", script)
+        self.assertIn("STARTUP_APPS=deck -dashboard\n", read(out, "docker-compose.yml"))
+
+    def test_a_retention_setting_without_company_changes_only_its_value(self):
+        out = self.render("rec3", self.folders_data(audit_log=True, activity_keep_days=14))
+        script = read(out, "kiwi/cloud-retention.sh")
+        self.assertIn("occ_set app:enable admin_audit", script)
+        self.assertIn("system activity_expire_days 14 integer", script)
+        for other in ("versions_retention_obligation", "trashbin_retention_obligation", "log_rotate_size", "end_to_end_encryption"):
+            self.assertNotIn(other, script)
+        self.assertIn("STARTUP_APPS=deck twofactor_totp tasks calendar contacts notes end_to_end_encryption\n",
+                      read(out, "docker-compose.yml"))
+
+    def test_without_the_retention_settings_nextcloud_keeps_its_own_values(self):
+        out = self.render("rec4", SH3)
+        self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-retention.service")))
+        self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "cloud-retention.sh")))
+        self.assertIn("STARTUP_APPS=deck twofactor_totp tasks calendar contacts notes end_to_end_encryption\n",
+                      read(out, "docker-compose.yml"))
+
+    def test_a_retention_below_zero_is_refused(self):
+        for key in ("versions_keep_days", "trash_keep_days", "activity_keep_days", "log_rotate_mb"):
+            self.assertIn("0 or more", self.folders_refusal(**{key: -1}), key)
+
+    def test_the_retention_script_sets_each_value_once(self):
+        """Run against a stand-in for the container runtime, occ and flock, with Nextcloud's values as
+        files and its app data as a folder: a new Nextcloud as AIO's start script leaves it, then the
+        same again (nothing is written), then end-to-end encryption on again with a key, and with no
+        answer about keys (the app stays)."""
+        out = self.render("rec5", self.folders_data(company=True))
+        script = os.path.join(out, "kiwi", "cloud-retention.sh")
+        rt = "podman" if "podman exec" in read(out, "kiwi/cloud-retention.sh") else "docker"
+        state, bin_dir = os.path.join(self.tmp, "nc-state"), os.path.join(self.tmp, "nc-bin")
+        appdata = os.path.join(state, "ncdata", "appdata_oc1a2b3c")
+        for d in ("system", "app", os.path.join(appdata, "end_to_end_encryption", "public-keys")):
+            os.makedirs(os.path.join(state, d))
+        os.makedirs(bin_dir)
+
+        def put(where, key, value):
+            with open(os.path.join(state, where, key), "w") as f:
+                f.write(value)
+        for key, value in (("versions_retention_obligation", "auto, 30"), ("trashbin_retention_obligation", "auto, 30"),
+                           ("activity_expire_days", "30"), ("log_rotate_size", "10485760"),
+                           ("logfile_audit", "/var/www/html/data/audit.log"), ("instanceid", "oc1a2b3c"),
+                           ("datadirectory", os.path.join(state, "ncdata"))):
+            put("system", key, value)
+        with open(os.path.join(state, "enabled"), "w") as f:
+            f.write("files\nend_to_end_encryption\n")
+        with open(os.path.join(bin_dir, "flock"), "w") as f:
+            f.write(r"""#!/bin/bash
+while [[ $1 == -* ]]; do [[ $1 == -w ]] && shift; shift; done
+echo "$1" >> "$STATE/locks"; shift
+LOCKED=1 exec "$@"
+""")
+        with open(os.path.join(bin_dir, rt), "w") as f:
+            f.write(r"""#!/bin/bash
+[[ $1 == exec ]] && shift
+[[ $1 == --user ]] && shift 2
+shift                                                   # the container
+case "$1" in
+  nc) exit 0 ;;                                         # PHP answers: the start script is through
+  sh) [[ -e $STATE/exec-fails ]] && exit 125; exec "$@" ;;   # the key check, here on the stand-in's folder
+  php) shift 2 ;;                                       # php /var/www/html/occ
+esac
+cmd=$1; shift
+args=(); value=; type=
+for a in "$@"; do
+  case "$a" in --value=*) value=${a#--value=} ;; --type=*) type=${a#--type=} ;; --output=*) ;; *) args+=("$a") ;; esac
+done
+key=$(IFS=.; echo "${args[*]}")
+locked=; [[ -n $LOCKED ]] || locked=" (unlocked)"
+case "$cmd" in
+  status) echo '{"installed":true,"version":"32.0.2.2","maintenance":false,"needsDbUpgrade":false}' ;;
+  app:list)
+    en=$(sed 's/.*/"&":"1.0"/' "$STATE/enabled" | paste -sd, -)
+    dis='"weather_status":"1.0"'; grep -qx admin_audit "$STATE/enabled" || dis+=',"admin_audit":"1.0"'
+    printf '{"enabled":{%s},"disabled":{%s}}\n' "$en" "$dis" ;;
+  app:enable) echo "${args[0]}" >> "$STATE/enabled"; echo "app:enable ${args[0]}$locked" >> "$STATE/log" ;;
+  app:disable) grep -vx "${args[0]}" "$STATE/enabled" > "$STATE/left"; mv "$STATE/left" "$STATE/enabled"
+               echo "app:disable ${args[0]}$locked" >> "$STATE/log" ;;
+  config:system:get) [[ -e $STATE/system/$key ]] && cat "$STATE/system/$key" ;;
+  config:system:set)
+    if [[ $key == log.condition.apps.* ]]; then printf '["%s"]' "$value" > "$STATE/system/log.condition.apps"
+    else printf '%s' "$value" > "$STATE/system/$key"; fi
+    echo "system $key=$value${type:+ ($type)}$locked" >> "$STATE/log" ;;
+  config:app:get) [[ -e $STATE/app/$key ]] && cat "$STATE/app/$key" ;;
+  config:app:set) printf '%s' "$value" > "$STATE/app/$key"; echo "app $key=$value$locked" >> "$STATE/log" ;;
+esac
+""")
+        for name in ("flock", rt):
+            os.chmod(os.path.join(bin_dir, name), 0o755)
+        env = dict(os.environ, PATH=bin_dir + ":" + os.environ["PATH"], STATE=state)
+
+        def run():
+            r = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            if not os.path.exists(os.path.join(state, "log")):
+                return [], r.stdout
+            with open(os.path.join(state, "log")) as f:
+                return f.read().splitlines(), r.stdout
+
+        def e2e_on():
+            with open(os.path.join(state, "enabled"), "a") as f:
+                f.write("end_to_end_encryption\n")
+        log, said = run()
+        self.assertEqual(log, ["app:enable admin_audit", "system log.condition.apps.0=admin_audit",
+                               "app admin_audit.logfile=/var/www/html/data/audit.log",
+                               "system versions_retention_obligation=3650, 3650", "system trashbin_retention_obligation=3650, 3650",
+                               "system activity_expire_days=90 (integer)", "system log_rotate_size=104857600 (integer)",
+                               "app:disable end_to_end_encryption"], "every write under the lock")
+        self.assertIn("end-to-end encryption is off", said)
+        with open(os.path.join(state, "locks")) as f:
+            self.assertEqual(set(f.read().split()), {"/run/kn-cloud-config.lock"})
+        # again: everything is in place, nothing is written
+        self.assertEqual(run(), (log, ""))
+        # someone keeps a key in end-to-end encryption: the app stays, and the log says why
+        e2e_on()
+        open(os.path.join(appdata, "end_to_end_encryption", "public-keys", "alex.public.key"), "w").close()
+        again, said = run()
+        self.assertEqual(again, log)
+        self.assertIn("end-to-end encryption stays on: people keep keys", said)
+        # no answer about keys: the app stays, whatever went wrong
+        os.remove(os.path.join(appdata, "end_to_end_encryption", "public-keys", "alex.public.key"))
+        for doubt in ("exec-fails", "system/instanceid", "system/datadirectory", "ncdata/appdata_oc1a2b3c"):
+            path = os.path.join(state, doubt)
+            if doubt == "exec-fails":
+                open(path, "w").close()
+            elif os.path.isdir(path):
+                os.rename(path, path + ".away")
+            else:
+                os.rename(path, path + ".away")
+            again, said = run()
+            self.assertEqual(again, log, doubt)
+            self.assertIn("could not be read", said, doubt)
+            if doubt == "exec-fails":
+                os.remove(path)
+            else:
+                os.rename(path + ".away", path)
+        # all in place again, and still no key: now it goes
+        again, said = run()
+        self.assertEqual(again, log + ["app:disable end_to_end_encryption"])
+
+    def test_both_cloud_units_take_turns_writing_nextclouds_config(self):
+        """occ writes the whole config.php from what it read when it started: two units setting
+        values at once would lose one. The sign-in set-up and the retention take the same lock."""
+        out = self.render("rec6", self.folders_data(company=True, accounts_client="nextcloud-sh3",
+                                                    accounts_issuer="https://id.sh3.home/oauth2/openid/nextcloud-sh3",
+                                                    accounts_secret="golden-accounts-secret"))
+        for script in ("cloud-accounts.sh", "cloud-retention.sh"):
+            self.assertIn("occ_set() { flock -w 600 /run/kn-cloud-config.lock ", read(out, "kiwi/" + script), script)
+        self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
+
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-folders.service")))
@@ -1294,6 +1467,255 @@ esac
         self.assertEqual(pick("2026-11-10T10:00:00Z"), "https://a.home bbbbbbbb")
         self.assertEqual(pick("2026-11-10T08:45:00Z"), "https://b.home cccccccc")
         self.assertEqual(pick("2026-11-10T07:00:00Z"), "")
+
+    def test_a_restore_test_runs_once_a_week_when_it_is_turned_on(self):
+        out = self.backup_node("rt1", backup={"server": "https://backup.lychee.home", "restore_test": "weekly", "at": "23:30"})
+        timer = read(out, "host-units/kn-backup-test.timer")
+        self.assertIn("OnCalendar=*-*-* 01:30:00", timer)               # two hours after the backup, every day
+        unit = read(out, "host-units/kn-backup-test.service")
+        self.assertIn("backup.sh test-due", unit)                       # it asks whether a test is due
+        self.assertIn("backup.sh restore-test", unit)
+        self.assertIn("SuccessExitStatus=2", unit)                      # a fault found is its result, not a failed unit
+        self.assertIn("backup.sh test-clean", unit)                     # a test stopped half way leaves nothing
+        self.assertIn("TimeoutStopSec=30min", unit)
+        for i, off in enumerate(({}, {"restore_test": "off"}, {"restore_test": False})):     # off unquoted is YAML's false
+            units = os.listdir(os.path.join(self.backup_node("rt2%d" % i, backup=dict({"server": "https://backup.lychee.home"}, **off)),
+                                            "host-units"))
+            self.assertEqual(sorted(units), ["kn-backup.service", "kn-backup.timer"], off)
+        node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
+        node.update(modules=["vpn-client", "reverse-proxy", "vault", "backup"],
+                    backup={"server": "https://backup.lychee.home", "restore_test": "daily"})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertNotEqual(cli.main(["render", self.write("rt3", dict(SH3, node=node)), "-o", os.path.join(self.tmp, "rt3")]), 0)
+        self.assertIn("restore_test must be one of off, weekly", err.getvalue())
+
+    def restore_test(self, body, src, **env):
+        """backup.sh's restore test with restic, the newest snapshot, df and systemctl stubbed: the server
+        holds src/<module>-<kind>/, a snapshot's tree; the disk has 100 GiB free (TIGHT: none). restic
+        notes in DIR/log what it was asked without a lock, and whether lock 9 was held then. Returns
+        (rc, out, err, the result's lines, dir)."""
+        if not getattr(self, "backup_script", None):
+            self.backup_script = read(self.backup_node("rt9", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
+        script = self.backup_script
+        region = script[script.index("# ---- the restore test"):script.index('exec 9>"$DIR/lock"')]
+        name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        d = os.path.join(self.tmp, "state")
+        place = os.path.join(self.tmp, "place")
+        os.makedirs(d, exist_ok=True)
+        os.makedirs(place, exist_ok=True)
+        prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault cloud wg)\ndeclare -A FROZEN BULK NO_RESTORE\n"
+                'FROZEN[vault]="/v:/source/v"; BULK[vault]=""; NO_RESTORE[vault]=""\n'
+                'FROZEN[cloud]="cloud_db:/volume/cloud_db $DIR/dumps/cloud:/source$DIR/dumps/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
+                'FROZEN[wg]="/wg:/source/wg"; BULK[wg]=""; NO_RESTORE[wg]="it carries the mesh"\n'
+                "TARGETS=(https://backup.lychee.home)\nTARGET=${TARGETS[0]}\nASK_LIMIT=3m\n" % shlex.quote(d)
+                + name + "\n" + region +
+                "TEST_PLACE=%s\nSRC=%s\nexec 9>\"$DIR/lock\"\n" % (shlex.quote(place), shlex.quote(src)) +
+                r"""
+freshest_of() { [[ -d $SRC/$1-$2 ]] && echo "https://backup.lychee.home $1-$2"; }
+restic() {
+    local mounts=()
+    while [[ $1 != -- ]]; do mounts+=("$1"); shift; done
+    shift
+    local nolock=''
+    [[ ${1:-} == --no-lock ]] && { nolock=1; shift; }
+    [[ -z ${DOWN:-} ]] || return 1
+    if [[ $1 == stats || $1 == restore || $1 == dump ]]; then
+        [[ -z $nolock ]] || echo "$1 without a lock" >> "$DIR/log"
+        flock -n "$DIR/lock" true && echo "$1 while lock 9 is free" >> "$DIR/log"
+        [[ -f $DIR/test-running ]] || echo "$1 without test-running" >> "$DIR/log"
+    fi
+    case $1 in
+        cat) return 0 ;;
+        snapshots) printf '[{"time":"2026-12-06T03:00:00Z","short_id":"%s"}]\n' "$3" ;;
+        stats) local id=${*: -1}
+               printf '{"total_size":%s,"total_file_count":%s,"snapshots_count":1}\n' \
+                   "${CLAIM:-$(find "$SRC/$id" -type f -printf '%s\n' | awk '{s += $1} END {print s + 0}')}" "$(find "$SRC/$id" | wc -l)" ;;
+        restore) [[ -z ${BROKEN:-} ]] || return 1
+                 [[ -z ${SLOW:-} ]] || sleep 2
+                 cp -a "$SRC/$2/." "${mounts[0]%%:*}/" ;;
+        dump) tar -cf - -C "$SRC/$4" . ;;
+    esac
+}
+df() { if [[ -n ${TIGHT:-} ]]; then printf 'h\nx 1000 0 1 100%% /\n'; else printf 'h\nx 104857600 0 104857600 0%% /\n'; fi; }
+systemctl() {
+    case $1 in
+        is-active) [[ -n ${ACTIVE:-} ]] ;;
+        stop) echo "systemctl stop $2" >> "$DIR/log"; kill "$HOLDER"; wait "$HOLDER" 2>/dev/null; return 0 ;;
+    esac
+}
+trap 'test_clean' EXIT
+""" + body)
+        r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True, env=dict(os.environ, **env))
+        res = os.path.join(d, "restore-test")
+        lines = read(d, "restore-test").splitlines() if os.path.exists(res) else []
+        self.assertEqual(os.listdir(place), [], "the scratch folder is deleted")
+        return r.returncode, r.stdout, r.stderr, lines, d
+
+    def server_with(self, dump_end=True):
+        """What a backup server holds of vault and cloud: cloud's database, its dump and a person's file."""
+        src = os.path.join(self.tmp, "src")
+        shutil.rmtree(src, ignore_errors=True)
+        d = os.path.join(self.tmp, "state")
+        def write(p, text):
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(text)
+        write(os.path.join(src, "vault-frozen/source/v/db.sqlite3"), "v" * 100)
+        write(os.path.join(src, "cloud-frozen/volume/cloud_db/PG_VERSION"), "16\n")
+        dump = "--\n-- PostgreSQL database cluster dump\n--\n\nSET default_transaction_read_only = off;\n" + "x\n" * 50
+        if dump_end:
+            dump += "--\n-- PostgreSQL database cluster dump complete\n--\n\n"
+        write(os.path.join(src, "cloud-frozen/source" + d + "/dumps/cloud/pg_dumpall.sql"), dump)
+        write(os.path.join(src, "cloud-bulk/source/data/anna/Steuer 2025 geheim.pdf"), "p" * 5000)
+        return src
+
+    def test_a_restore_test_restores_a_modules_newest_copy_beside_its_data_and_checks_it(self):
+        src = self.server_with()
+        rc, out, err, lines, d = self.restore_test('restore_test vault; echo "rc=$?"; restore_test cloud; echo "rc=$?"', src)
+        self.assertIn("rc=0\n", out, err)
+        self.assertEqual(out.count("rc=0"), 2, err)
+        by = {x.split()[1]: x.split() for x in lines}
+        t = int(time.time())
+        self.assertLessEqual(abs(int(by["vault"][0]) - t), 60)
+        # TESTED MODULE ok FAILS SNAPSHOT-TIME IDS SERVER FILES BYTES HOW DUMP
+        self.assertEqual(by["vault"][1:], ["vault", "ok", "0", str(calendar.timegm((2026, 12, 6, 3, 0, 0))),
+                                           "vault-frozen", "backup.lychee.home", "1", "100", "restored", "-"])
+        self.assertEqual(by["cloud"][2:4] + by["cloud"][5:], ["ok", "0", "cloud-frozen,cloud-bulk", "backup.lychee.home", "3",
+                                                              str(3 + len(read(src, "cloud-frozen/source" + d + "/dumps/cloud/pg_dumpall.sql")) + 5000),
+                                                              "restored", "whole"])
+        self.assertNotIn("Steuer", out + err + "\n".join(lines))           # no file's name, anywhere
+        self.assertNotIn("anna", out + err + "\n".join(lines))
+        # a module this machine does not restore, or does not have
+        rc, _o, err, _l, _d = self.restore_test("restore_test wg", src)
+        self.assertEqual(rc, 1)
+        self.assertIn("wg is not restored from here", err)
+        rc, _o, err, _l, _d = self.restore_test("restore_test 'x$(id)'", src)
+        self.assertEqual(rc, 1)
+
+    def test_a_restore_test_says_what_failed(self):
+        def failed(src, module="cloud", **env):
+            shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+            rc, out, err, lines, _d = self.restore_test("restore_test %s" % module, src, **env)
+            self.assertEqual(rc, 2, out + err)
+            line = next(x for x in lines if x.split()[1] == module).split(" ", 11)
+            self.assertEqual(line[2:4], ["failed", "1"])
+            self.assertNotIn("Steuer", out + err + "\n".join(lines))
+            return line[11]
+        self.assertEqual(failed(self.server_with(dump_end=False)), "its database dump is not whole")
+        src = self.server_with()
+        os.remove(os.path.join(src, "cloud-frozen/source" + os.path.join(self.tmp, "state") + "/dumps/cloud/pg_dumpall.sql"))
+        self.assertEqual(failed(src), "its database dump is missing")
+        src = self.server_with()
+        self.assertEqual(failed(src, BROKEN="1"), "the copy could not be read back")
+        self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back than the copy holds \(\d+ of 999999\)$")
+        self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
+        # no room for a database part: not tested, which is no failure
+        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+        rc, out, err, lines, _d = self.restore_test("restore_test cloud", src, TIGHT="1")
+        line = lines[0].split(" ", 11)
+        self.assertEqual((rc, line[1:4]), (0, ["cloud", "untested", "0"]), out + err)
+        self.assertRegex(line[11], r"^no room in .*place to restore its database part \(1 MiB needed, 0 MiB to spare\)$")
+        # a module without a database is read through when it does not fit, and nothing is written
+        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+        rc, out, err, lines, _d = self.restore_test("restore_test vault", src, TIGHT="1")
+        self.assertEqual((rc, lines[0].split()[2], lines[0].split()[9]), (0, "ok", "read"), out + err)
+        self.assertEqual(lines[0].split()[7:9], ["1", "100"])
+        # an empty copy is no backup
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(os.path.join(empty, "vault-frozen/source/v"))
+        self.assertEqual(failed(empty, "vault"), "its newest copy holds no files")
+        # nothing stored yet: nothing to say
+        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+        rc, out, _e, lines, _d = self.restore_test("restore_test", os.path.join(self.tmp, "nothing"))
+        self.assertEqual((rc, lines), (0, []))
+        self.assertIn("nothing stored yet", out)
+
+    def test_restore_tests_take_turns_and_try_a_failure_again_the_next_day(self):
+        src = self.server_with()
+        state = os.path.join(self.tmp, "state")
+        os.makedirs(state, exist_ok=True)
+        now = int(time.time())
+
+        def order(*lines):
+            with open(os.path.join(state, "restore-test"), "w") as f:
+                f.write("".join(x + "\n" for x in lines))
+            rc, out, _e, _l, _d = self.restore_test('test_next; test_due && echo due || echo "not due"', src)
+            return out.split()
+        line = "%d %s %s %d 1 x backup.lychee.home 1 1 restored - "
+        # not before the machine's first backup of its own: a rebuilt one restores first, a master in RAM
+        # starts without one at every boot
+        self.assertEqual(order(), ["vault", "cloud", "not", "due"])
+        with open(os.path.join(state, "last-success"), "w") as f:
+            f.write("2026-12-06T03:00:00Z\n")
+        self.assertEqual(order(), ["vault", "cloud", "due"])                      # never tested: the machine's order
+        self.assertEqual(order(line % (now - 100, "vault", "ok", 0)), ["cloud", "vault", "not", "due"])
+        self.assertEqual(order(line % (now - 7 * 86400, "vault", "ok", 0)), ["cloud", "vault", "due"])
+        self.assertEqual(order(line % (now - 9 * 86400, "cloud", "ok", 0), line % (now - 8 * 86400, "vault", "ok", 0)),
+                         ["cloud", "vault", "due"])
+        # failed once: the same module again, the next day
+        failed = (line % (now - 9 * 86400, "vault", "ok", 0), line % (now - 3600, "cloud", "failed", 1) + "no backup server answered")
+        self.assertEqual(order(*failed), ["cloud", "vault", "not", "due"])
+        failed = (failed[0], line % (now - 21 * 3600, "cloud", "failed", 1) + "no backup server answered")
+        self.assertEqual(order(*failed), ["cloud", "vault", "due"])
+        # failed twice: it waits for its turn, a week on
+        failed = (failed[0], line % (now - 21 * 3600, "cloud", "failed", 2) + "no backup server answered")
+        self.assertEqual(order(*failed), ["vault", "cloud", "not", "due"])
+        # one that could not be tested (no room) counts as its turn, and the week starts anew
+        self.assertEqual(order(line % (now - 9 * 86400, "vault", "ok", 0), line % (now - 3600, "cloud", "untested", 0) + "no room"),
+                         ["vault", "cloud", "not", "due"])
+        # a line of a module the machine no longer has, or one that is not a line, is left out
+        self.assertEqual(order("garbage", line % (now - 100, "gone", "ok", 0)), ["vault", "cloud", "due"])
+        # a run writes its own line and keeps the others
+        self.restore_test("test_run", src)
+        lines = read(state, "restore-test").splitlines()
+        self.assertEqual(sorted(x.split()[1] for x in lines), ["vault"])
+        self.restore_test("test_run", src)
+        lines = read(state, "restore-test").splitlines()
+        self.assertEqual(sorted(x.split()[1] for x in lines), ["cloud", "vault"])
+        self.assertTrue(all(x.split()[2] == "ok" for x in lines))
+        # a leftover of a test cut short (a power cut) goes first thing at the next test
+        os.makedirs(os.path.join(self.tmp, "place", "kiwi-restore-test.abc123", "source"))
+        self.restore_test("test_run vault", src)
+
+    def test_a_restore_test_holds_the_backups_lock_and_gives_way_to_a_backup(self):
+        """A test holds lock 9 from start to end, so a rebuilt machine's restore never runs beside it; it
+        waits for a backup that runs (bounded), and a backup that starts stops a test the timer started."""
+        src = self.server_with()
+        state = os.path.join(self.tmp, "state")
+        rc, out, err, lines, d = self.restore_test("test_run cloud; ls $DIR", src)
+        self.assertEqual((rc, lines[0].split()[1:3]), (0, ["cloud", "ok"]), out + err)
+        log = read(d, "log") if os.path.exists(os.path.join(d, "log")) else ""
+        self.assertEqual(log, "")                       # never without restic's lock, lock 9 held, marked as running
+        self.assertNotIn("test-running", out)           # and the mark is gone after it
+        # a backup that runs: waited for, at most TEST_WAIT; then it is noted as missed, not as a result
+        shutil.rmtree(state)
+        hold = ('flock -o "$DIR/lock" sleep 30 >/dev/null 2>&1 & HOLDER=$!; '      # a backup that holds lock 9
+                'until ! flock -n "$DIR/lock" true; do sleep 0.05; done; ')
+        rc, out, err, lines, d = self.restore_test(hold + "TEST_WAIT=1 test_run cloud; kill $HOLDER", src)
+        self.assertEqual((rc, lines), (0, []), out + err)
+        self.assertIn("waiting for it, at most", out)
+        self.assertEqual(read(d, "restore-test.missed").split()[1], "waited")
+        # the next test that runs clears that note
+        rc, out, err, lines, d = self.restore_test("test_run cloud", src)
+        self.assertFalse(os.path.exists(os.path.join(d, "restore-test.missed")))
+        # a test stopped half way (an apply, a backup first): noted as missed, its scratch folder gone
+        rc, out, err, lines, d = self.restore_test(
+            '( trap test_clean EXIT; test_run vault ) & p=$!; sleep 1; kill -TERM $p; wait $p; echo "rc=$?"; ls "$DIR"', src, SLOW="1")
+        self.assertIn("rc=143", out, err)
+        self.assertEqual(read(d, "restore-test.missed").split()[1], "stopped")
+        self.assertNotIn("test-running", out)
+        self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
+        # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
+        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
+        self.assertIn("got-lock", out, err)
+        self.assertIn("systemctl stop kn-backup-test.service", read(d, "log"))
+        # one started by hand is not stopped: the backup says why it does not run
+        os.remove(os.path.join(d, "log"))
+        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; test_yield || echo refused; kill $HOLDER', src)
+        self.assertIn("refused", out)
+        self.assertIn("a restore test is running on this machine", err)
+        self.assertFalse(os.path.exists(os.path.join(d, "log")))
 
     def test_a_commercial_exit_that_stays_unhealthy_is_started_anew(self):
         text, _ = quadlet.container_unit("km-vpn-client", {
@@ -2589,7 +3011,7 @@ class TestFederation(unittest.TestCase):
         self.assertIn("exec -e KIWI_SECRET", sh)                                     # the secret: not on a command line here
         self.assertNotIn('--clientsecret="$KIWI_SECRET" \\', sh)
         # nobody becomes a local user of Nextcloud by having the same name
-        self.assertIn("occ config:system:set user_oidc soft_auto_provision --type=boolean --value=false", sh)
+        self.assertIn("occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=false", sh)
         self.assertIn("https://id.example.org/oauth2/openid/cloud-sh3/.well-known/openid-configuration", sh)
         self.assertNotIn("golden-oidc-secret", sh)                                 # in the unit's environment file only
         with open(os.path.join(out, "kiwi", "cloud-accounts.env")) as f:

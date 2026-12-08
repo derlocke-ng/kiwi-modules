@@ -51,10 +51,10 @@ choose; nothing that keeps data does by default.
 | `onion` | master, node | Sites of the machine as Tor hidden services, for people who are not on the VPN. Tor shares the VPN client's network: it leaves at the master, never through the machine's own connection. |
 | `fail2ban` | master, node | Bans addresses that keep failing to log in: over SSH, and at public sites, where each app says what a wrong login looks like in its log. Never a visitor for loading a page, never the network's own addresses. Comes by itself with a node whose sites strangers reach. |
 | `portainer` | master, node | Portainer CE, a web page for the containers on the machine. |
-| `backup` | master, node | Saves the machine's data with restic, encrypted, to a node that runs `backup-server`, every night. |
+| `backup` | master, node | Saves the machine's data with restic, encrypted, to a node that runs `backup-server`, every night. With `restore_test: weekly` it also tests a restore of one part each week. |
 | `backup-server` | node | Stores the backups of other machines: restic's REST server behind the reverse proxy. |
 | `cache` | node | Keeps container images and Debian packages that the machines on the LAN would each fetch from the Internet. |
-| `cloud` | node | Nextcloud, from the containers of the AIO project without its master container. |
+| `cloud` | node | Nextcloud, from the containers of the AIO project without its master container. `company: true` keeps what a company's tax documents need (see below). |
 | `vault` | node | Vaultwarden, a password manager that works with the Bitwarden apps. |
 | `opencloud` | node | OpenCloud, files and sharing. |
 | `immich` | node | Immich, photos and videos from your phone. |
@@ -98,6 +98,62 @@ private: its relay is reachable through the mesh only; a public name for it
 comes in through the master, which passes the connection on to the node. The settings
 `public_relays` and `public_mounts` of the `hub` module open a public area,
 for example a chat on public relays.
+
+## Nextcloud for a company
+
+A company that keeps tax documents in Nextcloud has to keep them unchanged and
+readable for years. In Germany the GoBD say so: a change or a deletion must
+leave a trace, and the tax office must be able to read every document. The
+setting `company: true` of the `cloud` module sets Nextcloud up for this:
+
+- The audit log (Nextcloud's app `admin_audit`) stays on. It records every
+  sign-in and every file opened, changed, shared or deleted, with the person
+  and the address. It is the file `audit.log` beside `nextcloud.log`.
+- Every deleted file and every earlier version of a file is kept for 3650
+  days (ten years), then deleted. Nextcloud does not delete deleted files
+  sooner to make room. For versions, see the known gaps below.
+- The activity, which people see in Nextcloud, is kept for 90 days.
+- `nextcloud.log` and `audit.log` are rotated at 100 MB.
+- The app for end-to-end encryption is not installed, because the server and
+  the tax office cannot read end-to-end encrypted files.
+
+```yaml
+node:
+  cloud:
+    company: true
+    activity_keep_days: 30      # a setting of its own changes one value
+```
+
+The settings `audit_log`, `versions_keep_days`, `trash_keep_days`,
+`activity_keep_days` and `log_rotate_mb` change one value each, with or
+without `company`. Without them Nextcloud keeps its own values. A new
+Nextcloud from the AIO containers has the audit log on, keeps versions and
+deleted files for 30 days at most (versions fewer when space runs low), the
+activity for 30 days, and rotates its logs at 10 MB.
+
+The unit `kn-cloud-retention.service` sets these values after every start of
+the stack and writes only those that differ. Known gaps:
+
+- Nextcloud has a space rule for versions that no number of days stops.
+  For a person with a quota, it deletes the oldest versions of their files
+  (all but the newest two of a file) when the versions take more than half
+  of the free quota. The days hold for people without a quota, or with
+  room to spare in it.
+- On a Nextcloud that already has end-to-end encryption, the app is turned
+  off only when the unit can read that nobody keeps a key in it. When people
+  keep keys, or when it cannot tell, the app stays on and the unit's log
+  says why: the people's encrypted folders would be out of their reach.
+- A setting turned off again, or set back to 0, leaves the last value in
+  Nextcloud.
+- Nextcloud is no archive. People can still delete a version or empty their
+  trash; the audit log records it.
+- Nextcloud keeps one rotated log, `audit.log.1`. Older audit logs are only
+  in the backups, for as long as the backup server keeps them. If the audit
+  log is rotated twice between two backups, the records in between are lost.
+  Take a `log_rotate_mb` that a day of the audit log does not fill twice.
+- This is not legal advice. A tax advisor says whether a company's set-up
+  meets the GoBD, and the company still writes its own process documentation
+  (Verfahrensdokumentation).
 
 ## Write your own module
 

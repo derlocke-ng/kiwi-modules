@@ -17,6 +17,48 @@
   SecP384r1MLKEM1024), signatures with PSS or ECDSA (no PKCS#1 v1.5), the server's order first. Not
   X25519, which the TR does not list: a browser that pairs ML-KEM only with X25519 uses a classical curve
   alone then. Checked with `nginx -t` and handshakes against `nginx:1-alpine` (nginx 1.31.9, OpenSSL 3.5.9).
+- **cloud: Nextcloud for a company** (kiwi-server's `docs/design/compliance.md`, proposal 7; GoBD
+  Rz. 107–111 and 134, GDPR Art. 5). `company: true` keeps the audit log (`admin_audit`) on and
+  written at every log level, keeps every file version and every deleted file 3650 days, the activity
+  90 days, rotates `nextcloud.log` and `audit.log` at 100 MB, and leaves end-to-end encryption out: a
+  new Nextcloud never gets the app, one that has it loses it only when it is sure that nobody keeps a
+  key in it. `audit_log`, `versions_keep_days`, `trash_keep_days`, `activity_keep_days` and
+  `log_rotate_mb` change one value each, with or without `company`. `kn-cloud-retention.service` sets
+  them after every start of the stack and writes only what differs. Without these settings nothing
+  changes: no unit, the same files. Known gaps: deleted files wait out their days, but Nextcloud's
+  space rule for versions is not stopped by any number of days. For a person with a quota it deletes
+  the oldest versions (all but the newest two of a file) when they take more than half of the free
+  quota, so the days hold for people without a quota or with room to spare. Nextcloud keeps one
+  rotated log (`audit.log.1`): what is rotated twice between two backups is lost.
+- **cloud: the audit log is rotated where it is written.** Nextcloud rotates `audit.log` by the
+  app's own setting, the AIO containers write it by the system's; with the audit log setting on,
+  the two are the same.
+- **cloud: one writer of Nextcloud's config.php at a time.** occ writes the whole file from what it
+  read when it started, so two units setting values at once lose one of them.
+  `kn-cloud-retention.service` and `kn-cloud-accounts.service` take turns (`flock` on
+  `/run/kn-cloud-config.lock`).
+- **backup: restore tests that run by themselves** (`backup.restore_test: weekly`; the default
+  `off` changes nothing). Once a week one part's newest copy is restored into a scratch folder of its
+  own under `/var/tmp`, checked and deleted. The part's own data is never touched and nothing stops.
+  The test checks that restic read every file back, that as many bytes came back as the copy holds,
+  that the copy is not empty, and that a part's database dump (`pg_dumpall.sql`) is whole: its last
+  line says it is complete. The machine keeps a twentieth of its disk free for its own work (at least
+  1 GiB, at most 10 GiB). A part that does not fit is read through with `restic dump` and not written;
+  a database part that does not fit is noted as not tested, which is no failure. restic's own lock is
+  taken, so a prune from home waits for the test. The parts take turns, the one tested longest ago
+  first; one that failed is tried again the next day. A test holds the backup's lock from start to
+  end: it runs only after the machine's first backup of its own (a rebuilt machine restores first, a
+  master in RAM never tests at boot), waits up to six hours for a backup or a restore that runs, and
+  is stopped by one that starts (a test started by hand is not; the backup then says so). A test that
+  missed its turn so is noted in `kiwi/backup/restore-test.missed`. A stopped test's scratch folder
+  goes at once (`ExecStopPost`, 30 minutes to delete a big one), and leftovers go first thing at the
+  next test. Each part's last result is a line in `kiwi/backup/restore-test`, with counts and fixed
+  words and without a file's name, for kiwi-server's recovery report. `kn-backup-test.timer` asks every
+  day, two hours after the backup; `backup.sh test-due` decides. By hand: `kiwi/backup.sh restore-test
+  [PART]`. Module version 1.2.0. GDPR Art. 32(1)(d), BSI CON.3 (kiwi-server's
+  `docs/design/compliance.md`, proposal 4).
+- An enum setting takes an unquoted `off`, `on`, `no` or `yes`, which YAML reads as false or true, as
+  the option it was written as.
 - **How long logs with addresses are kept, in days** (kiwi-server's `privacy:` setting, proposal 1 of
   its design `docs/design/compliance.md`). Three new settings, which kiwi-server fills in; `0` is the
   default and keeps every log as before.
