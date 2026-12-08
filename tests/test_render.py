@@ -1751,6 +1751,29 @@ trap 'test_clean' EXIT
         self.assertIn("ExecStartPre=-/usr/bin/podman rm -f -i --depend km-vpn-server", host)   # nothing left there blocks it
         self.assertNotIn("--depend", text)
 
+    def test_the_container_the_mesh_is_routed_through_sets_the_route_at_each_start(self):
+        """A master's VPN server restarted alone (by hand, after a crash, by an update) took its stack network
+        and the host's route of the mesh with it (lab, 8 Dec 2026: gate's reports stopped). Its unit sets the
+        route again after each start; only the container the host routes the mesh through, only on the mesh."""
+        post = "ExecStartPost=-/usr/local/bin/kiwi-stack mesh-route"
+        out = self.render("hub-route", json.loads(json.dumps(MACHINES["hub1"])))
+        self.assertIn(post, read(out, "quadlets/km-vpn-server.container"))
+        others = [f for f in os.listdir(os.path.join(out, "quadlets")) if f.endswith(".container") and f != "km-vpn-server.container"]
+        self.assertTrue(others)
+        for f in others:
+            self.assertNotIn(post, read(out, "quadlets/" + f), f)
+        via = re.search(r"KS_STACK_MESH_VIA='([^']+)'", read(out, "stack.sh")).group(1)
+        self.assertIn("IP=%s\n" % via, read(out, "quadlets/km-vpn-server.container"))
+        # a node: through its VPN client
+        out = self.render("sh3-route", json.loads(json.dumps(SH3)))
+        self.assertIn(post, read(out, "quadlets/kn-vpn-client.container"))
+        self.assertNotIn(post, read(out, "quadlets/kn-nginx.container"))
+        # nothing routed through it: nothing set
+        unit = ("km-vpn-client", {"image": "g:3", "networks": {"s": {"ipv4_address": "172.64.0.2"}}}, {"s": {}},
+                {"km-vpn-client": {}})
+        self.assertNotIn("ExecStartPost", quadlet.container_unit(*unit)[0])
+        self.assertIn(post, quadlet.container_unit(*unit, mesh_via="172.64.0.2")[0])
+
     def test_a_backup_holds_what_the_modules_declare(self):
         script = read(self.backup_node("backup1"), "kiwi/backup.sh")
         self.assertIn('FREEZE[vault]="kn-vault"', script)
