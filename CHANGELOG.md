@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **backup: an empty part's restore test is untested, not failed.** A Pastebin nobody used yet has a copy
+  with no files; the weekly test called that a failure (lab, 8 Dec 2026), a false alarm every week. When
+  the copy holds no bytes at all, the result is untested, with the reason; files a copy holds that do not
+  come back stay a failure.
+
 ## 0.153.0 — TLS after BSI, Nextcloud for a company, restore tests, how long logs with addresses are kept
 
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
