@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.160.0 — netboot: reinstall a machine over the network
 
 - **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,
   2). A new module for a node: proxy DHCP and TFTP (dnsmasq) that answer the network boot (PXE) of a machine
