@@ -1621,10 +1621,17 @@ trap 'test_clean' EXIT
         rc, out, err, lines, _d = self.restore_test("restore_test vault", src, TIGHT="1")
         self.assertEqual((rc, lines[0].split()[2], lines[0].split()[9]), (0, "ok", "read"), out + err)
         self.assertEqual(lines[0].split()[7:9], ["1", "100"])
-        # an empty copy is no backup
+        # an empty copy of an empty part (a Pastebin nobody used yet): it shows nothing about a restore,
+        # untested and not failed, and a weekly false alarm would teach people to ignore the real ones
         empty = os.path.join(self.tmp, "empty")
         os.makedirs(os.path.join(empty, "vault-frozen/source/v"))
-        self.assertEqual(failed(empty, "vault"), "its newest copy holds no files")
+        shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
+        rc, out, err, lines, _d = self.restore_test("restore_test vault", empty)
+        line = lines[0].split(" ", 11)
+        self.assertEqual((rc, line[1:4]), (0, ["vault", "untested", "0"]), out + err)
+        self.assertEqual(line[11], "its newest copy holds no files: the part had none when it was backed up")
+        # files the copy holds that do not come back stay a failure
+        self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back")
         # nothing stored yet: nothing to say
         shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
         rc, out, _e, lines, _d = self.restore_test("restore_test", os.path.join(self.tmp, "nothing"))
