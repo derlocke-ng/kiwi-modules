@@ -1,0 +1,112 @@
+# sbom — a software bill of materials (SBOM) with every release: the list of the components a
+# release is made of, as CycloneDX JSON made by Syft, attached to the GitHub Release:
+#   kiwi-modules-<version>.cdx.json   this tree at the release tag
+#   <image>-<tag>.cdx.json            each of this repository's own images (images/) at the tag the
+#                                     release's modules use, e.g. tang-15-kiwi7.cdx.json (amd64; the
+#                                     other platforms have the same packages)
+# It runs after the release workflow, and again after an image workflow: an image built after the
+# release gets its SBOM then. A file the release has already is left alone; an image that is not
+# in the registry yet is skipped with a notice.
+name: sbom
+
+on:
+  workflow_run:
+    workflows: ["release", "tang image", "strfry image", "ejabberd image", "keepalived image"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write     # the release's files
+  packages: read      # the images
+
+concurrency:
+  group: sbom
+  cancel-in-progress: false
+
+jobs:
+  sbom:
+    # only after a push to this repository's main: the image workflows also run for pull
+    # requests, from forks too, and their code must never run here with the right to write
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - id: v
+        name: the version, checked before anything uses it
+        run: |
+          v=$(sed -n 's/^VERSION=//p' kiwi.manifest | head -1)
+          if ! [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::VERSION is not a version: refusing"; exit 1; fi
+          git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "::error::no tag v$v on main"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - id: todo
+        name: the release, and which of its SBOMs are missing
+        env:
+          V: ${{ steps.v.outputs.version }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do gh release view "v$V" >/dev/null 2>&1 && break; sleep 20; done
+          gh release view "v$V" >/dev/null || { echo "no release v$V"; exit 1; }
+          have=$(gh release view "v$V" --json assets -q '.assets[].name')
+          git checkout -q --detach "v$V"
+          todo=()
+          grep -qx "kiwi-modules-$V.cdx.json" <<<"$have" || todo+=("tree")
+          for d in images/*/; do
+              n=$(basename "$d")
+              for ref in $(grep -rhoE "ghcr\.io/$OWNER/$n:[A-Za-z0-9._-]+" modules/*/module.yaml | sort -u); do
+                  grep -qx "$n-${ref##*:}.cdx.json" <<<"$have" || todo+=("$ref")
+              done
+          done
+          echo "missing: ${todo[*]:-nothing}"
+          echo "todo=${todo[*]:-}" >> "$GITHUB_OUTPUT"
+      - id: syft
+        if: steps.todo.outputs.todo != ''
+        uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: v1.57.2
+      - name: make them and attach them to the release
+        if: steps.todo.outputs.todo != ''
+        env:
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          V: ${{ steps.v.outputs.version }}
+          TODO: ${{ steps.todo.outputs.todo }}
+          SYFT_REGISTRY_AUTH_AUTHORITY: ghcr.io
+          SYFT_REGISTRY_AUTH_USERNAME: ${{ github.actor }}
+          SYFT_REGISTRY_AUTH_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git checkout -q --detach "v$V"
+          out="$RUNNER_TEMP/sbom"
+          mkdir -p "$out"
+          for t in $TODO; do
+              if [[ $t == tree ]]; then
+                  "$SYFT" scan dir:. --source-name kiwi-modules --source-version "$V" \
+                      --exclude './.git/**' --exclude './tests/**' \
+                      -o "cyclonedx-json=$out/kiwi-modules-$V.cdx.json"
+              else
+                  n=${t%:*}; n=${n##*/}; tag=${t##*:}
+                  if ! "$SYFT" scan "registry:$t" --platform linux/amd64 \
+                          --source-name "$n" --source-version "$tag" \
+                          -o "cyclonedx-json=$out/$n-$tag.cdx.json"; then
+                      rm -f "$out/$n-$tag.cdx.json"
+                      echo "::notice::$t is not in the registry yet: its SBOM comes after its image workflow"
+                  fi
+              fi
+          done
+          ls -l "$out"
+          if compgen -G "$out/*.cdx.json" >/dev/null; then
+              gh release upload "v$V" "$out"/*.cdx.json --clobber
+          fi
