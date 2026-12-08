@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.158.0 — A VPN group reaches of the master only what it was given
 
 - **vpn-server: a group reaches of the master only what it was given.** Before, every group of the VPN reached
   every port that answers at the master's own addresses (its mesh address, its address on the stack network),
