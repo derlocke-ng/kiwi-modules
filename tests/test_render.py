@@ -446,7 +446,7 @@ class TestRender(unittest.TestCase):
             resolver.resolve_settings(profiles.discover()[mm.role], mm, ms)
         # with no fixed address there is nothing to stand in
         moving = dict(solo, network={"dhcp": True})
-        with self.assertRaisesRegex(Exception, "give it a fixed one"):
+        with self.assertRaisesRegex(Exception, "give it a static IP address"):
             mm = machmod.load(self.write("moving", moving))
             resolver.resolve_settings(profiles.discover()[mm.role], mm, ms)
         # off the mesh, a commercial VPN may still be its exit (Tor never leaves on the home line):
@@ -4953,11 +4953,11 @@ class TestLogins(unittest.TestCase):
     def test_a_gateway_lists_its_pages_with_user_names_and_passwords(self):
         generated = machine.derive_secret(SEED, "m1.home", "portainer", "admin_password")
         self.assertEqual(self.rows(self.logins("m1", MACHINES["m1"])), [
-            ("dns", "Ad blocker (Pi-hole)", "https://pihole.m1.home/admin", "", "golden-pihole-m1"),
+            ("dns", "DNS server (Pi-hole)", "https://pihole.m1.home/admin", "", "golden-pihole-m1"),
             ("downloader", "Downloads (Transmission)", "https://dl.m1.home", "user", "golden-transmission"),
             # JDownloader without a login of its own takes Transmission's, as its container does
             ("downloader", "Downloads (JDownloader)", "https://jd.m1.home", "user", "golden-transmission"),
-            ("portainer", "Containers (Portainer)", "https://portainer.m1.home", "admin", generated),
+            ("portainer", "Portainer", "https://portainer.m1.home", "admin", generated),
             ("sftp", "File transfer (SFTP)", "sftp://m1.home:2224", "user", "golden-sftp")])
         own = json.loads(json.dumps(MACHINES["m1"]))
         own["node"]["downloader"].update(transmission_user="anna", jd_web_user="ben", jd_web_password="golden-jd",
@@ -4983,10 +4983,10 @@ class TestLogins(unittest.TestCase):
             ("cloud", "Files (Nextcloud)", "https://cloud.sh3.home", "admin", "golden-nc-admin"),
             ("vault", "Passwords (Vaultwarden)", "https://vault.sh3.home", "", "")])       # everyone has an account of their own
         self.assertIn("own account", logins[1]["note"])
-        self.assertEqual([r[1] for r in self.rows(logins)], ["Files (Nextcloud)", "Passwords (Vaultwarden)", "Containers (Portainer)"])
+        self.assertEqual([r[1] for r in self.rows(logins)], ["Files (Nextcloud)", "Passwords (Vaultwarden)", "Portainer"])
         self.assertEqual(self.rows(self.logins("gate", MACHINES["gate"])), [
-            ("vpn-server", "VPN devices (wg-easy)", "https://wg.gate.home", "", "golden-wg-password"),
-            ("dns", "Ad blocker (Pi-hole)", "https://pihole.gate.home/admin", "", "golden-pihole-master")])
+            ("vpn-server", "VPN server (wg-easy)", "https://wg.gate.home", "", "golden-wg-password"),
+            ("dns", "DNS server (Pi-hole)", "https://pihole.gate.home/admin", "", "golden-pihole-master")])
 
     def test_vaultwardens_admin_page_says_what_to_type(self):
         def admin(token):
@@ -5005,7 +5005,7 @@ class TestLogins(unittest.TestCase):
         data = {"name": "bare1", "domain": "home", "role": "node", "seed": "secrets/seed",
                 "node": {"modules": ["portainer"]}}
         row, = self.logins("bare1", data)
-        self.assertEqual((row["label"], row["address"], row["user"]), ("Containers (Portainer)", "", "admin"))
+        self.assertEqual((row["label"], row["address"], row["user"]), ("Portainer", "", "admin"))
         self.assertEqual(row["password"], machine.derive_secret(SEED, "bare1.home", "portainer", "admin_password"))
 
     def test_a_login_is_checked_when_the_module_is_read(self):

@@ -8,10 +8,24 @@
   gets the answers to what the master starts, the names (DNS, 53) and ping; Tor's SOCKS port when it may use
   the internet; Jabber on the master (5222, 5223) when it has every app or every node, as before; the admin
   pages (51821, 80, 443 and Pi-hole's page) with `admin`; the rest only when its reach gives the master: `all`,
-  its name, an address or range that holds its mesh address, or one port (`gate:5222`, TCP). The rest is
+  its name, an address or range that holds its mesh address, or one port (`NAME:5222`, TCP). The rest is
   dropped. `kiwi-join`, kiwi-server's group of the phones' one-time VPN peers (internet off), gets the names
   and ping only. Nodes and devices outside every group are untouched. Tried with the rendered rules in
-  throwaway network namespaces (a test), not yet on a master.
+  throwaway network namespaces (a test) and on a lab master: probes from devices in three groups.
+
+## 0.157.0 — Titles and help follow the word list
+
+- **Titles and help follow the word list** (kiwi-server's naming round of 8 Dec 2026): titles say what runs, in
+  the standard term — *DNS server (Pi-hole)*, *Reverse proxy (nginx)*, *Tang server (NBDE)*, *Virtual IP (VRRP)*,
+  *Onion services (Tor)*, *Tor SOCKS proxy*, *VPN client (gluetun)*, *VPN server (wg-easy)*, *Backup (restic)*,
+  *Backup server (restic)*, *Package and image cache*, *WireGuard interfaces*, *Control node (kiwi-server)*,
+  *Hub (kiwi-framework)*, *Nostr relay (strfry)*, *XMPP (ejabberd)*, *Downloads (Transmission, JDownloader)*,
+  *Portainer*, *Pastebin (PrivateBin)*, *fail2ban*, *Gateway (policy routing)*, *BTCPay Server*,
+  *Local AI (llama.cpp)*. Labels are the word itself (*Host name*, *Data directory*, *Listen address*,
+  *Account group*, *Registration*, *Offsite URL*…); help says app for what runs on a machine, VPN for the mesh,
+  network for the fleet, Tang server for a ring, onion service for a hidden service, linked network for a partner.
+  Module names, setting keys, outputs and files stay as they are. The login labels follow the titles (*DNS server
+  (Pi-hole)*, *Portainer*, *VPN server (wg-easy)*, *BTCPay Server*, *XMPP (ejabberd)*).
 
 ## 0.156.0 — mesh: the old route into the VPN client goes
 
