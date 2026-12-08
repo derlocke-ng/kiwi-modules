@@ -112,6 +112,13 @@ _ENV = None
 _COMPILED, _EXPRESSIONS = {}, {}
 
 
+def _holding(net, address):
+    try:
+        return ipaddress.ip_address(str(address)) in ipaddress.ip_network(str(net).strip(), strict=False)
+    except ValueError:
+        return False
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -128,6 +135,8 @@ def _jinja():
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
     # the whole value and nothing behind it (`match` with a pattern ending in $ lets a line break at the end through)
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
+    # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
+    env.tests["holding"] = _holding
     _ENV = env
     return env
 

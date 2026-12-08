@@ -18,6 +18,7 @@ import subprocess
 import time
 import sys
 import tempfile
+import textwrap
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -4162,6 +4163,181 @@ class TestAccess(unittest.TestCase):
             self.assertIn("iptables -A FORWARD -s 10.8.5.0/24 -d %s -p tcp --dport 443 -j ACCEPT" % ip, f)
             self.assertIn("iptables -A FORWARD -s 10.8.5.0/24 -d %s -j DROP" % ip, f)          # no SSH, nothing else
             self.assertNotIn("iptables -A FORWARD -s 10.8.5.0/24 -d %s -j ACCEPT" % ip, f)
+
+    def test_a_group_reaches_of_the_master_what_it_was_given(self):
+        """Every group gets the answers to what the master starts, its names (DNS) and ping; Tor's SOCKS port with
+        the internet; the admin pages with admin; the rest of the master only by all, its name, an address or range
+        holding its mesh address, or one port of it. At every address of its own: no -d."""
+        start = self.start_of("gate-master", {
+            "kiwi-join": {"subnet": "10.8.6.0/24", "reach": ["cloud.sh3"], "peers": False, "internet": False, "admin": False},
+            "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True},
+            "routers": {"subnet": "10.8.4.0/24", "reach": ["all"]},
+            "guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
+            "pentest": {"subnet": "10.8.2.0/24", "reach": [], "peers": False},
+            "ssh": {"subnet": "10.8.7.0/24", "reach": ["gate:22", "sh3"]},
+            "named": {"subnet": "10.8.8.0/24", "reach": ["gate"]},
+            "range": {"subnet": "10.8.9.0/24", "reach": ["10.8.0.0/24"]},
+            "admins": {"subnet": "10.8.10.0/24", "reach": ["apps"], "admin": True}})
+
+        def master(subnet):
+            head = "iptables -A INPUT -i wg0 -s %s " % subnet
+            return [x[len(head):] for x in start.splitlines() if x.startswith(head)]
+        basics = ["-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", "-p udp --dport 53 -j ACCEPT",
+                  "-p tcp --dport 53 -j ACCEPT", "-p icmp --icmp-type echo-request -j ACCEPT"]
+        admin = ["-p tcp --dport %s -j DROP" % p for p in ("51821", "80", "443")]
+        tor = ["-p tcp --dport 9050 -j ACCEPT"]
+        # the phones' one-time places: the names and ping, nothing else (no Tor either: no internet)
+        self.assertEqual(master("10.8.6.0/24"), admin + basics + ["-j DROP"])
+        # everything: all of the master as before, the admin pages by the switch
+        self.assertEqual(master("10.8.3.0/24"), [])
+        self.assertEqual(master("10.8.4.0/24"), admin)
+        # every node (the master is none) or nothing: Tor, which is a way to the internet
+        self.assertEqual(master("10.8.1.0/24"), admin + basics + tor + ["-j DROP"])
+        self.assertEqual(master("10.8.2.0/24"), admin + basics + tor + ["-j DROP"])
+        # one port of the master, beside a whole node
+        self.assertEqual(master("10.8.7.0/24"), admin + basics + tor + ["-p tcp --dport 22 -j ACCEPT", "-j DROP"])
+        self.assertIn("iptables -A FORWARD -s 10.8.7.0/24 -d 10.8.0.25 -j ACCEPT", start)
+        # the master by its name, or a range holding its mesh address: all of it but the admin pages
+        self.assertEqual(master("10.8.8.0/24"), admin)
+        self.assertEqual(master("10.8.9.0/24"), admin)
+        # the admin switch: the admin pages and Pi-hole's own page, not the rest
+        self.assertEqual(master("10.8.10.0/24"), basics + ["-p tcp --dport %s -j ACCEPT" % p for p in ("9050", "51821", "80", "443", "8081")]
+                         + ["-j DROP"])
+        # before the accept-all for wg0
+        self.assertLess(start.index("-s 10.8.6.0/24 -j DROP"), start.index("iptables -A FORWARD -i wg0 -j ACCEPT"))
+
+    def test_jabber_and_tor_on_the_master_stay_for_the_groups_that_had_them(self):
+        """Jabber on the master (5222, 5223) for a group with every app or every node, or the port named; Tor's SOCKS
+        port where its torrc puts it, for a group with the internet; no Tor in the VPN server's network: no port."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["modules"] = ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "fail2ban", "xmpp"]
+        m["master"]["tor"] = {"socks_bind": "10.8.0.1:9150"}
+        m["master"]["vpn-server"]["groups"] = {
+            "family": {"subnet": "10.8.5.0/24", "reach": ["apps"]},
+            "guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
+            "pentest": {"subnet": "10.8.2.0/24", "reach": [], "peers": False},
+            "offline": {"subnet": "10.8.11.0/24", "reach": ["apps"], "internet": False},
+            "chat": {"subnet": "10.8.12.0/24", "reach": ["cloud.sh3", "gate:5222"]}}
+        m["dns_records"] = RECORDS
+        start = read(self.render("gate-jabber", m), "km-vpn-server/start.sh")
+
+        def ports(subnet):
+            head = "iptables -A INPUT -i wg0 -s %s -p tcp --dport " % subnet
+            return [x[len(head):].split()[0] for x in start.splitlines() if x.startswith(head) and x.endswith("-j ACCEPT")]
+        self.assertEqual(ports("10.8.5.0/24"), ["53", "9150", "5222", "5223"])
+        self.assertEqual(ports("10.8.1.0/24"), ["53", "9150", "5222", "5223"])
+        self.assertEqual(ports("10.8.2.0/24"), ["53", "9150"])
+        self.assertEqual(ports("10.8.11.0/24"), ["53", "5222", "5223"])
+        self.assertEqual(ports("10.8.12.0/24"), ["53", "9150", "5222"])
+        m["master"]["modules"].remove("tor")
+        start = read(self.render("gate-notor", m), "km-vpn-server/start.sh")
+        self.assertNotIn("--dport 9150", start)
+        self.assertNotIn("--dport 9050", start)
+
+    def test_the_masters_rules_hold_in_a_network_namespace(self):
+        """The rendered INPUT rules loaded into a throwaway network namespace (inside a user namespace: no root,
+        nothing of this computer's network touched) whose wg0 leads to a client with an address in each group.
+        Everything the master could have listens there, also at its address on the stack network; each group
+        reaches what the rules say. A node (the plain mesh, where a hidden service's Tor comes from) is untouched."""
+        self.maxDiff = None
+        for tool in ("unshare", "nsenter", "ip"):
+            if not shutil.which(tool):
+                self.skipTest("no %s here" % tool)
+        if not (shutil.which("iptables-nft") or shutil.which("iptables")):
+            self.skipTest("no iptables here")
+        start = self.start_of("gate-netns", {
+            "kiwi-join": {"subnet": "10.8.6.0/24", "reach": ["cloud.sh3"], "peers": False, "internet": False, "admin": False},
+            "guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
+            "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True},
+            "ssh": {"subnet": "10.8.7.0/24", "reach": ["gate:22"]}})
+        rules = [x for x in start.splitlines() if re.match(r"iptables -[AI] INPUT ", x)]
+        self.assertTrue(rules)
+        ports = [22, 53, 123, 443, 5222, 8081, 9050, 51821]
+        sources = {"kiwi-join": "10.8.6.2", "guests": "10.8.1.2", "devices": "10.8.3.2", "ssh": "10.8.7.2", "node": "10.8.0.25"}
+        work = tempfile.mkdtemp(prefix="kiwi-master-netns-", dir=self.tmp)
+        with open(os.path.join(work, "listen.py"), "w") as f:
+            f.write(textwrap.dedent("""\
+                import socket, sys, threading
+                def tcp(port):
+                    s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    s.bind(("0.0.0.0", port)); s.listen(64)
+                    while True:
+                        c, _a = s.accept(); c.close()
+                u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); u.bind(("0.0.0.0", 53))
+                for p in %r:
+                    threading.Thread(target=tcp, args=(p,), daemon=True).start()
+                open(sys.argv[1], "w").close()
+                while True:
+                    data, a = u.recvfrom(512); u.sendto(data, a)
+                """ % ports))
+        with open(os.path.join(work, "probe.py"), "w") as f:
+            f.write(textwrap.dedent("""\
+                import json, socket, subprocess, sys, threading
+                sources, ports = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+                got = {}
+                def tcp(name, src, dst, port):
+                    s = socket.socket(); s.settimeout(1.5); s.bind((src, 0))
+                    try:
+                        s.connect((dst, port)); got["%%s %%s:%%d" %% (name, dst, port)] = "open"
+                    except OSError:
+                        got["%%s %%s:%%d" %% (name, dst, port)] = "closed"
+                    s.close()
+                def udp(name, src):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(1.5); s.bind((src, 0))
+                    try:
+                        s.sendto(b"x", ("10.8.0.1", 53)); s.recvfrom(16); got[name + " dns"] = "open"
+                    except OSError:
+                        got[name + " dns"] = "closed"
+                def ping(name, src):
+                    r = subprocess.run(["ping", "-c", "1", "-W", "2", "-I", src, "10.8.0.1"], capture_output=True)
+                    got[name + " ping"] = "open" if r.returncode == 0 else "closed"
+                jobs = []
+                for name, src in sources.items():
+                    jobs += [(tcp, (name, src, "10.8.0.1", p)) for p in ports] + [(tcp, (name, src, "172.64.0.2", 22)), (udp, (name, src))]
+                    jobs += [(ping, (name, src))] if %r else []
+                ts = [threading.Thread(target=f, args=a) for f, a in jobs]
+                for t in ts: t.start()
+                for t in ts: t.join()
+                print(json.dumps(got))
+                """ % bool(shutil.which("ping"))))
+        with open(os.path.join(work, "run.sh"), "w") as f:
+            f.write(textwrap.dedent("""\
+                set -eu
+                if command -v iptables-nft >/dev/null 2>&1; then iptables() { command iptables-nft "$@"; }; fi
+                iptables -S INPUT >/dev/null
+                unshare -n sleep 60 &
+                client=$!
+                while [ "$(readlink /proc/$client/ns/net)" = "$(readlink /proc/$$/ns/net)" ]; do sleep 0.05; done
+                ip link set lo up
+                ip link add wg0 type veth peer name c0 netns "$client"
+                ip addr add 10.8.0.1/16 dev wg0 && ip link set wg0 up
+                # its address on the stack network: one more address of its own, reached through wg0
+                ip link add eth0 type dummy && ip addr add 172.64.0.2/24 dev eth0 && ip link set eth0 up
+                nsenter -t "$client" -n sh -c 'ip link set lo up && for a in %s; do ip addr add $a/16 dev c0; done &&
+                    ip link set c0 up && ip route add 172.64.0.0/24 via 10.8.0.1'
+                echo kiwi-netns-ready >&2
+                %s
+                python3 listen.py ready & listener=$!
+                while [ ! -e ready ]; do sleep 0.05; done
+                nsenter -t "$client" -n python3 probe.py '%s' '%s'
+                kill "$listener" "$client" 2>/dev/null || true
+                """) % (" ".join(sources.values()), "\n".join(rules), json.dumps(sources), json.dumps(ports)))
+        r = subprocess.run(["unshare", "-rn", "sh", "run.sh"], cwd=work, capture_output=True, text=True, timeout=120)
+        if r.returncode and "kiwi-netns-ready" not in r.stderr:      # this computer cannot make them (a CI runner)
+            self.skipTest("no network namespaces of our own here: %s" % r.stderr.strip()[-200:])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        want = {}
+        for name in sources:
+            whole = name in ("devices", "node")
+            given = {"kiwi-join": [], "guests": [9050], "ssh": [9050, 22]}.get(name, ports)
+            for p in ports:
+                want["%s 10.8.0.1:%d" % (name, p)] = "open" if whole or p == 53 or p in given else "closed"
+            want["%s 172.64.0.2:22" % name] = "open" if whole or 22 in given else "closed"
+            want[name + " dns"] = "open"
+            if shutil.which("ping"):
+                want[name + " ping"] = "open"
+        self.assertEqual({k: got.get(k) for k in want}, want)
 
     def test_the_admin_pages_are_marked(self):
         from kiwimodules import modules

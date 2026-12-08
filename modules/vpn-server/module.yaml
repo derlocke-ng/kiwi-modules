@@ -3,7 +3,7 @@ schema_version: "1.0"
 module:
   name: vpn-server
   title: VPN server (WireGuard)
-  version: 1.2.1
+  version: 1.3.0
   description: "wg-easy — the entry point for every client and node; its default route points at the VPN client for the double hop"
   category: core
   node_types: [master]
@@ -151,7 +151,7 @@ settings:
     label: Client groups
     help: |
       Who may reach what, by the client address range wg-easy gives them. YAML: name -> {subnet, reach, peers, internet, admin}.
-      reach: what in the mesh the group may reach — all (default), nodes (every node), apps (the web pages of every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. The server itself is always reachable (DNS).
+      reach: what in the mesh the group may reach — all (default), nodes (every node), apps (the web pages of every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, Tor's SOCKS port when it has the internet, Jabber here with apps or nodes, and the admin pages with admin; the rest of it only with all, its name, or one of its ports (gate:5222).
       peers: may members reach other VPN clients (default true). internet: may they leave through the exit (default true). admin: may they open the admin pages (default false): the master's wg.<hostname> and pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those pages, whatever else it reaches there, unless one is named in reach.
       Clients outside every group are the plain mesh: everything, admin pages as admin_from_mesh says.
     default:
