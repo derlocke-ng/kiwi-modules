@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.153.0 — TLS after BSI, Nextcloud for a company, restore tests, how long logs with addresses are kept
 
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
   docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
