@@ -95,9 +95,9 @@ setting `company: true` of the `cloud` module sets Nextcloud up for this:
 - The audit log (Nextcloud's app `admin_audit`) stays on. It records every
   sign-in and every file opened, changed, shared or deleted, with the person
   and the address. It is the file `audit.log` beside `nextcloud.log`.
-- Every earlier version of a file and every deleted file is kept for 3650
-  days (ten years), then deleted. Nextcloud does not delete them sooner to
-  make room.
+- Every deleted file and every earlier version of a file is kept for 3650
+  days (ten years), then deleted. Nextcloud does not delete deleted files
+  sooner to make room. For versions, see the known gaps below.
 - The activity, which people see in Nextcloud, is kept for 90 days.
 - `nextcloud.log` and `audit.log` are rotated at 100 MB.
 - The app for end-to-end encryption is not installed, because the server and
@@ -120,15 +120,23 @@ activity for 30 days, and rotates its logs at 10 MB.
 The unit `kn-cloud-retention.service` sets these values after every start of
 the stack and writes only those that differ. Known gaps:
 
+- Nextcloud has a space rule for versions that no number of days stops.
+  For a person with a quota, it deletes the oldest versions of their files
+  (all but the newest two of a file) when the versions take more than half
+  of the free quota. The days hold for people without a quota, or with
+  room to spare in it.
 - On a Nextcloud that already has end-to-end encryption, the app is turned
-  off only while nobody keeps a key in it. Otherwise it stays on, and the
-  unit's log says why: the people's encrypted folders would be out of their
-  reach.
+  off only when the unit can read that nobody keeps a key in it. When people
+  keep keys, or when it cannot tell, the app stays on and the unit's log
+  says why: the people's encrypted folders would be out of their reach.
 - A setting turned off again, or set back to 0, leaves the last value in
   Nextcloud.
 - Nextcloud is no archive. People can still delete a version or empty their
-  trash; the audit log records it. Audit logs older than the last rotation
-  are only in the backups, for as long as the backup server keeps them.
+  trash; the audit log records it.
+- Nextcloud keeps one rotated log, `audit.log.1`. Older audit logs are only
+  in the backups, for as long as the backup server keeps them. If the audit
+  log is rotated twice between two backups, the records in between are lost.
+  Take a `log_rotate_mb` that a day of the audit log does not fill twice.
 - This is not legal advice. A tax advisor says whether a company's set-up
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).

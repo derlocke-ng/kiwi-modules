@@ -181,7 +181,7 @@ settings:
   - key: company
     type: bool
     label: For a company (GoBD)
-    help: "For a company that keeps tax documents here (GoBD): the audit log on, file versions and deleted files kept ten years, the activity 90 days, logs rotated at 100 MB, and no end-to-end encryption, so the tax office can read every document. The settings below change single values. Off: nothing of this is changed."
+    help: "For a company that keeps tax documents here (GoBD): the audit log on, deleted files and file versions kept ten years (versions only while a person's quota leaves room), the activity 90 days, logs rotated at 100 MB, and no end-to-end encryption, so the tax office can read every document. The settings below change single values. Off: nothing of this is changed."
     default: false
   - key: audit_log
     type: bool
@@ -191,7 +191,7 @@ settings:
   - key: versions_keep_days
     type: int
     label: Keep file versions (days)
-    help: "Every earlier version of a file is kept this many days, then deleted; none goes sooner to make room. 0: as Nextcloud has it (a new one keeps them 30 days at most, fewer when space runs low). 3650 with company."
+    help: "Every earlier version of a file is kept this many days, then deleted. For a person with a quota, Nextcloud still deletes the oldest versions when they take more than half of the free quota; no number of days stops that. 0: as Nextcloud has it (a new one keeps them 30 days at most, fewer when space runs low). 3650 with company."
     default: 0
   - key: trash_keep_days
     type: int
@@ -206,7 +206,7 @@ settings:
   - key: log_rotate_mb
     type: int
     label: Rotate logs at (MB)
-    help: "nextcloud.log and audit.log start anew at this size; the one before is kept as .1, older ones only in the backups. 0: as Nextcloud has it (10 MB on a new one). 100 with company."
+    help: "nextcloud.log and audit.log start anew at this size. Nextcloud keeps only the one before (.1), older ones are only in the backups: what is rotated twice between two backups is lost, so take a size that a day does not fill twice. 0: as Nextcloud has it (10 MB on a new one). 100 with company."
     default: 0
   - key: collabora
     type: bool
