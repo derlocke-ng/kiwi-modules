@@ -1162,6 +1162,132 @@ esac
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-talk.service")))
         self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "cloud-talk.sh")))
 
+    def test_a_company_nextcloud_keeps_its_records(self):
+        """GoBD Rz. 107-111 and 134 (kiwi-server's docs/design/compliance.md, proposal 7): `company`
+        turns the audit log on, keeps file versions and deleted files ten years, the activity 90 days,
+        rotates the logs at 100 MB and leaves end-to-end encryption out. A setting of its own changes
+        one value of that."""
+        out = self.render("rec1", self.folders_data(company=True))
+        script = read(out, "kiwi/cloud-retention.sh")
+        for line in ('system versions_retention_obligation "3650, 3650"', 'system trashbin_retention_obligation "3650, 3650"',
+                     "system activity_expire_days 90 integer", "system log_rotate_size 104857600 integer",
+                     "occ app:enable admin_audit", "occ app:disable end_to_end_encryption"):
+            self.assertIn(line, script)
+        self.assertIn("kiwi/cloud-retention.sh", read(out, "host-units/kn-cloud-retention.service"))
+        apps = re.search(r"STARTUP_APPS=(.*)", read(out, "docker-compose.yml")).group(1).split()
+        self.assertEqual(apps, ["deck", "twofactor_totp", "tasks", "calendar", "contacts", "notes"])
+        # the rest of a list of one's own stays as it is
+        out = self.render("rec2", self.folders_data(company=True, versions_keep_days=365, log_rotate_mb=20,
+                                                    startup_apps="deck end_to_end_encryption -dashboard"))
+        script = read(out, "kiwi/cloud-retention.sh")
+        self.assertIn('system versions_retention_obligation "365, 365"', script)
+        self.assertIn('system trashbin_retention_obligation "3650, 3650"', script)
+        self.assertIn("system log_rotate_size 20971520 integer", script)
+        self.assertIn("STARTUP_APPS=deck -dashboard\n", read(out, "docker-compose.yml"))
+
+    def test_a_retention_setting_without_company_changes_only_its_value(self):
+        out = self.render("rec3", self.folders_data(audit_log=True, activity_keep_days=14))
+        script = read(out, "kiwi/cloud-retention.sh")
+        self.assertIn("occ app:enable admin_audit", script)
+        self.assertIn("system activity_expire_days 14 integer", script)
+        for other in ("versions_retention_obligation", "trashbin_retention_obligation", "log_rotate_size", "end_to_end_encryption"):
+            self.assertNotIn(other, script)
+        self.assertIn("STARTUP_APPS=deck twofactor_totp tasks calendar contacts notes end_to_end_encryption\n",
+                      read(out, "docker-compose.yml"))
+
+    def test_without_the_retention_settings_nextcloud_keeps_its_own_values(self):
+        out = self.render("rec4", SH3)
+        self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-retention.service")))
+        self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "cloud-retention.sh")))
+        self.assertIn("STARTUP_APPS=deck twofactor_totp tasks calendar contacts notes end_to_end_encryption\n",
+                      read(out, "docker-compose.yml"))
+
+    def test_a_retention_below_zero_is_refused(self):
+        for key in ("versions_keep_days", "trash_keep_days", "activity_keep_days", "log_rotate_mb"):
+            self.assertIn("0 or more", self.folders_refusal(**{key: -1}), key)
+
+    def test_the_retention_script_sets_each_value_once(self):
+        """Run against a stand-in for the container runtime and occ, with Nextcloud's values as files:
+        a new Nextcloud as AIO's start script leaves it, then the same again (nothing is written), then
+        one whose people keep end-to-end keys (the app stays)."""
+        out = self.render("rec5", self.folders_data(company=True))
+        script = os.path.join(out, "kiwi", "cloud-retention.sh")
+        rt = "podman" if "podman exec" in read(out, "kiwi/cloud-retention.sh") else "docker"
+        state, bin_dir = os.path.join(self.tmp, "nc-state"), os.path.join(self.tmp, "nc-bin")
+        for d in ("system", "app"):
+            os.makedirs(os.path.join(state, d))
+        os.makedirs(bin_dir)
+
+        def put(where, key, value):
+            with open(os.path.join(state, where, key), "w") as f:
+                f.write(value)
+        for key, value in (("versions_retention_obligation", "auto, 30"), ("trashbin_retention_obligation", "auto, 30"),
+                           ("activity_expire_days", "30"), ("log_rotate_size", "10485760"),
+                           ("logfile_audit", "/var/www/html/data/audit.log")):
+            put("system", key, value)
+        with open(os.path.join(state, "enabled"), "w") as f:
+            f.write("files\nend_to_end_encryption\n")
+        with open(os.path.join(bin_dir, rt), "w") as f:
+            f.write(r"""#!/bin/bash
+[[ $1 == exec ]] && shift
+[[ $1 == --user ]] && shift 2
+shift                                                   # the container
+case "$1" in
+  nc) exit 0 ;;                                         # PHP answers: the start script is through
+  sh) [[ -e $STATE/keys ]]; exit ;;                     # someone's end-to-end key in the app's data
+  php) shift 2 ;;                                       # php /var/www/html/occ
+esac
+cmd=$1; shift
+args=(); value=; type=
+for a in "$@"; do
+  case "$a" in --value=*) value=${a#--value=} ;; --type=*) type=${a#--type=} ;; --output=*) ;; *) args+=("$a") ;; esac
+done
+key=$(IFS=.; echo "${args[*]}")
+case "$cmd" in
+  status) echo '{"installed":true,"version":"32.0.2.2","maintenance":false,"needsDbUpgrade":false}' ;;
+  app:list)
+    en=$(sed 's/.*/"&":"1.0"/' "$STATE/enabled" | paste -sd, -)
+    dis='"weather_status":"1.0"'; grep -qx admin_audit "$STATE/enabled" || dis+=',"admin_audit":"1.0"'
+    printf '{"enabled":{%s},"disabled":{%s}}\n' "$en" "$dis" ;;
+  app:enable) echo "${args[0]}" >> "$STATE/enabled"; echo "app:enable ${args[0]}" >> "$STATE/log" ;;
+  app:disable) grep -vx "${args[0]}" "$STATE/enabled" > "$STATE/left"; mv "$STATE/left" "$STATE/enabled"
+               echo "app:disable ${args[0]}" >> "$STATE/log" ;;
+  config:system:get) [[ -e $STATE/system/$key ]] && cat "$STATE/system/$key" ;;
+  config:system:set)
+    if [[ $key == log.condition.apps.* ]]; then printf '["%s"]' "$value" > "$STATE/system/log.condition.apps"
+    else printf '%s' "$value" > "$STATE/system/$key"; fi
+    echo "system $key=$value${type:+ ($type)}" >> "$STATE/log" ;;
+  config:app:get) [[ -e $STATE/app/$key ]] && cat "$STATE/app/$key" ;;
+  config:app:set) printf '%s' "$value" > "$STATE/app/$key"; echo "app $key=$value" >> "$STATE/log" ;;
+esac
+""")
+        os.chmod(os.path.join(bin_dir, rt), 0o755)
+        env = dict(os.environ, PATH=bin_dir + ":" + os.environ["PATH"], STATE=state)
+
+        def run():
+            r = subprocess.run(["bash", script], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            if not os.path.exists(os.path.join(state, "log")):
+                return [], r.stdout
+            with open(os.path.join(state, "log")) as f:
+                return f.read().splitlines(), r.stdout
+        log, said = run()
+        self.assertEqual(log, ["app:enable admin_audit", "system log.condition.apps.0=admin_audit",
+                               "app admin_audit.logfile=/var/www/html/data/audit.log",
+                               "system versions_retention_obligation=3650, 3650", "system trashbin_retention_obligation=3650, 3650",
+                               "system activity_expire_days=90 (integer)", "system log_rotate_size=104857600 (integer)",
+                               "app:disable end_to_end_encryption"])
+        self.assertIn("end-to-end encryption is off", said)
+        # again: everything is in place, nothing is written
+        self.assertEqual(run(), (log, ""))
+        # someone keeps a key in end-to-end encryption: the app stays, and the log says why
+        with open(os.path.join(state, "enabled"), "a") as f:
+            f.write("end_to_end_encryption\n")
+        open(os.path.join(state, "keys"), "w").close()
+        again, said = run()
+        self.assertEqual(again, log)
+        self.assertIn("end-to-end encryption stays on", said)
+
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-folders.service")))
@@ -4027,7 +4153,8 @@ class TestVersion(unittest.TestCase):
         with open(os.path.join(ROOT, "kiwi.manifest")) as f:
             manifest = next(line.split("=", 1)[1].strip() for line in f if line.startswith("VERSION="))
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
-            changelog = next(line.split()[1] for line in f if line.startswith("## "))
+            # what is merged and not released yet waits above it, under "## Unreleased"
+            changelog = next(line.split()[1] for line in f if line.startswith("## ") and line.strip() != "## Unreleased")
         self.assertEqual(VERSION, manifest)
         self.assertEqual(VERSION, changelog)
 

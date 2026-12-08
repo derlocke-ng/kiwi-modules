@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **cloud: Nextcloud for a company** (kiwi-server's `docs/design/compliance.md`, proposal 7; GoBD
+  Rz. 107–111 and 134, GDPR Art. 5). `company: true` keeps the audit log (`admin_audit`) on and
+  written at every log level, keeps every file version and every deleted file 3650 days and none
+  shorter to make room, the activity 90 days, rotates `nextcloud.log` and `audit.log` at 100 MB, and
+  leaves end-to-end encryption out: a new Nextcloud never gets the app, one that has it loses it
+  while nobody keeps a key in it. `audit_log`, `versions_keep_days`, `trash_keep_days`,
+  `activity_keep_days` and `log_rotate_mb` change one value each, with or without `company`.
+  `kn-cloud-retention.service` sets them after every start of the stack and writes only what
+  differs. Without these settings nothing changes: no unit, the same files.
+- **cloud: the audit log is rotated where it is written.** Nextcloud rotates `audit.log` by the
+  app's own setting, the AIO containers write it by the system's; with the audit log setting on,
+  the two are the same.
+
 ## 0.152.1 — the timeout that works
 
 - **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
