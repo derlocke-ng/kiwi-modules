@@ -267,6 +267,7 @@ class TestNetbootServer(unittest.TestCase):
                 t.addfile(info, io.BytesIO(b""))
             buf.seek(0)
             self.nb.put(MAC, buf, out)
+        self.assertNotIn(MAC, self.nb.waiting())               # (and the one before it for that MAC goes with it)
         with open(os.path.join(self.nb.RUN, "https"), "w") as f:
             f.write("https://10.81.0.10:8443\n")
         with self.assertRaises(SystemExit):                    # made for another address: its file would never come
@@ -278,11 +279,53 @@ class TestNetbootServer(unittest.TestCase):
         self.nb.drop("52:54:00:81:00:23")
         self.nb.drop(MAC)
         self.assertEqual(self.nb.waiting(), {})
-        self.assertEqual([e["what"] for e in self.nb.listing()["events"]], ["waits", "waits", "waits", "dropped", "dropped"])
+        self.assertEqual([e["what"] for e in self.nb.listing()["events"]], ["waits", "waits", "dropped", "waits", "dropped", "dropped"])
 
     def test_a_machine_past_its_time_waits_no_more(self):
-        self.nb.put(MAC, piece_tar(expires=int(time.time()) - 1), io.StringIO())
+        with self.assertRaisesRegex(SystemExit, "over already"):
+            self.nb.put(MAC, piece_tar(expires=int(time.time()) - 1), io.StringIO())
         self.assertEqual(self.nb.waiting(), {})
+        self.nb.put(MAC, piece_tar(expires=int(time.time()) + 60), io.StringIO())
+        self.assertEqual(self.nb.waiting(now=time.time() + 61), {})
+
+    def test_a_machine_waits_a_day_at_most_whatever_its_installer_says(self):
+        """Its own file (password hash, SSH keys, LUKS password) is here while it waits: a day at most, whatever
+        time its installer names; no time, not a number, NaN or infinite: refused."""
+        now = time.time()
+        self.nb.put(MAC, piece_tar(expires=int(now) + 365 * 86400), io.StringIO())
+        self.assertLessEqual(self.nb.waiting()[MAC]["expires"], time.time() + 24 * 3600)
+        self.assertGreater(self.nb.waiting()[MAC]["expires"], now + 23 * 3600)
+        self.assertEqual(self.nb.waiting(now=time.time() + 24 * 3600 + 1), {})
+        self.nb.put(MAC, piece_tar(expires=int(now) + 600), io.StringIO())
+        self.assertEqual(self.nb.waiting()[MAC]["expires"], int(now) + 600)         # less than a day: as it says
+        for bad in (float("nan"), float("inf"), "soon", None):
+            buf = piece_tar()
+            with tarfile.open(fileobj=buf) as t:
+                members = {m.name: t.extractfile(m).read() for m in t.getmembers()}
+            meta = json.loads(members["piece.json"])
+            if bad is None:
+                del meta["expires"]
+            else:
+                meta["expires"] = bad
+            members["piece.json"] = json.dumps(meta).encode()
+            out = io.BytesIO()
+            with tarfile.open(fileobj=out, mode="w") as t:
+                for n, data in members.items():
+                    info = tarfile.TarInfo(n)
+                    info.size = len(data)
+                    t.addfile(info, io.BytesIO(data))
+            out.seek(0)
+            with self.assertRaisesRegex(SystemExit, "says no time it waits until"):
+                self.nb.put("52:54:00:81:00:22", out, io.StringIO())
+        self.assertEqual(sorted(self.nb.waiting()), [MAC])
+
+    def test_a_new_installer_that_does_not_come_takes_the_old_one_with_it(self):
+        self.nb.put(MAC, piece_tar(pid="old"), io.StringIO())
+        with self.assertRaisesRegex(SystemExit, "could not be fetched"):     # a shared file that does not come
+            self.nb.put(MAC, piece_tar(pid="new", fetch=[{"url": "file:///nonexistent/k", "sha256": "0" * 64}]), io.StringIO())
+        self.assertEqual(self.nb.waiting(), {})
+        self.assertEqual(self.nb.events()[-1]["what"], "dropped")
+        self.assertEqual(self.nb.events()[-1]["detail"], "its new installer did not come")
 
     def test_its_own_file_goes_over_https_to_its_mac_only_and_only_once(self):
         import ssl
@@ -366,8 +409,73 @@ class TestNetbootServer(unittest.TestCase):
     def test_an_installer_with_two_own_files_waits_until_both_went(self):
         self.nb.put(MAC, piece_tar(secret={"preseed.cfg": b"a", "kiwi-server.tar": b"b"}), io.StringIO())
         piece = self.nb.read_piece(MAC)
-        self.assertFalse(self.nb.went(MAC, "preseed.cfg", piece))
-        self.assertTrue(self.nb.went(MAC, "kiwi-server.tar", piece))
+        self.assertEqual(self.nb.claim(MAC, "preseed.cfg", piece), (True, False))
+        self.assertEqual(self.nb.claim(MAC, "preseed.cfg", piece), (False, False))      # once
+        self.assertEqual(self.nb.claim(MAC, "kiwi-server.tar", piece), (True, True))
+
+    def serve(self):
+        """Its HTTP and HTTPS servers on 127.0.0.1, whose MAC is MAC: (http base, https base, get)."""
+        import ssl
+        with open(self.cert) as f:
+            if not f.read().startswith("-----"):
+                self.skipTest("no openssl here")
+        arp = os.path.join(self.tmp, "arp")
+        with open(arp, "w") as f:
+            f.write("IP address HW type Flags HW address Mask Device\n127.0.0.1 0x1 0x2 %s * lo\n" % MAC)
+        real = self.nb.neighbour_mac
+        self.nb.neighbour_mac = lambda ip: real(ip, arp)
+        try:
+            httpd = self.nb.Server(("127.0.0.1", 0), self.nb.Handler)
+            secure = self.nb.https_server("127.0.0.1", 0, self.cert, self.key)
+        except OSError as e:
+            self.skipTest("no loopback here: %s" % e)
+        httpd.base = "http://127.0.0.1:%d" % httpd.server_address[1]
+        httpd.grub = "(http,127.0.0.1:%d)" % httpd.server_address[1]
+        secure.base, secure.grub = httpd.base, httpd.grub
+        for srv in (httpd, secure):
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            self.addCleanup(srv.server_close)
+            self.addCleanup(srv.shutdown)
+        https = "https://127.0.0.1:%d" % secure.server_address[1]
+        ctx = ssl.create_default_context(cafile=self.cert)
+        try:
+            socket.create_connection(("127.0.0.1", httpd.server_address[1]), timeout=5).close()
+        except OSError as e:
+            self.skipTest("no loopback here: %s" % e)
+
+        def get(path, method="GET"):
+            req = urllib.request.Request(https + path, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.read()
+        return httpd.base, https, get
+
+    def test_its_own_files_go_once_also_when_asked_for_at_the_same_time(self):
+        """Seen in a review: Debian's preseed fetched five times while its other file had not gone, and four GETs
+        of live.ign at the same time all answered. Each own file is taken before it is sent: one request gets it."""
+        import concurrent.futures
+        _base, _https, get = self.serve()
+        self.nb.put(MAC, piece_tar(secret={"preseed.cfg": b"PRESEED", "kiwi-server.tar": b"TAR"}), io.StringIO())
+        self.assertEqual(get("/m/%s/preseed.cfg" % MAC, "HEAD")[0], 200)                 # a look takes nothing
+        self.assertEqual(get("/m/%s/preseed.cfg" % MAC), (200, b"PRESEED"))
+        self.assertEqual([get("/m/%s/preseed.cfg" % MAC)[0] for _ in range(4)], [410] * 4)
+        self.assertEqual(get("/m/%s/preseed.cfg" % MAC, "HEAD")[0], 410)
+        self.assertIn(MAC, self.nb.waiting())                                            # its other file has not gone
+        self.assertEqual(get("/m/%s/kiwi-server.tar" % MAC), (200, b"TAR"))
+        until = time.time() + 10
+        while MAC in self.nb.waiting() and time.time() < until:
+            time.sleep(0.05)
+        self.assertNotIn(MAC, self.nb.waiting())
+        self.assertIn("again", [e["what"] for e in self.nb.events()])
+        big = os.urandom(8 << 20)
+        self.nb.put(MAC, piece_tar(secret={"live.ign": big}), io.StringIO())
+        with concurrent.futures.ThreadPoolExecutor(4) as ex:
+            got = [f.result() for f in [ex.submit(get, "/m/%s/live.ign" % MAC) for _ in range(4)]]
+        self.assertEqual(sorted(c for c, _b in got), [200, 410, 410, 410])
+        self.assertEqual(next(b for c, b in got if c == 200), big)
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ import hashlib
 import http.server
 import ipaddress
 import json
+import math
 import os
 import re
 import shutil
@@ -51,6 +52,7 @@ LOADERS = {
 MAC = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
 EVENTS_KEPT = 200
+HOURS = 24          # a machine waits for its reinstall a day at most, whatever its installer says: its secrets are here
 _EVENTS = threading.Lock()
 
 
@@ -414,14 +416,32 @@ def own_https():
         return None
 
 
+def until(piece, now=None):
+    """When it waits no more: its installer's time (expires), at most a day from now. None, not a number, NaN,
+    infinite, or over already: refused."""
+    now = time.time() if now is None else now
+    try:
+        e = float(piece.get("expires"))
+    except (TypeError, ValueError):
+        e = float("nan")
+    if not math.isfinite(e):
+        raise SystemExit("netboot: the installer says no time it waits until (expires: %r): refused" % piece.get("expires"))
+    if e <= now:
+        raise SystemExit("netboot: the installer's time is over already: refused")
+    return int(min(e, now + HOURS * 3600))
+
+
 def put(mac, stream, out=sys.stderr):
     """A machine's installer from kiwi-server: its scripts, piece.json and its own files in a tar. The shared
-    files it names are fetched first, its signed loaders put where its firmware asks; then it waits."""
+    files it names are fetched first, its signed loaders put where its firmware asks; then it waits, a day at
+    most. One that does not come takes the one before it for this MAC with it: the machine never installs
+    itself with an installer older than the newest it was given."""
     mac = norm_mac(mac)
     os.makedirs(machines_dir(), mode=0o700, exist_ok=True)
     new = os.path.join(machines_dir(), "." + mac + ".new")
     shutil.rmtree(new, ignore_errors=True)
     os.mkdir(new, 0o700)
+    done = False
     try:
         with tarfile.open(fileobj=stream, mode="r|*") as t:
             for m in t:
@@ -433,6 +453,9 @@ def put(mac, stream, out=sys.stderr):
                 os.chmod(os.path.join(new, m.name), 0o600)
         with open(os.path.join(new, "piece.json")) as f:
             piece = json.load(f)
+        piece["expires"] = until(piece)
+        with open(os.path.join(new, "piece.json"), "w") as f:
+            json.dump(piece, f)
         for script in ("boot.ipxe", "grub.cfg"):
             if not os.path.isfile(os.path.join(new, script)):
                 raise SystemExit("netboot: no %s in the tar" % script)
@@ -450,23 +473,29 @@ def put(mac, stream, out=sys.stderr):
                 raise SystemExit("netboot: this installer fetches its own file from %s, this node serves it at %s"
                                  % (piece["https"], here))
         for f in piece.get("fetch") or []:
-            fetch_once(f["url"], f["sha256"], shared_file(f["url"]), out)
+            try:
+                fetch_once(f["url"], f["sha256"], shared_file(f["url"]), out)
+            except OSError as e:
+                raise SystemExit("netboot: %s could not be fetched: %s" % (f["url"], e))
         place_loader(piece)
         old = os.path.join(machines_dir(), mac)
         shutil.rmtree(old, ignore_errors=True)
         os.replace(new, old)
+        done = True
     finally:
         shutil.rmtree(new, ignore_errors=True)
+        if not done and os.path.isdir(piece_dir(mac)):
+            drop(mac, "dropped", "its new installer did not come")
     event("waits", mac, piece.get("name", ""), piece.get("kind", ""), piece.get("id", ""))
     tell_server()
     print("%s (%s) waits for its reinstall" % (piece.get("name") or mac, mac), file=out, flush=True)
 
 
-def drop(mac, why="dropped"):
+def drop(mac, why="dropped", detail=""):
     mac = norm_mac(mac)
     piece = read_piece(mac, now=0) or {}
     shutil.rmtree(piece_dir(mac), ignore_errors=True)
-    event(why, mac, piece.get("name", ""), "", piece.get("id", ""))
+    event(why, mac, piece.get("name", ""), detail, piece.get("id", ""))
     tell_server()
 
 
@@ -491,8 +520,10 @@ def lines(now=None, days=2):
 _WENT = threading.Lock()
 
 
-def went(mac, name, piece):
-    """One of its own files went whole; True when that was the last: it waits no more."""
+def claim(mac, name, piece):
+    """One of its own files is taken before a byte of it goes, under a lock: (True, whether it was the last of its
+    own files) for the first request; (False, False) for every one after it, one at the same time too, and when
+    it cannot be written down (then it goes to nobody)."""
     with _WENT:
         p = os.path.join(piece_dir(mac), "went")
         try:
@@ -500,13 +531,23 @@ def went(mac, name, piece):
                 done = set(f.read().split())
         except OSError:
             done = set()
+        if name in done:
+            return False, False
         done.add(name)
         try:
             with open(p, "w") as f:
                 f.write("\n".join(sorted(done)) + "\n")
         except OSError:
-            return False
-        return set(piece.get("secret") or []) <= done
+            return False, False
+        return True, set(piece.get("secret") or []) <= done
+
+
+def claimed(mac, name):
+    try:
+        with open(os.path.join(piece_dir(mac), "went")) as f:
+            return name in f.read().split()
+    except OSError:
+        return False
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -591,7 +632,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 class SecretHandler(Handler):
-    """HTTPS: a machine's own files, only to the address whose MAC it is, each once."""
+    """HTTPS: a machine's own files, only to the address whose MAC it is, each once: taken before it is sent, so
+    that no second request gets it, one at the same time neither."""
 
     def log_message(self, fmt, *args):
         say("%s https %s" % (self.client_address[0], fmt % args))
@@ -611,10 +653,21 @@ class SecretHandler(Handler):
             event("refused", mac, piece.get("name", ""), "%s asked, its MAC is %s" % (self.client_address[0], seen or "unknown"),
                   piece.get("id", ""))
             return self.send_text("not yours\n", 403)
-        if self.head:
+        if self.head:               # a look takes nothing
+            if claimed(mac, r[2]):
+                return self.send_text("fetched already\n", 410)
             return self.send_file(os.path.join(piece_dir(mac), r[2]))
+        first, last = claim(mac, r[2], piece)
+        if not first:               # once: a second request, also one at the same time, gets nothing
+            event("again", mac, piece.get("name", ""), "%s asked for %s again: refused" % (self.client_address[0], r[2]),
+                  piece.get("id", ""))
+            return self.send_text("fetched already\n", 410)
         whole = self.send_file(os.path.join(piece_dir(mac), r[2]))
-        if whole and went(mac, r[2], piece):
+        if not whole:
+            # it went in part: the installer cannot do without it, and it never goes again
+            drop(mac, "broken", "%s did not go whole" % r[2])
+            say("%s (%s): %s did not go whole: it waits no more" % (piece.get("name") or mac, mac, r[2]))
+        elif last:
             # its installer has what it needs: it waits no more and starts from its disk from now on
             drop(mac, "fetched")
             say("%s (%s): its installer fetched its own files: it waits no more" % (piece.get("name") or mac, mac))

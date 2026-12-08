@@ -74,7 +74,10 @@
 {% if dhcp_enabled and 'netboot' in modules and nb_at %}
 {% set nb_at = nb_at.split('/')[0] %}
 {% set nb_http = nb_at ~ ':' ~ (nb.get('http_port') or 8067) %}
-{# dhcp-no-override: the boot file in its own field, not as option 67: shim reads only the field (lab, 8 Dec 2026) #}
+{# dhcp-no-override: the boot file in its own field, not as option 67: shim reads only the field (lab, 8 Dec 2026).
+   dnsmasq has no form of it for a tag, so it holds for every answer; for everybody else it only means dnsmasq
+   does not borrow the boot file and server name fields as room for more options, which Pi-hole's few options
+   (router, DNS, domain, time, lease) never need: they get the same answer as before #}
 {% set _ = lines.extend(['dhcp-hostsdir=/etc/kiwi-netboot', 'dhcp-no-override',
     'dhcp-userclass=set:kiwi-ipxe,iPXE',
     'dhcp-match=set:kiwi-efi,option:client-arch,7', 'dhcp-match=set:kiwi-efi,option:client-arch,9',

@@ -25,6 +25,11 @@
   (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: a CoreOS VM with Secure Boot on (OVMF with
   Microsoft's keys) and an encrypted Debian VM with Secure Boot on installed themselves through shim and GRUB;
   machines that wait for nothing get no answer (`dhcp-ignore`).
+  - After a review (8 Dec): a machine's own file is taken before it is sent, so a second request gets nothing
+    (410), also one at the same time (four parallel GETs of live.ign all answered before; Debian's preseed went
+    five times); a file that went only in part ends the wait. A machine waits a day at most, whatever time its
+    installer names (none, NaN or infinite: refused). A new installer for a MAC that does not come takes the one
+    before it with it. Why Pi-hole's `dhcp-no-override` for every answer is harmless is written beside it.
 
 ## 0.158.0 — A VPN group reaches of the master only what it was given
 
