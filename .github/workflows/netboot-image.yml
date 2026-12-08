@@ -1,0 +1,42 @@
+# The netboot module's image: proxy DHCP, TFTP, iPXE and the installers over HTTP, from Debian's packages. Pushed to GHCR as
+# ghcr.io/<owner>/netboot:<TAG> when its files change on main; a pull request only builds it.
+# Bump TAG with any change here.
+name: netboot image
+
+on:
+  push:
+    branches: [main]
+    paths: ['images/netboot/**', '.github/workflows/netboot-image.yml']
+  pull_request:
+    paths: ['images/netboot/**', '.github/workflows/netboot-image.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  TAG: 1-kiwi1
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3      # arm64 and 32-bit arm for the boards (Odroid, Banana Pi M1/M2, Pi)
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: images/netboot
+          file: images/netboot/Containerfile
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/${{ github.repository_owner }}/netboot:${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

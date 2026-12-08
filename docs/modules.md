@@ -70,6 +70,7 @@ choose; nothing that keeps data does by default.
 | `sftp` | node | An SFTP server on its own port, to fetch downloads from the LAN or the mesh. |
 | `gateway` | node | Routes LAN clients that use this machine as their gateway through the VPN client. |
 | `dhcp-relay` | node | Passes the LAN's DHCP requests on to Pi-hole, so that Pi-hole can be the LAN's DHCP server. |
+| `netboot` | node | Installs the machines of its LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, once, then it starts from its disk again. UEFI machines start through their operating system's signed shim and GRUB (Secure Boot on or off), BIOS machines through iPXE; a machine's own file goes over HTTPS only, checked against the network's CA. Proxy DHCP: the router keeps handing out the addresses, and every other device on the LAN gets no answer from it. Where Pi-hole hands out the leases on the same machine, Pi-hole answers the network boot instead. |
 | `tang` | node, master | Tang servers, which let the encrypted machines of the network unlock their disks at boot without anyone typing a key. |
 | `control` | node | The control node: kiwi-server with web pages, reachable from the mesh; and a status page without a login at `status.<hostname>` (`status_page: false` switches it off). |
 | `nostr-relay` | node, master | strfry, a nostr relay, behind the reverse proxy. A hub keeps its data on it. |

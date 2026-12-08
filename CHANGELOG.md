@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+- **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,
+  2). A new module for a node: proxy DHCP and TFTP (dnsmasq) that answer the network boot (PXE) of a machine
+  only while it waits for a reinstall, and HTTP and HTTPS servers on the LAN address that give each waiting
+  machine its installer by its MAC address.
+  - **Secure Boot stays on**: UEFI firmware gets its operating system's signed loaders by TFTP, shim (signed by
+    Microsoft) and GRUB (signed by Fedora or Debian), which check the kernel: Fedora's out of Fedora CoreOS's own
+    root file system (erofs-utils), Debian's from its netboot installer, checked by SHA256SUMS. BIOS firmware gets
+    iPXE. Both fetch only public files over HTTP.
+  - **A machine's own file over HTTPS only**: its Ignition or preseed (password hash, SSH keys, LUKS password) the
+    installer itself fetches over HTTPS (`https_port`, 8443), the certificate checked against the network's CA,
+    which kiwi-server issues for the node's LAN address (`tls_fullchain`, `tls_privkey`, `address`: Generated).
+    It stays in RAM, goes only to the address whose MAC it is, and only once; then the machine starts from its
+    disk. Without a certificate the app takes no installer with such a file.
+  - **Pi-hole as the LAN's DHCP server**: on a machine whose Pi-hole hands out the leases (dns `dhcp_enabled`, with
+    `dhcp-relay`), Pi-hole's own dnsmasq answers the network boot instead: the dns app adds the PXE lines and reads
+    the waiting machines from a file the netboot app writes (`dhcp-hostsdir`); netboot then runs TFTP only. Before,
+    netboot refused to share a machine with `dhcp-relay`.
+  - `netboot.py lines`: what the app holds and whose installer went, for the machine agent's report (kiwi-server's
+    control node then knows a machine took its installer).
+  The installers' shared files are fetched once, checked against their checksums. Its image is `images/netboot`
+  (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: a CoreOS VM with Secure Boot on (OVMF with
+  Microsoft's keys) and an encrypted Debian VM with Secure Boot on installed themselves through shim and GRUB;
+  machines that wait for nothing get no answer (`dhcp-ignore`).
+  - After a review (8 Dec): a machine's own file is taken before it is sent, so a second request gets nothing
+    (410), also one at the same time (four parallel GETs of live.ign all answered before; Debian's preseed went
+    five times); a file that went only in part ends the wait. A machine waits a day at most, whatever time its
+    installer names (none, NaN or infinite: refused). A new installer for a MAC that does not come takes the one
+    before it with it. Why Pi-hole's `dhcp-no-override` for every answer is harmless is written beside it.
+  - After a re-review: an installer that breaks off while its own file goes (a reset connection) ends the wait,
+    with the event `broken`; before, the send's error skipped that, and the machine kept waiting for a file that
+    never goes again. Where kiwi-server says the machine's kernel and podman take it (`noswap`, Generated), the
+    RAM the installers wait in is never swapped out (tmpfs `noswap`; never with docker, which refuses it).
+
 ## 0.159.0 — The VPN server sets the host's route of the mesh at each start
 
 - **The VPN server sets the host's route of the mesh at each of its starts.** On a master the proxy and DNS
