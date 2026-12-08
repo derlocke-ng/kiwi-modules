@@ -662,7 +662,12 @@ class SecretHandler(Handler):
             event("again", mac, piece.get("name", ""), "%s asked for %s again: refused" % (self.client_address[0], r[2]),
                   piece.get("id", ""))
             return self.send_text("fetched already\n", 410)
-        whole = self.send_file(os.path.join(piece_dir(mac), r[2]))
+        try:
+            whole = self.send_file(os.path.join(piece_dir(mac), r[2]))
+        except OSError as e:        # the installer broke off (a reset, a broken pipe; TLS errors are OSErrors too)
+            whole = False
+            self.close_connection = True
+            say("%s (%s): %s broke off: %s" % (piece.get("name") or mac, mac, r[2], e))
         if not whole:
             # it went in part: the installer cannot do without it, and it never goes again
             drop(mac, "broken", "%s did not go whole" % r[2])

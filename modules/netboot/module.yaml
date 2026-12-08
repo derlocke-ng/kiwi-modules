@@ -60,6 +60,11 @@ settings:
     group: Generated
     help: "This machine's LAN address. Filled in by kiwi-server from network.address: the installers fetch from it, and its certificate names it."
     default: ""
+  - key: noswap
+    type: bool
+    group: Generated
+    help: "Filled in by kiwi-server: the installers in RAM never go to a swap device (tmpfs noswap), where the machine's system takes it (kernel 6.4 and newer, podman)."
+    default: false
   - key: tls_fullchain
     group: Generated
     type: file

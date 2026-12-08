@@ -21,7 +21,8 @@ services:
       NETBOOT_HOSTS_DIR: /data/dhcp
 {% endif %}
     tmpfs:
-      - /run/netboot:mode=0700
+      # noswap: its pages never go to a swap device (kernel 6.4 and newer; podman takes it, rootful)
+      - /run/netboot:mode=0700{{ ',noswap' if runtime == 'podman' and noswap else '' }}
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-netboot:/data:z
     restart: unless-stopped

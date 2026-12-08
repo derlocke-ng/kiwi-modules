@@ -64,12 +64,14 @@ class TestNetbootModule(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def render(self, modules, config=None, files=None, settings=None):
+    def render(self, modules, config=None, files=None, settings=None, runtime=None):
         """`config`: {module: settings}; `files`: {name next to the machine file: bytes}; `settings`: netboot's."""
         p = os.path.join(self.tmp, "nb.yaml")
         with open(os.path.join(self.tmp, "seed"), "wb") as f:
             f.write(b"kiwi-netboot-test-seed-0123456789")
         node = {"docker_dir": "/srv/kiwi", "modules": modules}
+        if runtime:
+            node["runtime"] = runtime
         for m, v in (config or {}).items():
             node[m] = dict(v)
         if settings:
@@ -100,6 +102,16 @@ class TestNetbootModule(unittest.TestCase):
             stack = f.read()
         for port in ("67/udp", "69/udp", "4011/udp", "8067/tcp", "8443/tcp"):
             self.assertIn("'%s'" % port, stack)
+
+    def test_its_installers_in_ram_never_go_to_swap_where_the_system_takes_it(self):
+        """tmpfs pages can be swapped out: where kiwi-server says the machine's kernel and podman take it, the RAM
+        the installers wait in is noswap. docker refuses the option: never there."""
+        for runtime, noswap, want in (("podman", True, "/run/netboot:mode=0700,noswap"), ("podman", False, "/run/netboot:mode=0700"),
+                                      ("docker", True, "/run/netboot:mode=0700")):
+            rc, out = self.render(["netboot"], settings={"noswap": noswap}, runtime=runtime)
+            self.assertEqual(rc, 0)
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                self.assertEqual(yaml.safe_load(f)["services"]["kn-netboot"]["tmpfs"], [want], (runtime, noswap))
 
     def test_its_certificate_lands_beside_its_data_and_the_key_is_roots(self):
         rc, out = self.render(["netboot"], files={"fullchain.pem": b"CHAIN", "privkey.pem": b"KEY"},
@@ -476,6 +488,32 @@ class TestNetbootServer(unittest.TestCase):
             got = [f.result() for f in [ex.submit(get, "/m/%s/live.ign" % MAC) for _ in range(4)]]
         self.assertEqual(sorted(c for c, _b in got), [200, 410, 410, 410])
         self.assertEqual(next(b for c, b in got if c == 200), big)
+
+    def test_its_own_file_cut_off_by_the_installer_ends_the_wait_and_says_so(self):
+        """Seen in a review: an installer that broke off while its own file went (a reset connection) made the send
+        raise before the end of the wait was said: the machine kept waiting with a file that can never go again
+        (410), and the control node took it for held. Now it waits no more, and the event says why."""
+        import ssl
+        import struct
+        _base, https, _get = self.serve()
+        self.nb.put(MAC, piece_tar(secret={"live.ign": os.urandom(48 << 20)}), io.StringIO())
+        port = int(https.rsplit(":", 1)[1])
+        ctx = ssl.create_default_context(cafile=self.cert)
+        s = ctx.wrap_socket(socket.create_connection(("127.0.0.1", port), timeout=10), server_hostname="127.0.0.1")
+        s.sendall(("GET /m/%s/live.ign HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" % MAC).encode())
+        got = b""
+        while b"\r\n\r\n" not in got:                          # its headers, and a little of the file
+            got += s.recv(65536)
+        self.assertTrue(got.startswith(b"HTTP/1.1 200"), got[:60])
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        s.close()                                              # cut off: a reset, as a machine that stops
+        until = time.time() + 20
+        while MAC in self.nb.waiting() and time.time() < until:
+            time.sleep(0.05)
+        self.assertNotIn(MAC, self.nb.waiting())
+        self.assertFalse(os.path.exists(os.path.join(self.nb.RUN, "machines", MAC)))
+        broken = [e for e in self.nb.events() if e["what"] == "broken"]
+        self.assertEqual([(e["mac"], e["detail"]) for e in broken], [(MAC, "live.ign did not go whole")])
 
 
 if __name__ == "__main__":

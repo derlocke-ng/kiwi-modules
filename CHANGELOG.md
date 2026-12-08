@@ -30,6 +30,10 @@
     five times); a file that went only in part ends the wait. A machine waits a day at most, whatever time its
     installer names (none, NaN or infinite: refused). A new installer for a MAC that does not come takes the one
     before it with it. Why Pi-hole's `dhcp-no-override` for every answer is harmless is written beside it.
+  - After a re-review: an installer that breaks off while its own file goes (a reset connection) ends the wait,
+    with the event `broken`; before, the send's error skipped that, and the machine kept waiting for a file that
+    never goes again. Where kiwi-server says the machine's kernel and podman take it (`noswap`, Generated), the
+    RAM the installers wait in is never swapped out (tmpfs `noswap`; never with docker, which refuses it).
 
 ## 0.159.0 — The VPN server sets the host's route of the mesh at each start
 
