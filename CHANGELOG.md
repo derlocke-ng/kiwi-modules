@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.156.0 — mesh: the old route into the VPN client goes
 
 - **mesh: a machine moved from vpn-client to the mesh part loses the old route into the VPN client.** Its
   stack now says the mesh range with no container to route it through, so kiwi-stack takes the route away
