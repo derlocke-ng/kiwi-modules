@@ -2,18 +2,41 @@
 
 ## Unreleased
 
+- **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
+  docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
+  vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and
+  how fixes are announced. `.github/workflows/sbom.yml` attaches CycloneDX SBOMs made by Syft to each release:
+  one of the tree, and one of each of this repository's own images (tang, strfry, ejabberd, keepalived) at the
+  tag the modules use. `.github/workflows/image-scan.yml` scans those images with Trivy every Monday and after
+  an image is pushed; it only reports, to the run's summary and the Security tab. New actions are pinned to
+  commits. The changelog test now skips this "Unreleased" heading.
+- **reverse-proxy: a TLS profile after BSI TR-02102-2** (`tls_profile: bsi`; the default `standard`
+  renders the config of before, byte for byte). For every site of the machine: TLS 1.2 and 1.3, AES-GCM
+  only (no ChaCha20, no CBC, no RSA key exchange), the groups the TR lists (secp256r1/384r1/521r1,
+  Brainpool, ffdhe3072/4096) after the hybrids with ML-KEM it means to recommend (SecP256r1MLKEM768,
+  SecP384r1MLKEM1024), signatures with PSS or ECDSA (no PKCS#1 v1.5), the server's order first. Not
+  X25519, which the TR does not list: a browser that pairs ML-KEM only with X25519 uses a classical curve
+  alone then. Checked with `nginx -t` and handshakes against `nginx:1-alpine` (nginx 1.31.9, OpenSSL 3.5.9).
 - **How long logs with addresses are kept, in days** (kiwi-server's `privacy:` setting, proposal 1 of
-  its design `docs/design/compliance.md`). Three new settings, which kiwi-server fills in; `0`, the
-  default, renders every file as before, byte for byte.
-  - `dns.query_days`: Pi-hole's query log (`FTLCONF_database_maxDBdays`). Under 6 days its text log of
-    the queries (`pihole.log`, kept about six days by Pi-hole's own rotation) is not written either
-    (`FTLCONF_dns_queryLogging=false`). An `FTLCONF_` of the same name in `extra_env` wins.
+  its design `docs/design/compliance.md`). Three new settings, which kiwi-server fills in; `0` is the
+  default and keeps every log as before.
+  - `dns.query_days`: Pi-hole's query log (`FTLCONF_database_maxDBdays`) and its table of devices
+    (`FTLCONF_database_network_expire`). Under 6 days its text log (`pihole.log`, kept about six days by
+    Pi-hole's own rotation) is not written either: no queries (`FTLCONF_dns_queryLogging=false`) and,
+    with DHCP on, no leases (`quiet-dhcp`, `quiet-dhcp6`, `quiet-ra`). An `FTLCONF_` of the same name in
+    `extra_env` wins.
   - `reverse-proxy.logs_days`: nginx's log files on a machine with public sites. A script,
     `kiwi/nginx-logs.sh`, shifts the daily copies and deletes the ones older than the days set, also
     those left from a longer setting; `0` keeps today's file and yesterday's copy, as before.
   - `fail2ban.logs_days`: what fail2ban remembers of banned addresses (`dbpurgeage` in
     `fail2ban.d/kiwi.local`) and its own log, turned over daily instead of weekly (an init script
-    writes the container's logrotate file).
+    writes the container's logrotate file and deletes copies older than the days set). fail2ban's purge
+    keeps an address these days plus three times its last ban; one banned for good (-1) stays.
+  - **Rendered for every machine, also one that never sets it:** when the days are taken away again,
+    the copies they left are deleted. `<prefix>-nginx-logs.service` (machines with public sites) gets an
+    `ExecStartPre` that deletes nginx's copies older than yesterday's, and fail2ban's `51-kiwi-files`
+    deletes copies of its log beyond the image's seven (a restart of fail2ban at the next apply). Where
+    the days were never set there are no such copies: nothing else changes.
   The journal of each machine is kiwi-server's to limit; with podman it holds the containers' output too.
 
 ## 0.152.2 — fail2ban reads Nextcloud's log where it is
