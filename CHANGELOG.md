@@ -10,6 +10,18 @@
   tag the modules use. `.github/workflows/image-scan.yml` scans those images with Trivy every Monday and after
   an image is pushed; it only reports, to the run's summary and the Security tab. New actions are pinned to
   commits. The changelog test now skips this "Unreleased" heading.
+- **reverse-proxy: a TLS profile after BSI TR-02102-2** (`tls_profile: bsi`; the default `standard`
+  renders the config of before, byte for byte). For every site of the machine: TLS 1.2 and 1.3, AES-GCM
+  only (no ChaCha20, no CBC, no RSA key exchange), the groups the TR lists (secp256r1/384r1/521r1,
+  Brainpool, ffdhe3072/4096) after the hybrids with ML-KEM it means to recommend (SecP256r1MLKEM768,
+  SecP384r1MLKEM1024), signatures with PSS or ECDSA (no PKCS#1 v1.5), the server's order first. Not
+  X25519, which the TR does not list: a browser that pairs ML-KEM only with X25519 uses a classical curve
+  alone then. Checked with `nginx -t` and handshakes against `nginx:1-alpine` (nginx 1.31.9, OpenSSL 3.5.9).
+## 0.152.2 — fail2ban reads Nextcloud's log where it is
+
+- **cloud: fail2ban reads Nextcloud's log where it is.** The jail followed `/mnt/ncdata/nextcloud.log`;
+  Nextcloud AIO writes `/var/www/html/data/nextcloud.log` (its entrypoint sets `logfile` there), so no
+  wrong login was ever seen.
 
 ## 0.152.1 — the timeout that works
 
