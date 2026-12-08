@@ -4208,7 +4208,8 @@ class TestVersion(unittest.TestCase):
         with open(os.path.join(ROOT, "kiwi.manifest")) as f:
             manifest = next(line.split("=", 1)[1].strip() for line in f if line.startswith("VERSION="))
         with open(os.path.join(ROOT, "CHANGELOG.md")) as f:
-            changelog = next(line.split()[1] for line in f if line.startswith("## "))
+            # the newest released version; changes not released yet stand above it, under "## Unreleased"
+            changelog = next(line.split()[1] for line in f if re.match(r"## [0-9]", line))
         self.assertEqual(VERSION, manifest)
         self.assertEqual(VERSION, changelog)
 
