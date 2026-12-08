@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.154.0 — an empty part's restore test is untested, not failed
 
 - **backup: an empty part's restore test is untested, not failed.** A Pastebin nobody used yet has a copy
   with no files; the weekly test called that a failure (lab, 8 Dec 2026), a false alarm every week. When
