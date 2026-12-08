@@ -9,8 +9,9 @@
   machine's own file (its Ignition or preseed) stays in RAM, goes only to the address whose MAC it is, and only
   once; then the machine starts from its disk. The installers' shared files are fetched once, checked against
   their checksums. kiwi-server hands a machine its installer (`kiwi-server netboot`). Its image is
-  `images/netboot` (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: a CoreOS VM (BIOS) and a Debian
-  VM (UEFI, the firmware's own PXE) installed themselves from it.
+  `images/netboot` (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: CoreOS VMs with BIOS and with UEFI
+  and an encrypted Debian VM with UEFI (the firmware's own PXE) installed themselves from it; machines that wait
+  for nothing get no answer (`dhcp-ignore`).
 
 ## 0.158.0 — A VPN group reaches of the master only what it was given
 
