@@ -2223,6 +2223,39 @@ class TestFederation(unittest.TestCase):
         self.assertRegex(compose, r"server=/internal/[0-9.]+;server=/\*\.internal/[0-9.]+")    # past Pi-hole's local=/internal/
         self.assertEqual(compose.count("server=/%s/" % m["domain"]), 1)                       # its own domain once, as before
 
+    def test_a_master_gives_the_link_its_pre_shared_key_from_a_file_of_its_own(self):
+        """kiwi-server's engine step 6: a pre-shared key on every tunnel. The link's comes from
+        secrets/federation/psk (kiwi-server federate writes it), a line per partner, into fed.psk; start.sh
+        reads the partner's line when the link is set and never holds the key itself."""
+        import base64
+        key = base64.b64encode(b"a made-up pre-shared key, 32 b!!").decode()
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": self.PARTNER}
+        m["dns_records"] = RECORDS
+        out = self.render("gate-fed-plain", m)
+        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+            start = f.read()
+        self.assertNotIn("preshared-key", start)                                  # no key: the link as before
+        self.assertFalse(os.path.exists(os.path.join(out, "km-vpn-server", "fed.psk")))
+        os.makedirs(os.path.join(self.tmp, "secrets", "federation"), exist_ok=True)
+        with open(os.path.join(self.tmp, "secrets", "federation", "psk"), "w") as f:
+            f.write("# the pre-shared key of each linked network's link\nkiwi2 %s\n" % key)
+        out = self.render("gate-fed-psk", m)
+        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+            start = f.read()
+        psk = os.path.join(out, "km-vpn-server", "fed.psk")
+        with open(psk) as f:
+            self.assertIn("kiwi2 %s\n" % key, f.read())
+        self.assertEqual(os.stat(psk).st_mode & 0o777, 0o600)
+        self.assertIn("awk -v n=kiwi2 '$1 == n {printf \"%s\", $2; exit}' /etc/wireguard/fed.psk > /run/wg-fed.psk", start)
+        self.assertIn("wg set wg-fed peer", start)
+        self.assertIn(" preshared-key /run/wg-fed.psk endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16", start)
+        self.assertLess(start.index("preshared-key /run/wg-fed.psk"), start.index("rm -f /run/wg-fed.psk"))
+        self.assertNotIn(key, start)
+        # no link: no file, whatever the secrets hold
+        plain = self.render("gate-nofed", json.loads(json.dumps(MACHINES["gate"])))
+        self.assertFalse(os.path.exists(os.path.join(plain, "km-vpn-server", "fed.psk")))
+
     def test_a_master_links_to_a_partner_and_lets_in_only_what_is_shared(self):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": self.PARTNER}

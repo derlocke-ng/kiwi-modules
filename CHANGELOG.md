@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **vpn-server 1.3.0: a pre-shared key on the federation link** (kiwi-server's engine step 6: a pre-shared
+  key on every tunnel). A new file setting `federation_psk`, empty by default and then
+  `secrets/federation/psk` when it exists (kiwi-server federate writes it: a partner's name and its key, a
+  line each), goes into `fed.psk` (0600) beside `start.sh`. `start.sh` sets each partner's peer with
+  `preshared-key` from its line, through a file in `/run` that is removed at once; a partner without a line
+  gets none. Without the file the master renders as before, byte for byte.
+
 ## 0.153.0 — TLS after BSI, Nextcloud for a company, restore tests, how long logs with addresses are kept
 
 - **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
