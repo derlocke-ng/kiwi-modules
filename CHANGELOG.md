@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **vpn-server: a group reaches of the master only what it was given.** Before, every group of the VPN reached
+  every port that answers at the master's own addresses (its mesh address, its address on the stack network),
+  not only DNS: Tor's SOCKS port, Jabber, NTP, Pi-hole's own page on 8081, a ring on the master. Now each group
+  gets the answers to what the master starts, the names (DNS, 53) and ping; Tor's SOCKS port when it may use
+  the internet; Jabber on the master (5222, 5223) when it has every app or every node, as before; the admin
+  pages (51821, 80, 443 and Pi-hole's page) with `admin`; the rest only when its reach gives the master: `all`,
+  its name, an address or range that holds its mesh address, or one port (`NAME:5222`, TCP). The rest is
+  dropped. `kiwi-join`, kiwi-server's group of the phones' one-time VPN peers (internet off), gets the names
+  and ping only. Nodes and devices outside every group are untouched. Tried with the rendered rules in
+  throwaway network namespaces (a test) and on a lab master: probes from devices in three groups.
+
 ## 0.157.0 — Titles and help follow the word list
 
 - **Titles and help follow the word list** (kiwi-server's naming round of 8 Dec 2026): titles say what runs, in
