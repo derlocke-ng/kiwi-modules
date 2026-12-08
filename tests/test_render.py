@@ -4676,6 +4676,16 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual(node.role_settings.get("vpn_ip"), "10.10.5.2")
         self.assertNotIn("vpn_ip", master.role_settings)     # its records keep server_ip, not the other network's
 
+    def test_a_node_on_the_mesh_part_takes_its_address_from_its_first_config(self):
+        """A node moved from vpn-client to the mesh part (two masters) needs no vpn_ip of its own: its first
+        master's config says it, as vpn-client's did (lab, 8 Dec 2026: the control node's move failed validate)."""
+        class Host:
+            def __init__(self, modules):
+                self.modules, self.role_settings, self.warnings = modules, {}, []
+        node = Host(["mesh", "reverse-proxy", "control"])
+        resolver._mesh_address_from_wireguard(node, {"mesh/config_a": b"[Interface]\nAddress = 10.59.0.2/24\n"}, "node")
+        self.assertEqual(node.role_settings.get("vpn_ip"), "10.59.0.2")
+
 
 class TestHelp(unittest.TestCase):
     def test_every_setting_says_what_it_is_for(self):
