@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **mesh: a machine moved from vpn-client to the mesh part loses the old route into the VPN client.** Its
+  stack now says the mesh range with no container to route it through, so kiwi-stack takes the route away
+  (lab, 8 Dec 2026: the control node kept "via 172.128.0.2 dev podman1" and was out of reach through the
+  first master).
+
 ## 0.155.0 — mesh: a node's address from its first master's config
 
 - **mesh: a node's address comes from its first master's config**, as vpn-client's did. A control node moved

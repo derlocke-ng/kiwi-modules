@@ -3253,6 +3253,19 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("kn-fail2ban", yaml.safe_load(f)["services"])
 
+    def test_the_mesh_part_says_its_range_and_routes_nothing_into_a_container(self):
+        """A machine moved from vpn-client to the mesh part: its stack says the mesh range with no container
+        to route it through, so kiwi-stack takes the old route into the VPN client away (lab, 8 Dec 2026)."""
+        m = json.loads(json.dumps(SH3))
+        m["node"]["modules"] = ["mesh", "reverse-proxy"]
+        m["node"].pop("preset", None)
+        for k in ("cloud", "vault"):
+            m["node"].pop(k, None)
+        out = self.render("sh3-mesh", m)
+        with open(os.path.join(out, "stack.sh")) as f:
+            stack = f.read()
+        self.assertRegex(stack, r"KS_STACK_MESH_SUBNET='?10\.\d+\.0\.0/16'?\nKS_STACK_MESH_VIA=''")
+
     def test_control_is_for_the_mesh_and_a_node_takes_ssh_from_it(self):
         m = json.loads(json.dumps(SH3))
         m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
