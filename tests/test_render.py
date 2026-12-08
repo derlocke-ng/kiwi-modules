@@ -3939,6 +3939,117 @@ class TestOnion(unittest.TestCase):
 
 
 
+class TestTlsProfile(unittest.TestCase):
+    """reverse-proxy.tls_profile: standard is the config of before, to the byte; bsi takes what the
+    BSI's TR-02102-2 (2026-01) recommends, for every site of the machine."""
+    setUp, tearDown, render, write = TestRender.setUp, TestRender.tearDown, TestRender.render, TestRender.write
+
+    BSI = [
+        "ssl_protocols TLSv1.2 TLSv1.3;",
+        "ssl_ciphers ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:"
+        "ECDHE-RSA-AES128-GCM-SHA256;",
+        "ssl_conf_command Ciphersuites TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256;",
+        "ssl_ecdh_curve SecP256r1MLKEM768:SecP384r1MLKEM1024:secp256r1:secp384r1:secp521r1:brainpoolP256r1tls13:"
+        "brainpoolP384r1tls13:brainpoolP512r1tls13:brainpoolP256r1:brainpoolP384r1:brainpoolP512r1:ffdhe3072:ffdhe4096;",
+        "ssl_conf_command SignatureAlgorithms ecdsa_secp256r1_sha256:ecdsa_secp384r1_sha384:ecdsa_secp521r1_sha512:"
+        "ecdsa_brainpoolP256r1tls13_sha256:ecdsa_brainpoolP384r1tls13_sha384:ecdsa_brainpoolP512r1tls13_sha512:"
+        "rsa_pss_rsae_sha256:rsa_pss_rsae_sha384:rsa_pss_rsae_sha512:rsa_pss_pss_sha256:rsa_pss_pss_sha384:rsa_pss_pss_sha512;",
+        "ssl_prefer_server_ciphers on;",
+    ]
+    # what decides a TLS connection, besides the certificate: said once for the whole http block
+    TLS_KEYS = ("ssl_protocols", "ssl_ciphers", "ssl_conf_command", "ssl_ecdh_curve", "ssl_prefer_server_ciphers",
+                "ssl_session_cache", "ssl_session_timeout", "ssl_dhparam", "ssl_early_data")
+
+    def nginx(self, name, data, prefix="kn"):
+        with open(os.path.join(self.render(name, data), prefix + "-nginx", "nginx.conf")) as f:
+            return f.read()
+
+    def sh3(self, **proxy):
+        data = json.loads(json.dumps(SH3))
+        data["node"]["reverse-proxy"].update(proxy)
+        return data
+
+    def directives(self, conf):
+        return [l.strip() for l in conf.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+    def test_standard_is_the_config_of_before(self):
+        default = self.nginx("tls-default", self.sh3())
+        with open(os.path.join(GOLDEN, "sh3", "kn-nginx", "nginx.conf")) as f:
+            self.assertEqual(default, f.read())
+        self.assertEqual(self.nginx("tls-standard", self.sh3(tls_profile="standard")), default)
+        self.assertIn("    ssl_protocols TLSv1.2 TLSv1.3;\n    ssl_prefer_server_ciphers off;\n", default)
+        for key in ("ssl_ciphers", "ssl_conf_command", "ssl_ecdh_curve"):
+            self.assertNotIn(key, default)                       # OpenSSL's own choice, as before
+
+    def test_bsi_takes_aes_gcm_and_the_groups_the_tr_lists(self):
+        default = self.nginx("tls-default", self.sh3())
+        bsi = self.nginx("tls-bsi", self.sh3(tls_profile="bsi"))
+        lines = self.directives(bsi)
+        for line in self.BSI:
+            self.assertEqual(lines.count(line), 1, line)
+        self.assertNotIn("ssl_prefer_server_ciphers off;", bsi)
+        tls = " ".join(l for l in lines if l.startswith(self.TLS_KEYS))
+        for gone in ("X25519", "x25519", "CHACHA", "ChaCha", "CBC", "SHA1", "ffdhe2048", "rsa_pkcs1", "TLSv1.1", "ed25519"):
+            self.assertNotIn(gone, tls)
+        # nothing else changes: the lines of the profile and their comment replace the one line of before
+        added = [l for l in difflib.ndiff(default.splitlines(), bsi.splitlines()) if l[:2] in ("+ ", "- ")]
+        self.assertEqual([l for l in added if l.startswith("- ")], ["-     ssl_prefer_server_ciphers off;"])
+        self.assertEqual([l[2:].strip() for l in added if l.startswith("+ ") and not l[2:].strip().startswith("#")],
+                         self.BSI[1:])
+
+    def test_bsi_holds_for_every_site_of_the_machine(self):
+        """Said once in the http block, before the first server: no server sets its own, so every site
+        follows it: the admin pages, public ones, a partner's name with its own certificate, and on a
+        master the sites behind the stream block that hands names on to nodes."""
+        master = json.loads(json.dumps(MACHINES["hub1"]))
+        master["master"]["reverse-proxy"] = dict(TLS, public=True, tls_profile="bsi", exposed={
+            "names": {"chat.example.org": "10.8.0.25"}, "ports": []})
+        master["master"]["hub"] = dict(master["master"]["hub"], hub_domain="hub.example.org")
+        node = self.sh3(tls_profile="bsi", alias_fullchain=TLS["tls_fullchain"], federation={
+            "names": {}, "deny": [], "alias": {"domain": "home", "as": "kiwi.home"}})
+        for name, data, prefix, kinds in (
+                ("tls-master", master, "km", ("listen 127.0.0.1:8443 ssl proxy_protocol", "/etc/nginx/acme/hub.example.org/")),
+                ("tls-node", node, "kn", ("listen 443 ssl", "/etc/nginx/alias-fullchain.pem"))):
+            conf = self.nginx(name, data, prefix)
+            for kind in kinds:
+                self.assertIn(kind, conf)                        # the kinds of site this is about are there
+            http = conf[conf.index("\nhttp {"):]
+            head, servers = http.split("\n    server {", 1)
+            for line in self.BSI:
+                self.assertEqual(self.directives(head).count(line), 1, (name, line))
+            self.assertEqual([l for l in self.directives(servers) if l.startswith(self.TLS_KEYS)], [], name)
+            self.assertNotIn("ssl_", conf[:conf.index("\nhttp {")].replace("ssl_preread", ""))   # the stream block hands on, it does not decrypt
+
+    def test_a_profile_it_does_not_know_is_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["render", self.write("tls-bad", self.sh3(tls_profile="strict")), "-o", self.tmp + "/b"]), 1)
+        self.assertIn("tls_profile must be one of standard, bsi", err.getvalue())
+
+    def test_nginx_takes_both_profiles(self):
+        """nginx itself reads the config with a certificate, where podman, its image and openssl are
+        (not in CI): an unknown group or signature name keeps it from starting."""
+        if not (shutil.which("podman") and shutil.which("openssl")) or subprocess.run(
+                ["podman", "image", "exists", "docker.io/library/nginx:1-alpine"]).returncode:
+            self.skipTest("needs podman, openssl and docker.io/library/nginx:1-alpine")
+        certs = os.path.join(self.tmp, "certs")
+        os.makedirs(certs)
+        key, crt = os.path.join(certs, "privkey.pem"), os.path.join(certs, "fullchain.pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "1", "-subj", "/CN=sh3.home",
+                        "-keyout", key, "-out", crt], check=True, capture_output=True)
+        os.chmod(key, 0o644)                                     # read by the container's own root
+        for profile in ("standard", "bsi"):
+            conf = os.path.join(certs, profile + ".conf")
+            with open(conf, "w") as f:
+                f.write(self.nginx("tls-nginx-" + profile, self.sh3(tls_profile=profile)))
+            r = subprocess.run(["podman", "run", "--rm", "--network", "none", "--entrypoint", "nginx",
+                                "-v", "%s:/etc/nginx/nginx.conf:ro,z" % conf, "-v", "%s:/etc/nginx/fullchain.pem:ro,z" % crt,
+                                "-v", "%s:/etc/nginx/privkey.pem:ro,z" % key, "docker.io/library/nginx:1-alpine", "-t"],
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("test is successful", r.stderr)
+
+
 class TestGit(unittest.TestCase):
     """Forgejo on a node: behind the reverse proxy, git over SSH on a port of its own,
     the admin made by the start script."""

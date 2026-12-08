@@ -2,18 +2,39 @@
 
 ## Unreleased
 
+- **reverse-proxy: a TLS profile after BSI TR-02102-2** (`tls_profile: bsi`; the default `standard`
+  renders the config of before, byte for byte). For every site of the machine: TLS 1.2 and 1.3, AES-GCM
+  only (no ChaCha20, no CBC, no RSA key exchange), the groups the TR lists (secp256r1/384r1/521r1,
+  Brainpool, ffdhe3072/4096) after the hybrids with ML-KEM it means to recommend (SecP256r1MLKEM768,
+  SecP384r1MLKEM1024), signatures with PSS or ECDSA (no PKCS#1 v1.5), the server's order first. Not
+  X25519, which the TR does not list: a browser that pairs ML-KEM only with X25519 uses a classical curve
+  alone then. Checked with `nginx -t` and handshakes against `nginx:1-alpine` (nginx 1.31.9, OpenSSL 3.5.9).
 - **cloud: Nextcloud for a company** (kiwi-server's `docs/design/compliance.md`, proposal 7; GoBD
   Rz. 107–111 and 134, GDPR Art. 5). `company: true` keeps the audit log (`admin_audit`) on and
-  written at every log level, keeps every file version and every deleted file 3650 days and none
-  shorter to make room, the activity 90 days, rotates `nextcloud.log` and `audit.log` at 100 MB, and
-  leaves end-to-end encryption out: a new Nextcloud never gets the app, one that has it loses it
-  while nobody keeps a key in it. `audit_log`, `versions_keep_days`, `trash_keep_days`,
-  `activity_keep_days` and `log_rotate_mb` change one value each, with or without `company`.
-  `kn-cloud-retention.service` sets them after every start of the stack and writes only what
-  differs. Without these settings nothing changes: no unit, the same files.
+  written at every log level, keeps every file version and every deleted file 3650 days, the activity
+  90 days, rotates `nextcloud.log` and `audit.log` at 100 MB, and leaves end-to-end encryption out: a
+  new Nextcloud never gets the app, one that has it loses it only when it is sure that nobody keeps a
+  key in it. `audit_log`, `versions_keep_days`, `trash_keep_days`, `activity_keep_days` and
+  `log_rotate_mb` change one value each, with or without `company`. `kn-cloud-retention.service` sets
+  them after every start of the stack and writes only what differs. Without these settings nothing
+  changes: no unit, the same files. Known gaps: deleted files wait out their days, but Nextcloud's
+  space rule for versions is not stopped by any number of days. For a person with a quota it deletes
+  the oldest versions (all but the newest two of a file) when they take more than half of the free
+  quota, so the days hold for people without a quota or with room to spare. Nextcloud keeps one
+  rotated log (`audit.log.1`): what is rotated twice between two backups is lost.
 - **cloud: the audit log is rotated where it is written.** Nextcloud rotates `audit.log` by the
   app's own setting, the AIO containers write it by the system's; with the audit log setting on,
   the two are the same.
+- **cloud: one writer of Nextcloud's config.php at a time.** occ writes the whole file from what it
+  read when it started, so two units setting values at once lose one of them.
+  `kn-cloud-retention.service` and `kn-cloud-accounts.service` take turns (`flock` on
+  `/run/kn-cloud-config.lock`).
+
+## 0.152.2 — fail2ban reads Nextcloud's log where it is
+
+- **cloud: fail2ban reads Nextcloud's log where it is.** The jail followed `/mnt/ncdata/nextcloud.log`;
+  Nextcloud AIO writes `/var/www/html/data/nextcloud.log` (its entrypoint sets `logfile` there), so no
+  wrong login was ever seen.
 
 ## 0.152.1 — the timeout that works
 
