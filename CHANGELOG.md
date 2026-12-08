@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.152.2 — fail2ban reads Nextcloud's log where it is
 
 - **cloud: fail2ban reads Nextcloud's log where it is.** The jail followed `/mnt/ncdata/nextcloud.log`;
   Nextcloud AIO writes `/var/www/html/data/nextcloud.log` (its entrypoint sets `logfile` there), so no
