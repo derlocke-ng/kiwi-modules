@@ -123,7 +123,7 @@ settings:
     type: int
     group: Generated
     label: Banned addresses kept, in days
-    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet's privacy.logs_days. A ban that grows each time an address comes back looks back as far. 0: as the image has it, a day in its database and up to eight weeks of its log."
+    help: "How long fail2ban remembers the addresses it banned (its database) and keeps its own log, which names them. kiwi-server fills it in from the fleet's privacy.logs_days. A ban that grows each time an address comes back looks back as far. An address it banned stays in its database these days plus three times its last ban, so up to three times the longest ban (bantime_max) plus these days; an address banned for good (a ban of -1) stays for good. 0: as the image has it, a day in its database and up to eight weeks of its log."
     default: 0
   - key: image
     group: Advanced

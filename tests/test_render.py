@@ -2249,8 +2249,9 @@ class TestFederation(unittest.TestCase):
 
     def test_the_logs_with_addresses_are_kept_as_many_days_as_set(self):
         """kiwi-server's privacy.logs_days and privacy.dns_days arrive as reverse-proxy.logs_days,
-        fail2ban.logs_days and dns.query_days. Unset (0), every file is as it was; set, Pi-hole's
-        query log, nginx's log files and fail2ban's memory of banned addresses are kept that long."""
+        fail2ban.logs_days and dns.query_days. Unset (0), every log is kept as it was, and copies a
+        setting before left are deleted; set, Pi-hole's query log and device table, nginx's log files
+        and fail2ban's memory of banned addresses are kept that long."""
         m = TestRender.public_hub(self)
         m["master"] = dict(m["master"], modules=list(m["master"].get("modules") or
                            ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"]) + ["fail2ban"])
@@ -2265,19 +2266,64 @@ class TestFederation(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "nginx-logs.sh")))
         self.assertIn("cp -p \"$f\" \"$f.1\"", read(out, "host-units/km-nginx-logs.service"))
         self.assertFalse(os.path.exists(os.path.join(out, f2b)) or os.path.exists(os.path.join(out, kept)))
+        self.assertFalse([e for e in env(out) if "network_expire" in e or "quiet-dhcp" in e])
+        # what a setting before left is deleted: nginx's copies older than yesterday's, fail2ban's beyond seven
+        unit = read(out, "host-units/km-nginx-logs.service")
+        find = shlex.split(next(x for x in unit.splitlines() if x.startswith("ExecStartPre=-")).split("=-", 1)[1])
+        logs = os.path.join(self.tmp, "nginx-left")
+        os.makedirs(logs)
+        for name in ["access.log", "error.log", "access.log.1", "error.log.1"] + ["access.log.%d" % i for i in (2, 6, 12)] + ["error.log.3"]:
+            with open(os.path.join(logs, name), "w") as f:
+                f.write("x\n")
+        subprocess.run([logs if x == "/home/user/docker/km-nginx/log" else x for x in find], check=True)
+        self.assertEqual(sorted(os.listdir(logs)), ["access.log", "access.log.1", "error.log", "error.log.1"])
+        init = read(out, "km-fail2ban/init/51-kiwi-files")
+        left = os.path.join(self.tmp, "f2b-left")
+        os.makedirs(left)
+        for i in range(1, 13):
+            with open(os.path.join(left, "fail2ban.log.%d%s" % (i, ".gz" if i > 1 else "")), "w") as f:
+                f.write("x\n")
+        rm = next(x for x in init.splitlines() if x.startswith("rm -f /config/log/fail2ban/fail2ban.log."))
+        subprocess.run(["bash", "-c", rm.replace("/config/log/fail2ban", left)], check=True)
+        self.assertEqual(sorted(os.listdir(left), key=lambda n: int(n.split(".")[2])),
+                         ["fail2ban.log.1"] + ["fail2ban.log.%d.gz" % i for i in range(2, 8)])
 
         m["master"]["dns"] = dict(m["master"].get("dns") or {}, query_days=3)
         m["master"]["reverse-proxy"] = dict(m["master"]["reverse-proxy"], logs_days=7)
         m["master"]["fail2ban"] = {"logs_days": 7}
         out = self.render("hub-keep-7", m)
         self.assertIn("FTLCONF_database_maxDBdays=3", env(out))
+        self.assertIn("FTLCONF_database_network_expire=3", env(out))  # the device table: addresses, MACs, names
         self.assertIn("FTLCONF_dns_queryLogging=false", env(out))     # its text log would keep six days
+        self.assertNotIn("quiet-dhcp", " ".join(env(out)))            # no DHCP here
+        self.assertNotIn("fail2ban.log.", read(out, "km-fail2ban/init/51-kiwi-files"))    # 52-kiwi-kept's to keep
         self.assertIn("ExecStart=/bin/sh /home/user/docker/kiwi/nginx-logs.sh", read(out, "host-units/km-nginx-logs.service"))
         self.assertIn("dbpurgeage = 7d", read(out, f2b))
         self.assertIn("rotate 6\n", read(out, kept))
         self.assertIn("    daily\n", read(out, kept))
         r = subprocess.run(["bash", "-n", os.path.join(out, kept)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # 52-kiwi-kept run: copies older than the days set go (a longer setting's), the logrotate file is written
+        for name in os.listdir(left):
+            os.remove(os.path.join(left, name))
+        for i in range(1, 13):
+            with open(os.path.join(left, "fail2ban.log.%d%s" % (i, ".gz" if i > 1 else "")), "w") as f:
+                f.write("x\n")
+        rotate = os.path.join(self.tmp, "logrotate-fail2ban")
+        script = os.path.join(self.tmp, "52-kiwi-kept")
+        with open(script, "w") as f:
+            f.write(read(out, kept).replace("/config/log/fail2ban/fail2ban.log.", left + "/fail2ban.log.")
+                    .replace("/etc/logrotate.d/fail2ban", rotate))
+        subprocess.run(["bash", script], check=True)
+        self.assertEqual(sorted(os.listdir(left), key=lambda n: int(n.split(".")[2])),
+                         ["fail2ban.log.1"] + ["fail2ban.log.%d.gz" % i for i in range(2, 7)])
+        self.assertIn("rotate 6\n", read(self.tmp, "logrotate-fail2ban"))
+        # with DHCP on, under six days its leases are not logged either
+        m["master"]["dns"].update(dhcp_enabled=True, dhcp_start="192.168.1.100", dhcp_end="192.168.1.200",
+                                  dhcp_router="192.168.1.1")
+        lines = next(e for e in env(self.render("hub-keep-dhcp", m)) if e.startswith("FTLCONF_misc_dnsmasq_lines="))
+        self.assertIn(";quiet-dhcp;quiet-dhcp6;quiet-ra", lines)
+        del m["master"]["dns"]["dhcp_enabled"]
 
         # a longer query log keeps Pi-hole's text log; an own FTLCONF_ setting is the operator's
         m["master"]["dns"]["query_days"] = 14

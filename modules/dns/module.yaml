@@ -132,7 +132,7 @@ settings:
     type: int
     group: Generated
     label: Query log kept, in days
-    help: "How long Pi-hole keeps the names each device asked for (its query log). kiwi-server fills it in from the fleet's privacy.dns_days. Under 6, Pi-hole's text log of the queries (pihole.log) is not written either: Pi-hole keeps that one about six days by itself. 0: Pi-hole's own, 91 days."
+    help: "How long Pi-hole keeps the names each device asked for (its query log) and its table of devices (address, MAC, host name). kiwi-server fills it in from the fleet's privacy.dns_days. Under 6, Pi-hole's text log (pihole.log) is not written either, neither the queries nor, with DHCP on, the leases: Pi-hole keeps that file about six days by itself. 0: Pi-hole's own, 91 days."
     default: 0
   - key: pihole_password
     type: secret
