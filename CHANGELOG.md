@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.155.0 — mesh: a node's address from its first master's config
 
 - **mesh: a node's address comes from its first master's config**, as vpn-client's did. A control node moved
   from vpn-client to the mesh part (two masters) failed validate for a missing `vpn_ip` (lab, 8 Dec 2026).
