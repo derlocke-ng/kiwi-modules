@@ -160,9 +160,9 @@ def wg_key(secret):
 
 # the generic setting of a module that publishes ports (Module.settings adds it)
 LISTEN_SETTING = {
-    "key": "listen", "group": "Advanced", "label": "Only at this address",
+    "key": "listen", "group": "Advanced", "label": "Listen address",
     "help": "One address of this machine its ports answer at, and no other: a VLAN's (network.vlans), the LAN's, "
-            "or 127.0.0.1. Empty: every address, as usual. Not for a module on the host's own network.",
+            "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 

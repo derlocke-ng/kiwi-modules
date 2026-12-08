@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Titles and help follow the word list** (kiwi-server's naming round of 8 Dec 2026): titles say what runs, in
+  the standard term — *DNS server (Pi-hole)*, *Reverse proxy (nginx)*, *Tang server (NBDE)*, *Virtual IP (VRRP)*,
+  *Onion services (Tor)*, *Tor SOCKS proxy*, *VPN client (gluetun)*, *VPN server (wg-easy)*, *Backup (restic)*,
+  *Backup server (restic)*, *Package and image cache*, *WireGuard interfaces*, *Control node (kiwi-server)*,
+  *Hub (kiwi-framework)*, *Nostr relay (strfry)*, *XMPP (ejabberd)*, *Downloads (Transmission, JDownloader)*,
+  *Portainer*, *Pastebin (PrivateBin)*, *fail2ban*, *Gateway (policy routing)*, *BTCPay Server*,
+  *Local AI (llama.cpp)*. Labels are the word itself (*Host name*, *Data directory*, *Listen address*,
+  *Account group*, *Registration*, *Offsite URL*…); help says app for what runs on a machine, VPN for the mesh,
+  network for the fleet, Tang server for a ring, onion service for a hidden service, linked network for a partner.
+  Module names, setting keys, outputs and files stay as they are. The login labels follow the titles (*DNS server
+  (Pi-hole)*, *Portainer*, *VPN server (wg-easy)*, *BTCPay Server*, *XMPP (ejabberd)*).
+
 ## 0.156.0 — mesh: the old route into the VPN client goes
 
 - **mesh: a machine moved from vpn-client to the mesh part loses the old route into the VPN client.** Its
