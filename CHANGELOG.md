@@ -16,6 +16,12 @@
     writes the container's logrotate file).
   The journal of each machine is kiwi-server's to limit; with podman it holds the containers' output too.
 
+## 0.152.2 — fail2ban reads Nextcloud's log where it is
+
+- **cloud: fail2ban reads Nextcloud's log where it is.** The jail followed `/mnt/ncdata/nextcloud.log`;
+  Nextcloud AIO writes `/var/www/html/data/nextcloud.log` (its entrypoint sets `logfile` there), so no
+  wrong login was ever seen.
+
 ## 0.152.1 — the timeout that works
 
 - **vpn-server: an unanswered UDP flow is forgotten after 3 s** (`kn-wg-conntrack.service` sets
