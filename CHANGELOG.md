@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,
+  2). A new module for a node: proxy DHCP and TFTP (dnsmasq) that answer the network boot (PXE) of a machine
+  only while it waits for a reinstall, iPXE for firmware without it (Debian's binaries, BIOS and UEFI), and an
+  HTTP server on the LAN address that gives each waiting machine its installer by its MAC address. The
+  machine's own file (its Ignition or preseed) stays in RAM, goes only to the address whose MAC it is, and only
+  once; then the machine starts from its disk. The installers' shared files are fetched once, checked against
+  their checksums. kiwi-server hands a machine its installer (`kiwi-server netboot`). Its image is
+  `images/netboot` (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: a CoreOS VM (BIOS) and a Debian
+  VM (UEFI, the firmware's own PXE) installed themselves from it.
+
 ## 0.158.0 — A VPN group reaches of the master only what it was given
 
 - **vpn-server: a group reaches of the master only what it was given.** Before, every group of the VPN reached

@@ -1,0 +1,24 @@
+# netboot — proxy DHCP, TFTP and HTTP on the host's network, answering on the LAN interface only.
+# What waits for a reinstall is in RAM (/run/netboot); the installers' shared files on the disk (/data).
+services:
+  {{ container_prefix }}-netboot:
+    image: {{ image }}
+    container_name: {{ container_prefix }}-netboot
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - NET_BIND_SERVICE
+    environment:
+      TZ: "{{ timezone }}"
+      NETBOOT_INTERFACE: "{{ interface }}"
+      NETBOOT_PORT: "{{ http_port }}"
+    tmpfs:
+      - /run/netboot:mode=0700
+    volumes:
+      - {{ docker_dir }}/{{ container_prefix }}-netboot:/data:z
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
