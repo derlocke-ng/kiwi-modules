@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A security policy, an SBOM with every release, and a weekly image scan** (proposal 10 of kiwi-server's
+  docs/design/compliance.md, the basics of the EU Cyber Resilience Act). `SECURITY.md` says how to report a
+  vulnerability privately, how fast the answer and the fix come, that only the newest release gets fixes, and
+  how fixes are announced. `.github/workflows/sbom.yml` attaches CycloneDX SBOMs made by Syft to each release:
+  one of the tree, and one of each of this repository's own images (tang, strfry, ejabberd, keepalived) at the
+  tag the modules use. `.github/workflows/image-scan.yml` scans those images with Trivy every Monday and after
+  an image is pushed; it only reports, to the run's summary and the Security tab. New actions are pinned to
+  commits. The changelog test now skips this "Unreleased" heading.
 - **reverse-proxy: a TLS profile after BSI TR-02102-2** (`tls_profile: bsi`; the default `standard`
   renders the config of before, byte for byte). For every site of the machine: TLS 1.2 and 1.3, AES-GCM
   only (no ChaCha20, no CBC, no RSA key exchange), the groups the TR lists (secp256r1/384r1/521r1,
