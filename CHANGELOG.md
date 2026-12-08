@@ -59,6 +59,27 @@
   `docs/design/compliance.md`, proposal 4).
 - An enum setting takes an unquoted `off`, `on`, `no` or `yes`, which YAML reads as false or true, as
   the option it was written as.
+- **How long logs with addresses are kept, in days** (kiwi-server's `privacy:` setting, proposal 1 of
+  its design `docs/design/compliance.md`). Three new settings, which kiwi-server fills in; `0` is the
+  default and keeps every log as before.
+  - `dns.query_days`: Pi-hole's query log (`FTLCONF_database_maxDBdays`) and its table of devices
+    (`FTLCONF_database_network_expire`). Under 6 days its text log (`pihole.log`, kept about six days by
+    Pi-hole's own rotation) is not written either: no queries (`FTLCONF_dns_queryLogging=false`) and,
+    with DHCP on, no leases (`quiet-dhcp`, `quiet-dhcp6`, `quiet-ra`). An `FTLCONF_` of the same name in
+    `extra_env` wins.
+  - `reverse-proxy.logs_days`: nginx's log files on a machine with public sites. A script,
+    `kiwi/nginx-logs.sh`, shifts the daily copies and deletes the ones older than the days set, also
+    those left from a longer setting; `0` keeps today's file and yesterday's copy, as before.
+  - `fail2ban.logs_days`: what fail2ban remembers of banned addresses (`dbpurgeage` in
+    `fail2ban.d/kiwi.local`) and its own log, turned over daily instead of weekly (an init script
+    writes the container's logrotate file and deletes copies older than the days set). fail2ban's purge
+    keeps an address these days plus three times its last ban; one banned for good (-1) stays.
+  - **Rendered for every machine, also one that never sets it:** when the days are taken away again,
+    the copies they left are deleted. `<prefix>-nginx-logs.service` (machines with public sites) gets an
+    `ExecStartPre` that deletes nginx's copies older than yesterday's, and fail2ban's `51-kiwi-files`
+    deletes copies of its log beyond the image's seven (a restart of fail2ban at the next apply). Where
+    the days were never set there are no such copies: nothing else changes.
+  The journal of each machine is kiwi-server's to limit; with podman it holds the containers' output too.
 
 ## 0.152.2 — fail2ban reads Nextcloud's log where it is
 
