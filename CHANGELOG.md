@@ -4,14 +4,27 @@
 
 - **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,
   2). A new module for a node: proxy DHCP and TFTP (dnsmasq) that answer the network boot (PXE) of a machine
-  only while it waits for a reinstall, iPXE for firmware without it (Debian's binaries, BIOS and UEFI), and an
-  HTTP server on the LAN address that gives each waiting machine its installer by its MAC address. The
-  machine's own file (its Ignition or preseed) stays in RAM, goes only to the address whose MAC it is, and only
-  once; then the machine starts from its disk. The installers' shared files are fetched once, checked against
-  their checksums. kiwi-server hands a machine its installer (`kiwi-server netboot`). Its image is
-  `images/netboot` (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: CoreOS VMs with BIOS and with UEFI
-  and an encrypted Debian VM with UEFI (the firmware's own PXE) installed themselves from it; machines that wait
-  for nothing get no answer (`dhcp-ignore`).
+  only while it waits for a reinstall, and HTTP and HTTPS servers on the LAN address that give each waiting
+  machine its installer by its MAC address.
+  - **Secure Boot stays on**: UEFI firmware gets its operating system's signed loaders by TFTP, shim (signed by
+    Microsoft) and GRUB (signed by Fedora or Debian), which check the kernel: Fedora's out of Fedora CoreOS's own
+    root file system (erofs-utils), Debian's from its netboot installer, checked by SHA256SUMS. BIOS firmware gets
+    iPXE. Both fetch only public files over HTTP.
+  - **A machine's own file over HTTPS only**: its Ignition or preseed (password hash, SSH keys, LUKS password) the
+    installer itself fetches over HTTPS (`https_port`, 8443), the certificate checked against the network's CA,
+    which kiwi-server issues for the node's LAN address (`tls_fullchain`, `tls_privkey`, `address`: Generated).
+    It stays in RAM, goes only to the address whose MAC it is, and only once; then the machine starts from its
+    disk. Without a certificate the app takes no installer with such a file.
+  - **Pi-hole as the LAN's DHCP server**: on a machine whose Pi-hole hands out the leases (dns `dhcp_enabled`, with
+    `dhcp-relay`), Pi-hole's own dnsmasq answers the network boot instead: the dns app adds the PXE lines and reads
+    the waiting machines from a file the netboot app writes (`dhcp-hostsdir`); netboot then runs TFTP only. Before,
+    netboot refused to share a machine with `dhcp-relay`.
+  - `netboot.py lines`: what the app holds and whose installer went, for the machine agent's report (kiwi-server's
+    control node then knows a machine took its installer).
+  The installers' shared files are fetched once, checked against their checksums. Its image is `images/netboot`
+  (ghcr.io/derlocke-ng/netboot). Tried in a lab on a VM host: a CoreOS VM with Secure Boot on (OVMF with
+  Microsoft's keys) and an encrypted Debian VM with Secure Boot on installed themselves through shim and GRUB;
+  machines that wait for nothing get no answer (`dhcp-ignore`).
 
 ## 0.158.0 — A VPN group reaches of the master only what it was given
 

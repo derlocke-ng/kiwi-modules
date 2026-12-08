@@ -1,10 +1,11 @@
 # Netboot for the netboot module: proxy DHCP and TFTP (dnsmasq) for the network boot (PXE) of the machines
-# that wait for a reinstall, iPXE to chain to, and netboot.py, which serves each machine its installer over
-# HTTP by its MAC address. Debian's packages: dnsmasq, iPXE's binaries (BIOS, UEFI), Python.
+# that wait for a reinstall, iPXE for BIOS firmware, and netboot.py, which serves each machine its installer
+# by its MAC address (public files over HTTP, its own file over HTTPS). Debian's packages: dnsmasq, iPXE's
+# binaries, Python, erofs-utils (Fedora's signed shim and GRUB out of Fedora CoreOS's root file system).
 FROM docker.io/library/debian:trixie-slim
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends dnsmasq-base ipxe python3 ca-certificates iproute2 \
+ && apt-get install -y --no-install-recommends dnsmasq-base ipxe python3 ca-certificates iproute2 erofs-utils \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /srv/tftp \
  && cp /usr/lib/ipxe/undionly.kpxe /usr/lib/ipxe/snponly.efi /usr/lib/ipxe/ipxe.efi /srv/tftp/ \
