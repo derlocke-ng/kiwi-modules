@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.162.0 — the offsite copy never loses a repository by itself
 
 - **backup-server 1.2.0: the copy at the other place never loses a repository by itself.** Before, the nightly
   `rclone sync` deleted at the other place every repository the store did not hold, so a backup server installed
