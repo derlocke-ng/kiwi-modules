@@ -1839,11 +1839,13 @@ trap 'test_clean' EXIT
         node["modules"] = ["vpn-client", "reverse-proxy", "backup-server"]
         node["backup-server"] = {"clients": ["sh3.home", "other.home"]}
         out = self.render("backup8", dict(SH3, node=node))
-        lines = dict(line.split(":", 1) for line in read(out, "kn-backup-server/htpasswd").splitlines())
+        lines = dict(line.split(":", 1) for line in read(out, "kn-backup-server/users/htpasswd").splitlines())
         want = "{SHA}" + base64.b64encode(hashlib.sha1(client["RESTIC_REST_PASSWORD"].encode()).digest()).decode()
         self.assertEqual(lines["sh3.home"], want)
         self.assertNotEqual(lines["other.home"], want)
-        self.assertNotIn(client["RESTIC_REST_PASSWORD"], read(out, "kn-backup-server/htpasswd"))
+        self.assertNotIn(client["RESTIC_REST_PASSWORD"], read(out, "kn-backup-server/users/htpasswd"))
+        # its folder is mounted, not the file, and the file is live: a new client restarts nothing
+        self.assertIn("kn-backup-server/users:/kiwi:ro,z", read(out, "docker-compose.yml"))
         self.assertIn("--private-repos --append-only", read(out, "docker-compose.yml"))
 
     def test_a_backup_store_keeps_an_encrypted_copy_at_another_place(self):
