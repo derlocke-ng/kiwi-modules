@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **backup-server 1.2.0: the copy at the other place never loses a repository by itself.** Before, the nightly
+  `rclone sync` deleted at the other place every repository the store did not hold, so a backup server installed
+  anew erased its offsite copy at 05:30 while (or before) `bring-back` brought it home. Now:
+  - while the copy holds a repository this store has not, it is brought up to date without deleting anything there,
+    and says which (`bring-back` brings them; `backup-offsite.sh forget NAME` for one gone on purpose);
+  - a repository here that is another one than the copy's of that name (its `config` differs: a machine installed
+    anew that began an empty one) is left out both ways: the copy keeps its history;
+  - `bring-back` copies each repository into a hidden folder and gives it its name only when whole, and the nightly
+    copy waits while it runs (one lock).
+
 ## 0.161.0 — backup-server reads its client list live
 
 - **backup-server 1.1.0: a new backup client works within 30 seconds, with no restart.** Its list of clients
