@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.161.0 — backup-server reads its client list live
 
 - **backup-server 1.1.0: a new backup client works within 30 seconds, with no restart.** Its list of clients
   (`htpasswd`) lies in a folder of its own (`PREFIX-backup-server/users/`), which the server mounts: rest-server reads
