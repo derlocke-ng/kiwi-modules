@@ -1880,6 +1880,7 @@ trap 'test_clean' EXIT
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
             f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+                    '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)
         test = script
@@ -1898,6 +1899,41 @@ trap 'test_clean' EXIT
             calls = f.read()
         self.assertIn("copy kiwi:quince.home /back", calls)
         self.assertNotIn("copy kiwi:lime.home", calls)
+        # whole or not at all: it came into a hidden folder and took its name only then
+        self.assertTrue(os.path.isdir(os.path.join(here, "data", "quince.home")))
+        self.assertFalse(os.path.exists(os.path.join(here, "data", ".quince.home.incoming")))
+
+        def nightly():
+            os.remove(os.path.join(here, "calls"))
+            r = subprocess.run(["bash", path], capture_output=True, text=True)
+            with open(os.path.join(here, "calls")) as f:
+                return r, f.read()
+        # the copy holds a repository this store has not (a store installed anew): nothing is deleted there
+        import shutil as sh
+        sh.rmtree(os.path.join(here, "data", "quince.home"))
+        r, calls = nightly()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn(" sync ", calls)
+        self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
+        # both here, the same repositories: brought up to date, what was pruned here goes there too
+        os.makedirs(os.path.join(here, "data", "quince.home"))
+        with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
+            f.write("q")
+        r, calls = nightly()
+        self.assertIn(" sync /data kiwi:", calls)
+        self.assertIn('/.*/**', calls)                                  # (one coming back is not brought there)
+        # another repository under a name the copy has (a machine installed anew began an empty one): left out
+        with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
+            f.write("new")
+        r, calls = nightly()
+        self.assertIn("not brought to the copy: quince.home", r.stdout)
+        self.assertIn("/quince.home/**", calls)
+        # while one comes back (the lock), tonight's copy waits
+        import fcntl
+        with open(os.path.join(here, "offsite.lock"), "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            r = subprocess.run(["bash", path], capture_output=True, text=True)
+        self.assertIn("tonight's copy waits", r.stdout)
         timer = read(out, "host-units/kn-backup-offsite.timer")
         self.assertIn("OnCalendar=*-*-* 05:30:00", timer)
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-backup-offsite.service")))
