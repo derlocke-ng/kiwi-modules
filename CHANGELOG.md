@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **backup-server 1.1.0: a new backup client works within 30 seconds, with no restart.** Its list of clients
+  (`htpasswd`) lies in a folder of its own (`PREFIX-backup-server/users/`), which the server mounts: rest-server reads
+  the file again when it changes. Before, the file was mounted alone and kept the inode it had, so a new client was
+  refused until the server restarted, which kiwi-server's engine held for the server's maintenance window. The
+  change itself restarts the server once (its mount moves).
+
 ## 0.160.0 — netboot: reinstall a machine over the network
 
 - **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,

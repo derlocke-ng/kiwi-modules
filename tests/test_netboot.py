@@ -508,7 +508,8 @@ class TestNetbootServer(unittest.TestCase):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         s.close()                                              # cut off: a reset, as a machine that stops
         until = time.time() + 20
-        while MAC in self.nb.waiting() and time.time() < until:
+        gone = lambda: MAC not in self.nb.waiting() and not os.path.exists(os.path.join(self.nb.RUN, "machines", MAC))  # noqa: E731
+        while not gone() and time.time() < until:     # (its folder goes a moment after it stops waiting: CI saw both)
             time.sleep(0.05)
         self.assertNotIn(MAC, self.nb.waiting())
         self.assertFalse(os.path.exists(os.path.join(self.nb.RUN, "machines", MAC)))
