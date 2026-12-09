@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **vpn-server 1.4.0: wg-easy 15 as an option** (kiwi-server docs/design/wg-easy-15.md, experimental): the setting
+  `wg_easy` (7 or 15, default 7) picks the image; `image` is empty by default and stays a way to name another one.
+  With 15 the container's command is `kiwi-wg15.sh`, which lets wg-easy make its database on the first start,
+  then writes this network's settings into it before every start with Node's own SQLite (`kiwi-wg15.mjs`): the
+  endpoint, the port, the DNS server, the MTU, the keepalive, the whole VPN subnet as its range, `start.sh` as
+  its PostUp hook and the admin password (user `admin`). A `wg0.json` of wg-easy 7 is moved into the database on
+  the first start, keys, preshared keys and addresses as they were. `kiwi-wg15.mjs` also exports the devices in
+  wg-easy 7's form, gives a device a key wg-easy did not make, and sets a device's end time. `start.sh` is the
+  same for both. A check refuses 15 when `server_ip` is not the first address of the VPN subnet.
+
 ## 0.160.0 — netboot: reinstall a machine over the network
 
 - **netboot: machines of the LAN install themselves from the network** (kiwi-server docs/design/local-first.md,

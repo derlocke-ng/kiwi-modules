@@ -300,6 +300,40 @@ class TestRender(unittest.TestCase):
         self.assertIn("relay_gate()", script)                                     # the gate of enrolled machines' addresses
         self.assertEqual(subprocess.run(["bash", "-n", start]).returncode, 0)
 
+    def test_a_master_on_wg_easy_15_sets_its_settings_in_its_database(self):
+        """wg-easy 15 (vpn-server.wg_easy): its image, its INIT_* values and the start script that writes this
+        network's settings into its database; wg-easy 7's PASSWORD and WG_POST_UP would stop it from starting.
+        The same master on 7 keeps what it had."""
+        gate = json.loads(json.dumps(MACHINES["gate"]))
+        gate["master"]["vpn-server"]["wg_easy"] = 15
+        out = self.render("gate15", gate)
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            vs = yaml.safe_load(f)["services"]["km-vpn-server"]
+        env = dict(e.split("=", 1) for e in vs["environment"])
+        self.assertEqual(vs["image"], "ghcr.io/wg-easy/wg-easy:15")
+        self.assertEqual((vs["entrypoint"], vs["command"]), (["/usr/bin/dumb-init"], ["/bin/sh", "/etc/wireguard/kiwi-wg15.sh"]))
+        self.assertEqual((env["INIT_USERNAME"], env["INIT_PASSWORD"], env["INIT_HOST"]), ("admin", "golden-wg-password", "vpn.example.org"))
+        self.assertEqual((env["INIT_DNS"], env["DISABLE_IPV6"]), ("10.8.0.1", "true"))
+        self.assertTrue(env["INIT_IPV4_CIDR"].startswith("10.8.0.0/"), env["INIT_IPV4_CIDR"])
+        for old in ("PASSWORD", "WG_POST_UP", "WG_HOST", "WG_DEFAULT_ADDRESS"):
+            self.assertNotIn(old, env)
+        self.assertIn("51820/udp", " ".join(vs["ports"]))
+        self.assertIn("exec node server/index.mjs", read(out, "km-vpn-server/kiwi-wg15.sh"))
+        self.assertIn("post_up = 'bash /etc/wireguard/start.sh'", read(out, "km-vpn-server/kiwi-wg15.mjs"))
+        self.assertIn("-s 10.8.1.0/24 -p tcp --dport 51821 -j DROP", read(out, "km-vpn-server/start.sh"))
+        seven = self.render("gate7", MACHINES["gate"])
+        with open(os.path.join(seven, "docker-compose.yml")) as f:
+            vs7 = yaml.safe_load(f)["services"]["km-vpn-server"]
+        self.assertEqual(vs7["image"], "docker.io/weejewel/wg-easy:7")
+        self.assertNotIn("entrypoint", vs7)
+        self.assertFalse(os.path.exists(os.path.join(seven, "km-vpn-server", "kiwi-wg15.sh")))
+        # wg-easy 15 gives itself the first address of its range
+        gate["master"]["vpn-server"]["server_ip"] = "10.8.0.9"
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertNotEqual(cli.main(["render", self.write("gate15b", gate), "-o", os.path.join(self.tmp, "b")]), 0)
+        self.assertIn("first address", err.getvalue())
+
     def test_a_node_whose_master_is_named_reads_the_resolved_config(self):
         """gluetun takes only an address for the master. Where the client config names it (a dynamic DNS
         name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
