@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.164.0 — the control node collects its finished SSH connections
+
+- control 1.2.3: `init: true`. The control node's process was the container's first one, and the SSH connections that
+  go on in the background (ControlPersist) became zombies when they ended, about a thousand a day, until the container
+  could start no process (the lab, 12 Dec 2026: 2042 after three days, at podman's limit of 2048). The role installs
+  catatonit on Debian for `init: true` already.
+
 ## 0.163.0 — a rebuilt machine that had backups waits for them
 
 - backup 1.3.0: `had_backups` (filled in by kiwi-server: a backup of this machine succeeded once). A rebuilt
