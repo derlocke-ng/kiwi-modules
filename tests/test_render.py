@@ -3387,6 +3387,16 @@ class TestFederation(unittest.TestCase):
         compose = read(out, "docker-compose.yml")
         svc = compose[compose.index("kn-control:"):]
         self.assertIn("init: true", svc[:svc.index("environment:")])
+        # its open store in the machine's memory: an update keeps it open, a reboot closes it (12 Dec 2026)
+        self.assertIn("KIWI_STORE_RAM=/store-ram", svc)
+        self.assertIn("/dev/shm/kn-control:/store-ram:Z", svc)
+        import yaml
+        parsed = yaml.safe_load(compose)["services"]["kn-control"]
+        self.assertEqual(parsed["x-kiwi-host-dirs"], ["/dev/shm/kn-control"])
+        from kiwimodules import quadlet
+        units = quadlet.from_compose({"services": {"kn-control": {"image": "x", "x-kiwi-host-dirs": ["/dev/shm/kn-control"]}}})
+        text = "".join(units.values()) if isinstance(units, dict) else str(units)
+        self.assertIn("ExecStartPre=/usr/bin/install -d -m 0700 /dev/shm/kn-control", text)
         self.assertIn("proxy_pass", report)
         # and so are a person's computer's, from any VPN group it is in (a pentest system's has no admin pages)
         # and so are a machine's requests for the pieces it should run (kiwi-server's engine): signed with its
