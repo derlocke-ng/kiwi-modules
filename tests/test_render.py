@@ -3383,6 +3383,10 @@ class TestFederation(unittest.TestCase):
         report = site[site.index("location = /api/report"):]
         report = report[:report.index("}")]
         self.assertIn("allow all;", report)
+        # an init collects its finished background SSH connections (the lab, 12 Dec 2026: 2042 zombies after three days)
+        compose = read(out, "docker-compose.yml")
+        svc = compose[compose.index("kn-control:"):]
+        self.assertIn("init: true", svc[:svc.index("environment:")])
         self.assertIn("proxy_pass", report)
         # and so are a person's computer's, from any VPN group it is in (a pentest system's has no admin pages)
         # and so are a machine's requests for the pieces it should run (kiwi-server's engine): signed with its
