@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.166.0 — the VPN server without wg-easy, when a master asks for it
 
 - vpn-server 1.4.0: `wg_easy` (on by default). Off, the master runs plain WireGuard: no wg-easy, no API, no web page
   (wg.<master>), no 51821. Its `wg0.conf` is kiwi-server's, rendered from the network's data
