@@ -2022,6 +2022,35 @@ trap 'test_clean' EXIT
         self.assertIn("7500:7500/tcp", read(out, "docker-compose.yml"))
         self.assertIn("7500/tcp", read(out, "stack.sh"))
 
+    def test_a_master_runs_plain_wireguard_from_the_networks_data(self):
+        """vpn-server's wg_easy off (kiwi-server's docs/design/wireguard-plain.md, the owner 12 Dec 2026): no wg-easy, no
+        API, no web page; wg0.conf is kiwi-server's (secrets/wg-easy/<name>.conf), run.sh brings it up and loads a changed
+        one into the running interface; start.sh stays wg0's PostUp."""
+        os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"), exist_ok=True)
+        conf = "[Interface]\nPrivateKey = golden-server-key\nAddress = 10.8.0.1/24\nListenPort = 51820\nPostUp = bash /etc/wireguard/start.sh\n"
+        with open(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"), "w") as f:
+            f.write(conf)
+        out = self.relay_master("plain1", wg_easy=False)
+        self.assertEqual(read(out, "km-vpn-server/wg0.conf"), conf)
+        run = read(out, "km-vpn-server/run.sh")
+        self.assertIn('wg-quick up "$conf"', run)
+        self.assertIn('wg syncconf wg0 <(wg-quick strip "$conf")', run)
+        compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
+        self.assertEqual((compose["entrypoint"], compose["command"]), ("/bin/bash", ["/etc/wireguard/run.sh"]))
+        self.assertFalse([e for e in compose["environment"] if e.startswith(("PASSWORD=", "WG_"))])
+        self.assertFalse([p for p in compose["ports"] if "51821" in p])
+        self.assertIn("51820/udp", " ".join(compose["ports"]))
+        self.assertIn("ip route replace", read(out, "km-vpn-server/start.sh"))       # (wg0's PostUp, as with wg-easy)
+        nginx = "".join(open(os.path.join(r, f)).read() for r, _d, fs in os.walk(out) for f in fs if f == "nginx.conf")
+        self.assertNotIn("server_name wg.gate", nginx)
+        # wg-easy as it was (the default)
+        out = self.relay_master("plain2")
+        self.assertFalse(os.path.exists(os.path.join(out, "km-vpn-server", "run.sh")))
+        self.assertFalse(os.path.exists(os.path.join(out, "km-vpn-server", "wg0.conf")))
+        compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
+        self.assertNotIn("entrypoint", compose)
+        self.assertIn("127.0.0.1:51821:51821/tcp", compose["ports"])
+
     def test_a_master_without_a_relay_stays_as_it_was(self):
         out = self.relay_master("relay2")
         self.assertNotIn("KIWI_RELAY", read(out, "km-vpn-server/start.sh"))
