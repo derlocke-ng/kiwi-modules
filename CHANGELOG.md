@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.165.0 — the control node's open store outlives an update
+
+- quadlet: `x-kiwi-host-dirs`, host folders a container binds, made before each of its starts (`ExecStartPre`).
+
+- control 1.3.0: the open secret store lives in the machine's memory (`/dev/shm/kn-control`, bound into the container
+  as `KIWI_STORE_RAM`), made before each start of the container (`x-kiwi-host-dirs`, also after a reboot). An update or a restart of the container keeps
+  it open; a reboot of the machine closes it. Before, every update closed it, and a closed control node refuses the
+  machines' reports (the owner, 12 Dec 2026). Needs kiwi-server 2.342.
+
 ## 0.164.0 — the control node collects its finished SSH connections
 
 - control 1.2.3: `init: true`. The control node's process was the container's first one, and the SSH connections that
