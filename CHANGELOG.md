@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.163.0 — a rebuilt machine that had backups waits for them
+
+- backup 1.3.0: `had_backups` (filled in by kiwi-server: a backup of this machine succeeded once). A rebuilt
+  machine that finds no backup of itself on any backup server then waits ("Rebuilt: waiting") instead of starting
+  an empty history that the bring-back from the offsite copy would skip (the recovery audit, 9 Dec 2026, G2).
+
 ## 0.162.0 — the offsite copy never loses a repository by itself
 
 - **backup-server 1.2.0: the copy at the other place never loses a repository by itself.** Before, the nightly

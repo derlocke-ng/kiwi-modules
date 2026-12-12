@@ -1424,6 +1424,41 @@ esac
         self.assertNotEqual(rc, 0)
         self.assertRegex(err.getvalue(), "servers or .*server is required")
 
+    def test_a_rebuilt_machine_that_had_backups_waits_when_no_server_has_them_yet(self):
+        """The recovery audit, 9 Dec 2026 (G2): a machine rebuilt while its backup servers were rebuilt too found no
+        repository, started an empty history, and the bring-back from the offsite copy then skipped it. With
+        had_backups (kiwi-server: a backup of it succeeded once) it waits instead, and says why."""
+        plain = read(self.backup_node("hb1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
+        self.assertIn("HAD_BACKUPS=no", plain)
+        script = read(self.backup_node("hb2", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
+        self.assertIn("HAD_BACKUPS=yes", script)
+        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+
+        def run(had, repo, marks=()):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            for m in marks:
+                open(os.path.join(d, m), "w").close()
+            prog = ("DIR=%s\nHOST=hb2.home\nHAD_BACKUPS=%s\nTARGETS=(https://backup.lychee.home)\nASK_LIMIT=3m\n" % (shlex.quote(d), had)
+                    + name + "\n" + held + "\n"
+                    + "restic() { while [[ $1 != -- ]]; do shift; done; shift; [[ ${1:-} == --no-lock ]] && shift\n"
+                    + "  case $1 in cat) [[ %s != none ]] ;; snapshots) [[ %s == some ]] && echo '[{\"short_id\":\"ab\"}]' || echo '[]' ;; esac; }\n"
+                    % (repo, repo)
+                    + "held; echo rc=$?\n")
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            kept = read(d, "held") if os.path.exists(os.path.join(d, "held")) else ""
+            return r.stdout.strip(), r.stderr, kept
+        self.assertEqual(run("no", "none")[0], "rc=1")                  # a new machine: its first backup starts its history
+        self.assertEqual(run("no", "empty")[0], "rc=1")
+        out, err, kept = run("yes", "none")                              # it had backups and none is there: it waits
+        self.assertEqual(out, "rc=0")
+        self.assertIn("no backup server has snapshots of hb2.home, though it had backups", err)
+        self.assertIn("kiwi-stack backup --new", kept)                   # (the Backups page shows it: "Rebuilt: waiting")
+        self.assertEqual(run("yes", "empty")[0], "rc=0")
+        self.assertIn("holds snapshots of hb2.home", run("yes", "some")[1])   # they are back: restore first, as before
+        for mark in ("last-success", "restored", "new-history"):        # it backs up here already, or was told to start anew
+            self.assertEqual(run("yes", "none", [mark])[0], "rc=1", mark)
+
     def test_a_module_that_moved_here_is_restored_from_the_other_machines_copies(self):
         """restore --from MACHINE: that machine's copies, its servers and its way in (read from
         standard input, kept in RAM for the run and removed), and nothing of it stays."""
