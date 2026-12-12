@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- vpn-server 1.4.0: `wg_easy` (on by default). Off, the master runs plain WireGuard: no wg-easy, no API, no web page
+  (wg.<master>), no 51821. Its `wg0.conf` is kiwi-server's, rendered from the network's data
+  (`secrets/wg-easy/<name>.conf`, the setting `server_config`); `run.sh` brings it up with the image's wg-quick and loads
+  a changed one into the running interface (`wg syncconf`), so a new peer drops nobody and nothing restarts. `start.sh`
+  stays wg0's PostUp. kiwi-server's docs/design/wireguard-plain.md (the owner, 12 Dec 2026).
+
 ## 0.165.0 — the control node's open store outlives an update
 
 - quadlet: `x-kiwi-host-dirs`, host folders a container binds, made before each of its starts (`ExecStartPre`).
