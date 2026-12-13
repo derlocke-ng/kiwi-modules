@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.173.0 — controllers from the LAN
 
 - control 1.4.0: **`controller_lans`**: networks from which a controller (Kiwi with its token) reaches the control
   node when the VPN is away (the research of 13 Dec 2026, B6). The proxy lets them in; the control app takes only a
