@@ -24,6 +24,7 @@ rclone/rclone:1.75.2
 dockurr/tor:latest
 dockurr/tor:0.4.9.18
 portainer/portainer-ce:lts
+portainer/portainer-ce:2.45.5
 vaultwarden/server:latest-alpine
 kanidm/server:1.12.1
 kanidm/tools:1.12.1

@@ -1,0 +1,58 @@
+# image pins — once a week asks the registries whether a pinned image of the built-in modules has a
+# newer version (tools/image-pins.py, skopeo, reading only). Nothing is changed: when something is
+# newer or a pin by digest moved, one issue "Newer images to pin" is opened or brought up to date,
+# and a pin is moved by editing its module.yaml and releasing, as any change. When all pins are the
+# newest, an open issue of this kind is closed.
+name: image pins
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'      # Mondays, 05:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: image-pins
+  cancel-in-progress: false
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - name: ask the registries
+        run: |
+          set -uo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
+          python3 -c 'import yaml' 2>/dev/null || pip install -q pyyaml
+          python3 tools/image-pins.py > pins.txt; rc=$?
+          cat pins.txt
+          { echo "## Image pins"; echo; echo '```'; cat pins.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '  (newer: |.* moved: |not pinned)' pins.txt > todo.txt || true
+          echo "rc=$rc" >> "$GITHUB_ENV"
+      - name: the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="Newer images to pin"
+          open=$(gh issue list -R "$REPO" --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          if [[ -s todo.txt ]]; then
+              { echo "The weekly check ($RUN) found:"; echo; echo '```'; cat todo.txt; echo '```'; echo
+                echo "Move a pin by editing the module's module.yaml (its image setting's default) and releasing."
+              } > body.md
+              if [[ -n "$open" ]]; then gh issue edit "$open" -R "$REPO" --body-file body.md
+              else gh issue create -R "$REPO" --title "$title" --body-file body.md; fi
+          elif [[ -n "$open" ]]; then
+              gh issue close "$open" -R "$REPO" --comment "All pins are the newest ($RUN)."
+          fi
+          # a registry that did not answer is not a finding, but the run says so
+          [[ "$rc" == 0 ]] || echo "::warning::some registries did not answer; see the summary"
