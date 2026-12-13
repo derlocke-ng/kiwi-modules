@@ -593,6 +593,26 @@ class TestRender(unittest.TestCase):
         odd = dict(MACHINES["hub1"], master=dict(master, hub={"space_relays": ["wss://relay.hub1.home"]}))
         self.assertNotEqual(cli.main(["render", self.write("hub1-oddspace", odd), "-o", os.path.join(self.tmp, "oddspace.bundle")]), 0)
 
+    def test_a_machines_own_names_lead_to_where_its_proxy_answers(self):
+        """The research of 13 Dec 2026, seen on crumble: a master's own names led to 127.0.0.1 in its /etc/hosts, where
+        nothing answers (its proxy lives in the WireGuard server's network and publishes 443 for public names only);
+        at the WireGuard server's address they answered. Its own name stays at 127.0.0.1 (SSH, the machine itself)."""
+        master = dict(MACHINES["hub1"], vpn_ip="10.8.0.1",
+                      dns_records=[["10.8.0.1", "hub1.home"], ["10.8.0.1", "relay.hub1.home"], ["10.8.0.25", "sh3.home"]])
+        _m, b = self.stack_of(master)
+        hosts = {n: ip for ip, n in b.hosts}
+        wg = next(l for l in b.files["docker-compose.yml"][0].split("km-vpn-server:", 1)[1].splitlines() if "ipv4_address" in l)
+        self.assertEqual(hosts["relay.hub1.home"], wg.split(":", 1)[1].strip())
+        self.assertEqual((hosts["hub1.home"], hosts["sh3.home"]), ("127.0.0.1", "10.8.0.25"))
+        node = json.loads(json.dumps(SH3))
+        node["vpn_ip"] = "10.8.0.25"
+        _m, b = self.stack_of(node)
+        self.assertEqual({n: ip for ip, n in b.hosts}["cloud.sh3.home"], "127.0.0.1")       # its proxy on the host: as before
+        node["node"]["reverse-proxy"]["listen"] = "192.168.2.40"
+        _m, b = self.stack_of(node)
+        hosts = {n: ip for ip, n in b.hosts}
+        self.assertEqual((hosts["cloud.sh3.home"], hosts["sh3.home"]), ("192.168.2.40", "127.0.0.1"))   # at that one only
+
     def test_the_machines_own_name_leads_to_its_status_page(self):
         node = json.loads(json.dumps(SH3))
         node["node"].pop("cloud", None)                 # a machine with no site of its own: only its page

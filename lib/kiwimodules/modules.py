@@ -603,6 +603,21 @@ class Renderer:
         return ips
 
     @staticmethod
+    def proxy_on_host(spec, ordered, base):
+        """Where the machine itself reaches its own reverse proxy (the research of 13 Dec 2026: a master's names led
+        to 127.0.0.1, where nothing answers): the address it listens at when one is set, the container whose
+        network it shares (a master's WireGuard server publishes 443 only for public names), else 127.0.0.1."""
+        if "reverse-proxy" not in ordered:
+            return "127.0.0.1"
+        cfg = spec.module_config.get("reverse-proxy") or {}
+        listen = str(cfg.get("listen") or "").strip()
+        if listen and listen != "0.0.0.0":
+            return listen
+        if cfg.get("network_mode"):
+            return base.get("proxy_netns_ip") or "127.0.0.1"
+        return "127.0.0.1"
+
+    @staticmethod
     def _netns_ip(spec, ips, module):
         if module not in ips:
             return ""
@@ -1308,9 +1323,10 @@ class Renderer:
         # kiwi-stack takes away a route into the VPN client the machine had before (lab, 8 Dec 2026: the
         # control node moved to the mesh part kept "via 172.128.0.2 dev podman1" and was out of reach on A)
         bundle.mesh_subnet = spec.mesh_subnet if base["mesh_via"] or "mesh" in own else ""
-        # the host's own names point at itself: its services are published on the host
-        bundle.hosts = [("127.0.0.1" if spec.vpn_ip and ip == spec.vpn_ip
-                         else ip if n in spec.mesh_only else spec.lan_addresses.get(ip, ip), n)
+        # the host's own names point at itself: its own name at 127.0.0.1, its services' names where its proxy answers
+        proxy_at = self.proxy_on_host(spec, ordered, base)
+        bundle.hosts = [((("127.0.0.1" if n == spec.hostname else proxy_at) if spec.vpn_ip and ip == spec.vpn_ip
+                          else ip if n in spec.mesh_only else spec.lan_addresses.get(ip, ip)), n)
                         for ip, n in spec.dns_records]
         # the host's own resolver: this stack's Pi-hole, when there is one
         bundle.dns_ip = base.get("dns_container_ip") or "" if "dns" in ordered else ""
