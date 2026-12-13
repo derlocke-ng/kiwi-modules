@@ -703,6 +703,21 @@ class TestRender(unittest.TestCase):
                 modules.load_preflight("modules/x", bad)
             self.assertIn(word, str(cm.exception))
 
+    def test_the_images_a_parts_scripts_run_are_the_stacks(self):
+        """The research of 13 Dec 2026: restic, certbot, rclone and Kanidm's tools were pulled at first use, so a night's
+        backup needed a registry, and a tight disk's prune took them again. They are the stack's images now: pulled at
+        the apply, kept by the prune. Only where the script is there: certbot with public names."""
+        ms = modules.discover()
+        default = lambda part, key: next(x.default for x in ms.get(part).settings if x.key == key)     # noqa: E731
+        node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
+        node.update(modules=["vpn-client", "reverse-proxy", "vault", "backup"], backup={"server": "https://backup.lychee.home"})
+        _m, b = self.stack_of(dict(SH3, node=node, vpn_ip="10.8.0.25"))
+        self.assertIn(default("backup", "image"), b.images)
+        self.assertNotIn(default("reverse-proxy", "acme_image"), b.images)       # no public name: no certbot
+        _m, b = self.stack_of(self.public_hub())
+        self.assertIn(default("reverse-proxy", "acme_image"), b.images)
+        self.assertNotIn("", b.images)
+
     def test_a_public_hub_opens_only_its_own_sites(self):
         out = self.render("hub2", self.public_hub())
         with open(os.path.join(out, "km-nginx", "nginx.conf")) as f:

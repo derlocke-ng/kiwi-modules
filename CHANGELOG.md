@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The images a part's scripts run are the stack's** (the research of 13 Dec 2026): restic (backup), certbot (a
+  reverse proxy with public names), rclone (backup-server's offsite copy) and Kanidm's tools (accounts) were pulled at
+  first use, so a night's backup needed a registry, and a tight disk's prune took them again. A module names them in
+  `helper_images:`; they are pulled at the apply and kept by the prune, as the containers' images.
 - **A machine's own names lead to its proxy** (the research of 13 Dec 2026, seen on crumble): a master's own names
   pointed at 127.0.0.1 in its `/etc/hosts`, where nothing answers (its proxy lives in the WireGuard server's network
   and publishes 443 for public names only). Its services' names now lead to that container's address, or to the
