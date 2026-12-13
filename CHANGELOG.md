@@ -8,6 +8,13 @@
   With one master the order is as before. The network's names are kept 30 s by those who asked (`local-ttl=30`).
   No `use-stale-cache` line: Pi-hole 2026.11.0 writes it itself (`dns.cache.optimizer`, 3600 s), and a second one
   stopped its DNS (illegal repeated keyword).
+- gateway 1.2.0, mesh 0.3.0: **the gateway works with the mesh app** (two masters in use). It no longer pulls in
+  vpn-client; it needs vpn-client or mesh, and is refused with neither. With mesh, the LAN goes through the machine's
+  own WireGuard: each master's VPN subnet through its interface, the Internet through the first master's, from the
+  machine's address there (masquerade), the MSS clamped on the machine. When the first master does not answer, the
+  watch moves the LAN's Internet to the second, and back. mesh.sh gives each peer 0.0.0.0/0 on a gateway and puts
+  the LAN's routes into the gateway's table 128 only: the machine's own Internet stays on its line. With vpn-client
+  the gateway is as before.
 
 ## 0.175.0 — no daily VPN restart on the own master
 

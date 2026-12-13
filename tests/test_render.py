@@ -418,11 +418,20 @@ class TestRender(unittest.TestCase):
         from kiwimodules.util import KiwiError
         ms = modules.discover()
         self.assertEqual(ms.resolve(["cloud"], without=("vpn-client",))[-1], "cloud")      # the mesh only: fine          # the mesh only: fine
-        for m in ("downloader", "gateway", "btcpay"):
+        for m in ("downloader", "btcpay"):
             with self.assertRaisesRegex(KiwiError, "%s sends its traffic out through vpn-client.*vpn_provider" % m):
                 ms.resolve([m], without=("vpn-client",))
         # listed, as a commercial VPN's exit: it stays
         self.assertIn("vpn-client", ms.resolve(["vpn-client", "downloader"], without=("vpn-client",)))
+        # the gateway goes out through vpn-client or mesh: with neither (the preset's VPN client left out) it is refused
+        solo = {"name": "solo", "domain": "home", "role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24"},
+                "node": {"preset": "gateway", "vpn": False, "pub_iface": "eth0", "dns": {"pihole_password": "golden-p"}},
+                "seed": "secrets/seed"}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["render", self.write("solo-gw", solo), "-o", os.path.join(self.tmp, "solo-gw.bundle")])
+        self.assertEqual(code, 1)
+        self.assertIn("add vpn-client (one master, or with vpn: false a VPN provider's tunnel) or mesh", err.getvalue())
 
     def test_a_machine_off_the_vpn_answers_at_its_home_address(self):
         """vpn: false (a network without a master): no VPN client, the home address stands in for
@@ -2272,6 +2281,153 @@ trap 'test_clean' EXIT
         self.assertIn("gw.sh watch", u)
         self.assertNotIn("oneshot", u)
         self.assertIn("ExecStopPost=", u)
+        # with the VPN client (no mesh app) everything goes into it, as it always did
+        self.assertIn('ip route add table 128 default via "$CONTAINER_IP"', text)
+        self.assertIn("iptables -t nat -N KIWI_GW_NAT", text)
+        self.assertNotIn("kiwi-mesh", text)
+
+    def _mesh_gateway(self, two=True):
+        """A gateway on the machine's own WireGuard (the mesh app), no VPN client; with two masters in use."""
+        with open(os.path.join(self.tmp, "secrets", "gw2.home.conf"), "w") as f:
+            f.write(WG % "10.8.0.7")
+        data = {"name": "gw2", "domain": "home", "role": "node", "master_ip": "10.8.0.1", "seed": "secrets/seed",
+                "node": {"pub_iface": "eth0", "modules": ["mesh", "gateway", "dns"],
+                         "docker_dir": os.path.join(self.tmp, "gw2.bundle"), "dns": {"pihole_password": "golden-pihole-gw2"}}}
+        if two:
+            with open(os.path.join(self.tmp, "secrets", "gw2.home@b.conf"), "w") as f:
+                f.write((WG % "10.9.0.7").replace("vpn.example.org", "vpn-b.example.org"))
+            data["node"]["mesh"] = {"mesh_b": "10.9.0.0/16", "config_b": "secrets/gw2.home@b.conf"}
+        return data
+
+    def _run_gw(self, path, t, arg):
+        """gw.sh with stand-ins for ip, iptables, ping and sleep: what it asks for lands in $T/log. Every interface
+        is there; a master answers when its interface is listed in $T/up; the watch looks once."""
+        stubs = {
+            "ip": 'echo "ip $*" >> "$T/log"\ncase "$*" in\n'
+                  '  "rule del "*) exit 1 ;;\n'
+                  '  "route show table 128 default") cat "$T/default" 2>/dev/null ;;\n'
+                  '  "route replace table 128 default dev kiwi-mesh-b"*) echo "default dev kiwi-mesh-b proto static scope link metric 50" > "$T/default" ;;\n'
+                  '  "route del table 128 default dev kiwi-mesh-b metric 50") [ -s "$T/default" ] || exit 2; : > "$T/default" ;;\n'
+                  'esac\nexit 0',
+            "iptables": 'echo "iptables $*" >> "$T/log"',
+            "systemctl": "exit 1",
+            "ping": 'while [ $# -gt 1 ]; do [ "$1" = -I ] && grep -qx "$2" "$T/up" && exit 0; shift; done\nexit 1',
+            "sleep": 'n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/n"; [ $n -le 1 ]',
+        }
+        os.makedirs(os.path.join(t, "bin"), exist_ok=True)
+        for name, body in stubs.items():
+            with open(os.path.join(t, "bin", name), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+        for name in ("log", "n"):
+            if os.path.exists(os.path.join(t, name)):
+                os.remove(os.path.join(t, name))
+        r = subprocess.run(["bash", path, arg], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t,
+                                                         KIWI_GW_IPV4_CONF=os.path.join(t, "conf")),
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(t, "log")) as f:
+            return f.read(), r.stdout
+
+    def test_a_gateway_on_the_mesh_app_sends_the_lan_through_each_master(self):
+        """The gateway with the mesh app (two masters in use): no VPN client comes with it. The LAN goes through the
+        machine's own WireGuard, each master's range through its interface, the internet through the first master's,
+        from the machine's address there (a master drops other sources), its MSS clamped on the machine; the watch
+        moves the internet to the second master while the first does not answer, and back."""
+        data = self._mesh_gateway()
+        from kiwimodules import machine as machmod, profiles
+        mm = machmod.load(self.write("gw2m", data))
+        resolver.resolve_settings(profiles.discover()[mm.role], mm, None)
+        self.assertEqual(mm.modules, ["mesh", "gateway", "dns"])                 # no vpn-client pulled in
+        out = self.render("gw2", data)
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertNotIn("kn-vpn-client", yaml.safe_load(f)["services"])
+        self.assertFalse(os.path.exists(os.path.join(out, "kn-vpn-client")))
+        path = os.path.join(out, "kiwi", "gw.sh")
+        self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
+        gw = read(out, "kiwi/gw.sh")
+        self.assertIn('declare -A RANGE=([a]="10.8.0.0/16" [b]="10.9.0.0/16")', gw)
+        self.assertNotIn("CONTAINER_IP", gw)
+        self.assertNotIn("iptables -t nat -N KIWI_GW_NAT", gw)
+        self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', gw)    # the kill switch stays
+        t = os.path.join(self.tmp, "gw2-run")
+        log, said = self._run_gw(path, t, "start")
+        self.assertIn("ip rule add iif eth0 table 128\n", log)
+        self.assertIn("ip route replace table 128 10.8.0.0/16 dev kiwi-mesh-a proto static\n", log)
+        self.assertIn("ip route replace table 128 10.9.0.0/16 dev kiwi-mesh-b proto static\n", log)
+        self.assertIn("ip route replace table 128 default dev kiwi-mesh-a proto static metric 100\n", log)
+        self.assertIn("ip route add table 128 throw 172.128.0.0/24\n", log)
+        self.assertNotIn("default via", log)
+        self.assertIn("iptables -I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT\n", log)
+        self.assertIn("iptables -I FORWARD -i kiwi-mesh-+ -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT\n", log)
+        self.assertIn("iptables -t nat -I POSTROUTING -o kiwi-mesh-+ -j MASQUERADE\n", log)
+        self.assertIn("iptables -t mangle -I FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", log)
+        self.assertLess(log.index("-I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT"), log.index("-I FORWARD -i eth0 -o eth0 -j DROP"))   # inserted last: checked first
+        self.assertIn("internet through kiwi-mesh-a", said)
+        # the first master does not answer: the LAN's internet through the second, at a better metric
+        with open(os.path.join(t, "up"), "w") as f:
+            f.write("kiwi-mesh-b\n")
+        log, said = self._run_gw(path, t, "watch")
+        self.assertIn("ip route replace table 128 default dev kiwi-mesh-b proto static metric 50\n", log)
+        self.assertIn("10.8.0.1 does not answer: the LAN's internet leaves through 10.9.0.1", said)
+        # it answers again: back
+        with open(os.path.join(t, "up"), "w") as f:
+            f.write("kiwi-mesh-a\nkiwi-mesh-b\n")
+        log, said = self._run_gw(path, t, "watch")
+        self.assertIn("ip route del table 128 default dev kiwi-mesh-b metric 50\n", log)
+        self.assertIn("10.8.0.1 answers again", said)
+        # stop takes everything away again
+        log, _said = self._run_gw(path, t, "stop")
+        for line in ("ip route flush table 128", "iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE",
+                     "iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
+                     "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "iptables -D FORWARD -i eth0 -o eth0 -j DROP"):
+            self.assertIn(line + "\n", log)
+        # mesh.sh: each peer carries the internet for the LAN, its routes go into the gateway's table only
+        self.assertEqual(subprocess.run(["bash", "-n", os.path.join(out, "kiwi", "mesh.sh")]).returncode, 0)
+        net = os.path.join(t, "network")
+        os.makedirs(net)
+        stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
+                 "systemctl": "exit 0", "networkctl": "exit 0", "ip": "exit 1"}
+        for name, body in stubs.items():
+            with open(os.path.join(t, "bin", name), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+        r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        netdev_a, network_a = read(net, "50-kiwi-mesh-a.netdev"), read(net, "50-kiwi-mesh-a.network")
+        self.assertIn("RouteTable=off\n", netdev_a)
+        self.assertIn("AllowedIPs=10.8.0.0/16,0.0.0.0/0\n", netdev_a)
+        self.assertIn("AllowedIPs=10.9.0.0/16,0.0.0.0/0\n", read(net, "50-kiwi-mesh-b.netdev"))
+        self.assertIn("[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\n"
+                      "[Route]\nDestination=10.8.0.0/16\nTable=128\n"
+                      "[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100\n", network_a)
+        network_b = read(net, "50-kiwi-mesh-b.network")
+        self.assertIn("[Route]\nDestination=10.9.0.0/16\nTable=128\n", network_b)
+        self.assertNotIn("0.0.0.0/0", network_b)            # the LAN's internet: the first master's, the watch moves it
+
+    def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
+        out = self.render("gw2-one", self._mesh_gateway(two=False))
+        path = os.path.join(out, "kiwi", "gw.sh")
+        self.assertIn('declare -A RANGE=([a]="10.8.0.0/16" [b]="")', read(out, "kiwi/gw.sh"))
+        t = os.path.join(self.tmp, "gw2-one-run")
+        os.makedirs(t)
+        with open(os.path.join(t, "up"), "w") as f:
+            f.write("")
+        log, _said = self._run_gw(path, t, "watch")
+        self.assertNotIn("metric 50", log)                  # no other master to move to
+        self.assertNotIn("kiwi-mesh-b", log)
+
+    def test_a_gateway_needs_a_way_out(self):
+        """Without vpn-client or mesh the gateway would have nothing to send the LAN through: refused."""
+        node = json.loads(json.dumps(MACHINES["m1"]))
+        node["node"]["modules"] = ["dns", "gateway"]
+        node["node"].pop("preset", None)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["render", self.write("gw-none", node), "-o", os.path.join(self.tmp, "gw-none.bundle")])
+        self.assertEqual(code, 1)
+        self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", err.getvalue())
 
     def test_an_exec_health_check_needs_no_shell(self):
         def health(test):
@@ -3541,6 +3697,11 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "stack.sh")) as f:
             stack = f.read()
         self.assertRegex(stack, r"KS_STACK_MESH_SUBNET='?10\.\d+\.0\.0/16'?\nKS_STACK_MESH_VIA=''")
+        # not a gateway: its WireGuard peers carry the masters' ranges only, and nothing goes into another table
+        mesh = read(out, "kiwi/mesh.sh")
+        self.assertIn("AllowedIPs=$range\n", mesh)
+        self.assertNotIn("0.0.0.0/0", mesh)
+        self.assertNotIn("Table=128", mesh)
 
     def test_control_is_for_the_mesh_and_a_node_takes_ssh_from_it(self):
         m = json.loads(json.dumps(SH3))
