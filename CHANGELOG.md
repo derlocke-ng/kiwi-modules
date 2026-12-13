@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.169.0 — own names lead to the proxy, helper images kept, prune by the control node
 
 - backup-server 1.4.0: **`prune_every`** (week, day or off; a week unless said): how often the control node prunes
   the server by its `keep_*` rules by itself (kiwi-server 2.350.0). Before, only a timer on a PC did.
