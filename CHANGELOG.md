@@ -7,7 +7,7 @@
   07:00, for a fresh exit address. A time set on the machine still counts. kiwi-stack 0.9.60 removes the timer
   that was there.
 
-## Unreleased
+## 0.175.0 — no daily VPN restart on the own master
 
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
