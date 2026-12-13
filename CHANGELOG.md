@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.168.0 — restores that wait for their server, copies of more images
 
 - backup 1.3.1: **a backup server that does not answer is not "nothing stored"** (the research of 13 Dec 2026): a
   rebuilt machine whose server was away took the silence for an empty history, marked itself restored without
