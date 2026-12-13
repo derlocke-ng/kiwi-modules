@@ -1,0 +1,18 @@
+# Docker Hub images every network needs (proxy, names, VPN, exit, bans, backups), copied to
+# ghcr.io/<owner>/mirror/<the same path> every day by .github/workflows/mirror-images.yml, both architectures.
+# A machine asks that copy first and Docker Hub second (kiwi-server: registry_mirrors), so a minute of Docker Hub
+# away or its pull limit stops no update (kiwi2, 13 Dec 2026). Game servers and big app images stay on Docker Hub.
+library/nginx:1
+library/nginx:1-alpine
+library/python:3.13-alpine
+library/registry:2.8.3
+pihole/pihole:latest
+qmcgaw/gluetun:v3
+linuxserver/fail2ban:1.1.0
+weejewel/wg-easy:7
+coredns/coredns:1.12.4
+certbot/certbot:latest
+homeall/dhcphelper:latest
+restic/restic:0.19.1
+restic/rest-server:0.14.0
+rclone/rclone:1.75.2
