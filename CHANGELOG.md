@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.167.0 — yearly snapshots for a company's records
+
+- backup-server 1.3.0: `keep_yearly` (default 0), the years of snapshots kiwi-server's prune keeps: 10 for a company's
+  books and records (GoBD, §147 AO).
+
 ## 0.166.0 — the VPN server without wg-easy, when a master asks for it
 
 - vpn-server 1.4.0: `wg_easy` (on by default). Off, the master runs plain WireGuard: no wg-easy, no API, no web page
