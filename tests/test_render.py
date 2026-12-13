@@ -299,6 +299,27 @@ class TestRender(unittest.TestCase):
         self.assertIn("-A INPUT -i eth0 -p tcp --dport 7501 -m conntrack --ctstate NEW -j DROP", script)
         self.assertIn("relay_gate()", script)                                     # the gate of enrolled machines' addresses
         self.assertEqual(subprocess.run(["bash", "-n", start]).returncode, 0)
+        # a home's dynamic name opens it too: its address now, before any machine at home is back on the VPN
+        hub["master"]["vpn-server"]["relay_names"] = ["home.example.dyndns"]
+        out = self.render("hub-away-named", hub)
+        start = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "start.sh" and "vpn-server" in d][0]
+        with open(start) as f:
+            script = f.read()
+        gate = script[script.index("named() {"):script.index("relay_gate\n[ -e /run/kiwi-relay.pid ]")]
+        bin_ = os.path.join(self.tmp, "gatebin")
+        os.makedirs(bin_)
+        for name, body in (("wg", "echo 'peerkey\t198.51.100.7:51820'; echo 'other\t(none)'"),
+                           ("getent", "[ \"$2\" = home.example.dyndns ] && echo '203.0.113.9     STREAM home.example.dyndns'"),
+                           ("iptables", "echo \"$@\" >> %s/calls" % self.tmp)):
+            with open(os.path.join(bin_, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        subprocess.run(["bash", "-c", gate + "\nrelay_gate"], check=True, env=dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"]))
+        with open(os.path.join(self.tmp, "calls")) as f:
+            calls = f.read()
+        self.assertIn("-A KIWI_RELAY -s 198.51.100.7 ", calls)                   # a peer's last address, as before
+        self.assertIn("-A KIWI_RELAY -s 203.0.113.9 ", calls)                    # and the home's name's
+        self.assertEqual(calls.count("-A KIWI_RELAY"), 2)
 
     def test_a_node_whose_master_is_named_reads_the_resolved_config(self):
         """gluetun takes only an address for the master. Where the client config names it (a dynamic DNS
