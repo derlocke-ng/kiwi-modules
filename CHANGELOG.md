@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **The network's spine is the last the kernel stops** when memory runs out (the research of 13 Dec 2026): the VPN
+  client, the VPN server, Pi-hole and nginx run with `oom_score_adj: -500` (podman: `--oom-score-adj`), so a greedy app
+  goes first and the network stays reachable. No limit on any app, nothing refused.
+
 ## 0.169.0 — own names lead to the proxy, helper images kept, prune by the control node
 
 - backup-server 1.4.0: **`prune_every`** (week, day or off; a week unless said): how often the control node prunes
