@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- netboot: **a machine that no longer waits always says why**: its event is written before its files go (a look in
+  between found it gone with no word; CI failed on it twice on 13 Dec 2026).
+
 ## 0.170.0 — the spine survives a greedy app, nginx logs cut in a flood
 
 - reverse-proxy 1.4.3: **nginx's log files are cut when a flood makes them large** (the research of 13 Dec 2026):

@@ -494,8 +494,10 @@ def put(mac, stream, out=sys.stderr):
 def drop(mac, why="dropped", detail=""):
     mac = norm_mac(mac)
     piece = read_piece(mac, now=0) or {}
-    shutil.rmtree(piece_dir(mac), ignore_errors=True)
+    # said first, then gone: whoever sees it no longer waiting finds why (CI, 13 Dec 2026: the test read the events in
+    # the moment between the two, twice in a day)
     event(why, mac, piece.get("name", ""), detail, piece.get("id", ""))
+    shutil.rmtree(piece_dir(mac), ignore_errors=True)
     tell_server()
 
 
