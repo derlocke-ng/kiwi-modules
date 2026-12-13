@@ -2,6 +2,13 @@
 
 ## 0.174.0 — every image pinned
 
+- **No daily VPN restart on a node whose tunnel goes to the network's own master** (backlog 76, the research of
+  13 Dec 2026, the owner's yes): `daily_vpn_restart` is empty by default there; with a VPN provider it stays
+  07:00, for a fresh exit address. A time set on the machine still counts. kiwi-stack 0.9.60 removes the timer
+  that was there.
+
+## Unreleased
+
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
   defaults move with kiwi-modules releases.
