@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- backup-server 1.4.0: **`prune_every`** (week, day or off; a week unless said): how often the control node prunes
+  the server by its `keep_*` rules by itself (kiwi-server 2.350.0). Before, only a timer on a PC did.
 - **The images a part's scripts run are the stack's** (the research of 13 Dec 2026): restic (backup), certbot (a
   reverse proxy with public names), rclone (backup-server's offsite copy) and Kanidm's tools (accounts) were pulled at
   first use, so a night's backup needed a registry, and a tight disk's prune took them again. A module names them in
