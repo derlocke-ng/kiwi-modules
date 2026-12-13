@@ -2748,7 +2748,7 @@ class TestFederation(unittest.TestCase):
         out = self.render("m1-ai", m)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             svc = yaml.safe_load(f)["services"]["kn-ai"]
-        self.assertEqual(svc["image"], "docker.io/unsloth/unsloth-rocm:studio")
+        self.assertEqual(svc["image"], "docker.io/unsloth/unsloth-rocm:studio@sha256:05492821adf8cd447a07eafb5066d631aa9833812d4f6e93aa398c4b837349d0")
         self.assertEqual(svc["devices"], ["/dev/kfd", "/dev/dri"])
         self.assertEqual((svc["ipc"], svc["ulimits"]), ("host", {"memlock": -1, "stack": 67108864}))
         self.assertIn("UNSLOTH_STUDIO_PORT=8000", svc["environment"])
@@ -2802,7 +2802,7 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             compose = yaml.safe_load(f)
         svc = compose["services"]["kn-ai"]
-        self.assertEqual(svc["image"], "ghcr.io/ggml-org/llama.cpp:server-vulkan")
+        self.assertEqual(svc["image"], "ghcr.io/ggml-org/llama.cpp:server-vulkan-b13235")
         self.assertEqual(svc["devices"], ["/dev/dri"])
         self.assertEqual(svc["command"], ["--host", "0.0.0.0", "--port", "8000", "--models-preset", "/etc/llama/models.ini",
                                           "--models-max", "1", "--sleep-idle-seconds", "600"])
@@ -2847,7 +2847,7 @@ class TestFederation(unittest.TestCase):
         out = self.render("m1-lean-cpu", m)
         quad = [os.path.join(r, f) for r, _d, fs in os.walk(out) for f in fs if f == "kn-ai.container"]
         text = read(os.path.dirname(quad[0]), "kn-ai.container")
-        self.assertIn("Image=ghcr.io/ggml-org/llama.cpp:server\n", text)
+        self.assertIn("Image=ghcr.io/ggml-org/llama.cpp:server-b13235\n", text)
         self.assertNotIn("AddDevice", text)
         self.assertNotIn("sleep-idle", text)
         ini = [read(r, f) for r, _d, fs in os.walk(out) for f in fs if f == "models.ini"][0]
@@ -2859,7 +2859,7 @@ class TestFederation(unittest.TestCase):
         m["node"]["ai"].update(gpu="nvidia")
         out = self.render("m1-lean-nvidia", m)
         text = "".join(read(r, f) for r, _d, fs in os.walk(out) for f in fs if f == "kn-ai.container")
-        self.assertIn("Image=ghcr.io/ggml-org/llama.cpp:server-cuda\n", text)
+        self.assertIn("Image=ghcr.io/ggml-org/llama.cpp:server-cuda-b13235\n", text)
         self.assertIn("nvidia.com/gpu=all", text)
         # what is refused: Studio without a graphics card, no model, a name that is not one
         for ai, want in (({"engine": "studio", "gpu": "vulkan"}, "Unsloth Studio needs a graphics card"),

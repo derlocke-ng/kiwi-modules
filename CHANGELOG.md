@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
+  CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
+  defaults move with kiwi-modules releases.
+
+## Unreleased
+
 - **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
   `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
   Paperless `3.6.0` (paperless 1.2.0), Portainer `2.45.5`, the version `lts` points at today (portainer 1.1.0);
