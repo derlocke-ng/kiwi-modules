@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.174.0 — every image pinned
 
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
