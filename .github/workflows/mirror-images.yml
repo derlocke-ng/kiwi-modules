@@ -38,4 +38,6 @@ jobs:
               echo "::warning::not copied: $img"; failed=$((failed + 1))
             fi
           done < images/mirror/images.txt
-          [ "$failed" = 0 ] || echo "::warning::$failed images not copied: the copies from before stay"
+          # a copy that failed keeps the one from before, and this run says so in red: a mirror that goes stale
+          # unseen keeps every machine on old images (podman takes the first mirror that answers)
+          [ "$failed" = 0 ] || { echo "::error::$failed images not copied: the copies from before stay"; exit 1; }
