@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- control 1.4.0: **`controller_lans`**: networks from which a controller (Kiwi with its token) reaches the control
+  node when the VPN is away (the research of 13 Dec 2026, B6). The proxy lets them in; the control app takes only a
+  controller's token from there (kiwi-server 2.355.0), never the page's login. Empty unless set.
+
 ## 0.172.0 — the Tang gate never empty while a name resolves
 
 - vpn-server 1.5.1: **the Tang gate is never empty while a name resolves** (the review of 13 Dec 2026): the chain was
