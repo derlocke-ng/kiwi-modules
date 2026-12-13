@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.171.0 — a home's dynamic name opens the Tang gate
 
 - vpn-server 1.5.0: **`relay_names`: a home's dynamic name opens the Tang gate** (the research of 13 Dec 2026). The
   gate in front of the Tang servers and port forwards on a master let through only the addresses WireGuard peers last
