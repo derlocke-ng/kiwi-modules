@@ -7,6 +7,10 @@
   restoring anything, and its next backup put its empty state on top. Now the restore stops before anything stops,
   names the server and is tried again; with several servers, one away stops it too (it could hold the freshest copy).
   The restore test says so instead of "nothing stored yet".
+- **The copies of Docker Hub's images cover a master and the usual parts** (the research of 13 Dec 2026): Tor,
+  Portainer, Vaultwarden, Kanidm, sftp, PostgreSQL, Valkey, coturn and PrivateBin join `images/mirror/images.txt`
+  (Tor was on Docker Hub only, and a master in RAM pulls every image at every boot). The daily copy job now fails
+  when a copy failed, so a mirror that goes stale is seen. A test keeps the core modules' images in the list.
 
 ## 0.167.0 — yearly snapshots for a company's records
 
