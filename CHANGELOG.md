@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.176.0 — a gateway with mesh, DNS with every master
 
 - dns 1.4.0: **a node's Pi-hole asks every master in use.** With two masters (the mesh app) the resolver in front
   of Pi-hole forwards to both in order, with its health check, then to the fallbacks; dnsmasq lists both for the
