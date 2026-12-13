@@ -5,6 +5,8 @@
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
   defaults move with kiwi-modules releases.
+- nostr-relay 1.2.0: **the relay has a health check** (backlog 11): strfry answers on its port, asked once a minute.
+  The image Kiwi builds has python3 for it; another image without python3 gets no check.
 
 ## Unreleased
 
