@@ -718,6 +718,30 @@ class TestRender(unittest.TestCase):
         self.assertIn(default("reverse-proxy", "acme_image"), b.images)
         self.assertNotIn("", b.images)
 
+    def test_a_flood_cuts_nginx_logs_to_their_last_lines(self):
+        """The research of 13 Dec 2026: nginx's log files were emptied once a day only, and a master in RAM keeps them in
+        memory. Hourly, a file past logs_cap_mb keeps its last 20,000 lines, in place (nginx appends on)."""
+        out = self.render("hub2", self.public_hub())
+        with open(os.path.join(out, "kiwi", "nginx-logs-size.sh")) as f:
+            script = f.read()
+        named = subprocess.run(["grep", "-rl", "nginx-logs-size.timer", out], capture_output=True, text=True).stdout
+        self.assertTrue(named.strip())                                    # its hourly timer comes with the stack
+        logdir = os.path.join(self.tmp, "nginx-log")
+        os.makedirs(logdir)
+        with open(os.path.join(logdir, "access.log"), "w") as f:
+            f.write("".join("line %d\n" % i for i in range(30000)))
+        with open(os.path.join(logdir, "error.log"), "w") as f:
+            f.write("small\n")
+        inode = os.stat(os.path.join(logdir, "access.log")).st_ino
+        script = re.sub(r"^cd .*$", "cd %s || exit 0" % logdir, script, flags=re.M).replace("cap=$((50 *", "cap=$((0 *")
+        subprocess.run(["sh", "-c", script], check=True)
+        with open(os.path.join(logdir, "access.log")) as f:
+            lines = f.read().splitlines()
+        self.assertEqual((len(lines), lines[-1]), (20000, "line 29999"))
+        self.assertEqual(os.stat(os.path.join(logdir, "access.log")).st_ino, inode)      # the same file: nginx appends on
+        self.assertFalse(os.path.exists(os.path.join(logdir, "access.log.cut")))
+        self.assertIn("cap=$((50 * 1024 * 1024))", open(os.path.join(out, "kiwi", "nginx-logs-size.sh")).read())
+
     def test_a_public_hub_opens_only_its_own_sites(self):
         out = self.render("hub2", self.public_hub())
         with open(os.path.join(out, "km-nginx", "nginx.conf")) as f:
