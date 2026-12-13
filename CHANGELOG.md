@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A machine's own names lead to its proxy** (the research of 13 Dec 2026, seen on crumble): a master's own names
+  pointed at 127.0.0.1 in its `/etc/hosts`, where nothing answers (its proxy lives in the WireGuard server's network
+  and publishes 443 for public names only). Its services' names now lead to that container's address, or to the
+  proxy's `listen` address when one is set; the machine's own name stays at 127.0.0.1.
+
 ## 0.168.0 — restores that wait for their server, copies of more images
 
 - backup 1.3.1: **a backup server that does not answer is not "nothing stored"** (the research of 13 Dec 2026): a
