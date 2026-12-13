@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- vpn-server 1.5.0: **`relay_names`: a home's dynamic name opens the Tang gate** (the research of 13 Dec 2026). The
+  gate in front of the Tang servers and port forwards on a master let through only the addresses WireGuard peers last
+  came from; a home whose address changed in a power cut waited at boot with every machine locked, and none could
+  open it. The names' addresses, looked up every 30 s, get through as well. Empty unless set.
 - netboot: **a machine that no longer waits always says why**: its event is written before its files go (a look in
   between found it gone with no word; CI failed on it twice on 13 Dec 2026).
 
