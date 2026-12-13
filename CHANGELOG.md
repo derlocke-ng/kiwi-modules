@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- dns 1.4.0: **a node's Pi-hole asks every master in use.** With two masters (the mesh app) the resolver in front
+  of Pi-hole forwards to both in order, with its health check, then to the fallbacks; dnsmasq lists both for the
+  network's names and a partner's. The second master's address sits where the first one's sits in its own range.
+  With one master the order is as before. The network's names are kept 30 s by those who asked (`local-ttl=30`).
+  No `use-stale-cache` line: Pi-hole 2026.11.0 writes it itself (`dns.cache.optimizer`, 3600 s), and a second one
+  stopped its DNS (illegal repeated keyword).
+
 ## 0.175.0 — no daily VPN restart on the own master
 
 - **No daily VPN restart on a node whose tunnel goes to the network's own master** (backlog 76, the research of
