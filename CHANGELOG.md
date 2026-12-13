@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- nostr-relay 1.2.0: **the relay has a health check** (backlog 11): strfry answers on its port, asked once a minute.
+  The image Kiwi builds has python3 for it; another image without python3 gets no check.
+
+## Unreleased
+
 - **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
   `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
   Paperless `3.6.0` (paperless 1.2.0), Portainer `2.45.5`, the version `lts` points at today (portainer 1.1.0);
