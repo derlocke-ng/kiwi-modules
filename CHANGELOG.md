@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
+  `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
+  Paperless `3.6.0` (paperless 1.2.0), Portainer `2.45.5`, the version `lts` points at today (portainer 1.1.0);
+  Armory and jmcombs/sftp, which have no version tags, by their digest (hub 1.3.0, sftp 1.1.0). No app follows
+  `latest` any more: a new upstream release reaches a machine only with a kiwi-modules release and Update network.
+- **A weekly check for newer images** (`.github/workflows/image-pins.yml`, Mondays): `tools/image-pins.py` asks the
+  registries (skopeo, reading only) whether a pin has a newer version of the same shape or a digest moved, and keeps
+  one issue "Newer images to pin" up to date; it closes it when all pins are the newest. Nothing is changed by it.
+
+## Unreleased
+
 - **The spine's images are pinned** (backlog 7, his yes of 13 Dec 2026): Pi-hole `2026.11.0` (dns 1.3.0), certbot
   `v5.11.0` (reverse-proxy 1.5.0), dhcphelper `2026.12.02` (dhcp-relay 1.2.0) and Tor `0.4.9.18` (tor 1.2.0,
   onion 1.1.0) instead of `latest` or no tag. A new upstream release no longer reaches a machine by surprise at its
