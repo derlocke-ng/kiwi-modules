@@ -2,6 +2,8 @@
 # ghcr.io/<owner>/mirror/<the same path> every day by .github/workflows/mirror-images.yml, both architectures.
 # A machine asks that copy first and Docker Hub second (kiwi-server: registry_mirrors), so a minute of Docker Hub
 # away or its pull limit stops no update (kiwi2, 13 Dec 2026). Game servers and big app images stay on Docker Hub.
+# A master in RAM pulls every image at every boot: what its role and the usual parts need is all here (the research
+# of 13 Dec 2026: Tor was on Docker Hub only, and one image that cannot be pulled stops a stack's first start).
 library/nginx:1
 library/nginx:1-alpine
 library/python:3.13-alpine
@@ -16,3 +18,14 @@ homeall/dhcphelper:latest
 restic/restic:0.19.1
 restic/rest-server:0.14.0
 rclone/rclone:1.75.2
+dockurr/tor:latest
+portainer/portainer-ce:lts
+vaultwarden/server:latest-alpine
+kanidm/server:1.12.1
+kanidm/tools:1.12.1
+jmcombs/sftp:latest
+library/postgres:18
+valkey/valkey:9
+valkey/valkey:9-alpine
+coturn/coturn:4.18.0
+privatebin/nginx-fpm-alpine:2.1.1
