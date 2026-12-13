@@ -2,10 +2,11 @@
 
 ## Unreleased
 
+- ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
+  CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
+  defaults move with kiwi-modules releases.
 - nostr-relay 1.2.0: **the relay has a health check** (backlog 11): strfry answers on its port, asked once a minute.
   The image Kiwi builds has python3 for it; another image without python3 gets no check.
-
-## Unreleased
 
 - **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
   `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
@@ -15,8 +16,6 @@
 - **A weekly check for newer images** (`.github/workflows/image-pins.yml`, Mondays): `tools/image-pins.py` asks the
   registries (skopeo, reading only) whether a pin has a newer version of the same shape or a digest moved, and keeps
   one issue "Newer images to pin" up to date; it closes it when all pins are the newest. Nothing is changed by it.
-
-## Unreleased
 
 - **The spine's images are pinned** (backlog 7, his yes of 13 Dec 2026): Pi-hole `2026.11.0` (dns 1.3.0), certbot
   `v5.11.0` (reverse-proxy 1.5.0), dhcphelper `2026.12.02` (dhcp-relay 1.2.0) and Tor `0.4.9.18` (tor 1.2.0,
