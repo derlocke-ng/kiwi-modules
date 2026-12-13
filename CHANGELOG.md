@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.172.0 — the Tang gate never empty while a name resolves
 
 - vpn-server 1.5.1: **the Tang gate is never empty while a name resolves** (the review of 13 Dec 2026): the chain was
   flushed before `relay_names` were looked up, so for those seconds every 30 s a new connection met the DROP. The
