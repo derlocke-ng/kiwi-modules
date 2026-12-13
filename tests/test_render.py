@@ -1424,6 +1424,33 @@ esac
         self.assertNotEqual(rc, 0)
         self.assertRegex(err.getvalue(), "servers or .*server is required")
 
+    def test_a_server_that_does_not_answer_is_not_nothing_stored(self):
+        """The research of 13 Dec 2026: a rebuilt machine whose backup server was away took "no answer" for "nothing
+        stored", marked itself restored without restoring anything, and its next backup put its empty state on top."""
+        script = read(self.backup_node("rs1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
+                          for f in ("name", "snapshot_at", "freshest", "freshest_of"))
+        one = '[{"time": "2026-11-10T08:00:00Z", "short_id": "aaaaaaaa"}]'
+
+        def ask(a, b):          # what each server answers: "away", "none" or "some"
+            fake = ("restic() { case $TARGET in *a.home*) w=%s ;; *) w=%s ;; esac\n"
+                    "  case $w in away) return 1 ;; none) echo '[]' ;; some) echo '%s' ;; esac; }\n" % (a, b, one))
+            prog = ("set -uo pipefail\nREPO_HOST=rs1\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\n"
+                    "declare -A BULK=([vault]='') FROZEN=([vault]='/x')\n" + fake + funcs
+                    + "\nfreshest_of vault frozen $(date -d 2026-12-01 +%s%N); echo \"rc=$? away=${AWAY[*]:-}\"")
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            return r.stdout.strip().splitlines()[-1], r.stdout
+        self.assertEqual(ask("none", "none")[0], "rc=1 away=")                    # nothing stored anywhere
+        last, out = ask("some", "none")
+        self.assertEqual(last, "rc=0 away=")
+        self.assertIn("https://a.home aaaaaaaa", out)
+        self.assertEqual(ask("away", "none")[0], "rc=2 away=a.home")             # not "nothing": it did not answer
+        self.assertEqual(ask("away", "some")[0], "rc=2 away=a.home")             # the one away could hold the fresher copy
+        self.assertIn("did not answer: nothing was restored, the restore is tried again", script)
+        restore = re.search(r"^restore\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        self.assertLess(restore.index("found == 2"), restore.index("service stop"))   # before anything stops
+        self.assertLess(restore.index("found == 2"), restore.index('touch "$DIR/restored"'))
+
     def test_a_rebuilt_machine_that_had_backups_waits_when_no_server_has_them_yet(self):
         """The recovery audit, 9 Dec 2026 (G2): a machine rebuilt while its backup servers were rebuilt too found no
         repository, started an empty history, and the bring-back from the offsite copy then skipped it. With

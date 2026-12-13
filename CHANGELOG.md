@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- backup 1.3.1: **a backup server that does not answer is not "nothing stored"** (the research of 13 Dec 2026): a
+  rebuilt machine whose server was away took the silence for an empty history, marked itself restored without
+  restoring anything, and its next backup put its empty state on top. Now the restore stops before anything stops,
+  names the server and is tried again; with several servers, one away stops it too (it could hold the freshest copy).
+  The restore test says so instead of "nothing stored yet".
+
 ## 0.167.0 — yearly snapshots for a company's records
 
 - backup-server 1.3.0: `keep_yearly` (default 0), the years of snapshots kiwi-server's prune keeps: 10 for a company's
