@@ -240,6 +240,10 @@ class Module:
         # derived context values: name -> Jinja expression, available to every
         # template of the module as {{ name }} (and to the renderer's checks)
         self.derived = {str(k): str(v) for k, v in (meta.get("derived") or {}).items()}
+        # images its own scripts run (restic, certbot …), templated; empty ones are not used there: pulled with the
+        # stack's images at the apply and kept by the prune (the research of 13 Dec 2026: pulled at first use, a
+        # night's backup needed a registry, and a tight disk's prune took them again)
+        self.helper_images = [str(i) for i in (meta.get("helper_images") or [])]
         fw = meta.get("firewall") or {}
         self.firewall_rules = [str(r) for r in (fw.get("rules") or [])]
         self.firewall_scope = str(fw.get("scope") or "vpn-client")
@@ -1166,7 +1170,16 @@ class Renderer:
                                 "%s are reachable at the mesh address" % (spec.hostname, ", ".join(at_mesh)))
         bundle.add_file("docker-compose.yml", self.render_compose(spec, ordered, base, bundle, ready), 0o600)
         bundle.runtime = spec.runtime
-        bundle.images = sorted({str((b or {}).get("image")) for b in bundle.compose["services"].values() if (b or {}).get("image")})
+        images = {str((b or {}).get("image")) for b in bundle.compose["services"].values() if (b or {}).get("image")}
+        for name in ordered:
+            mod = self.ms.get(name)
+            if mod.helper_images:
+                ctx = self.module_context(spec, ordered, base, name)
+                for expr in mod.helper_images:
+                    image = self.render_text(expr, ctx, "modules/%s/module.yaml helper_images" % name).strip()
+                    if image:
+                        images.add(image)
+        bundle.images = sorted(images)
         if spec.ca_cert:
             bundle.add_file("kiwi/ca/kiwiCA.crt", spec.ca_cert if spec.ca_cert.endswith("\n") else spec.ca_cert + "\n", 0o644)
         if spec.runtime == "podman":

@@ -72,6 +72,17 @@ seed. kiwi-server's command `rotate seed` uses it.
 A command must work whatever the value is at that moment, and it must be safe
 to run twice.
 
+## Images a script runs
+
+A module whose own scripts start a container (the backup part's restic, the reverse proxy's certbot) names those
+images in `helper_images:`, a list of templates in its `module.yaml`. They count as the stack's images: kiwi-stack
+pulls them at the apply and its prune keeps them. An entry that renders empty is left out, so an image is named only
+where its script is there:
+
+```yaml
+helper_images: ["{{ acme_image if public_names else '' }}"]
+```
+
 ## Logins
 
 A module that has something a person signs in to says so in `module.yaml`.

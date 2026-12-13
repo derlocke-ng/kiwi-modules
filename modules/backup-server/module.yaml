@@ -75,6 +75,8 @@ nginx:
   extra_directives:
     - "proxy_request_buffering off;"
 
+# images its scripts run: pulled with the stack's images and kept by the prune
+helper_images: ["{{ offsite_image if offsite else '' }}"]
 settings:
   - key: clients
     type: list

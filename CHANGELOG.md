@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The images a part's scripts run are the stack's** (the research of 13 Dec 2026): restic (backup), certbot (a
+  reverse proxy with public names), rclone (backup-server's offsite copy) and Kanidm's tools (accounts) were pulled at
+  first use, so a night's backup needed a registry, and a tight disk's prune took them again. A module names them in
+  `helper_images:`; they are pulled at the apply and kept by the prune, as the containers' images.
+
 ## 0.168.0 — restores that wait for their server, copies of more images
 
 - backup 1.3.1: **a backup server that does not answer is not "nothing stored"** (the research of 13 Dec 2026): a
