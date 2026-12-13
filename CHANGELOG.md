@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- netboot: **a machine that no longer waits always says why**: its event is written before its files go (a look in
+  between found it gone with no word; CI failed on it twice on 13 Dec 2026).
 - reverse-proxy 1.4.3: **nginx's log files are cut when a flood makes them large** (the research of 13 Dec 2026):
   hourly, a file past 50 MB keeps its last 20,000 lines, in place (nginx appends on, fail2ban reads on). Before, they
   were emptied once a day only, and a master in RAM keeps them in memory.
