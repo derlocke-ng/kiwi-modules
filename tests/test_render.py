@@ -5122,6 +5122,23 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual(node.role_settings.get("vpn_ip"), "10.59.0.2")
 
 
+    def test_no_daily_vpn_restart_where_the_tunnel_goes_to_the_own_master(self):
+        """The research of 13 Dec 2026 (the owner's yes): a node on the network's own master gets no daily VPN
+        restart by default; a provider's exit keeps it, and so does a time the machine sets itself."""
+        conf = {"vpn-client/wireguard_config": b"[Interface]\nAddress = 10.10.5.2/32\n"}
+
+        class Host:
+            def __init__(self, modules):
+                self.modules, self.role_settings, self.warnings = modules, {"daily_vpn_restart": "07:00"}, []
+        own, provider, mine, master = Host(["vpn-client"]), Host(["vpn-client"]), Host(["vpn-client"]), \
+            Host(["vpn-client", "vpn-server"])
+        resolver._no_daily_restart_on_own_master(own, {}, conf)
+        resolver._no_daily_restart_on_own_master(provider, {}, {})
+        resolver._no_daily_restart_on_own_master(mine, {"daily_vpn_restart": "07:00"}, conf)
+        resolver._no_daily_restart_on_own_master(master, {}, conf)
+        self.assertEqual(own.role_settings["daily_vpn_restart"], "")
+        self.assertEqual([h.role_settings["daily_vpn_restart"] for h in (provider, mine, master)], ["07:00"] * 3)
+
 class TestHelp(unittest.TestCase):
     def test_every_setting_says_what_it_is_for(self):
         """The app shows a setting's help beside it: a setting without one is a field nobody can
