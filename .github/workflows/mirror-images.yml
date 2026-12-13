@@ -1,0 +1,41 @@
+# Copies of the Docker Hub images every network needs (images/mirror/images.txt) on GHCR, at
+# ghcr.io/<owner>/mirror/<path>:<tag>, every day and when the list changes; both architectures, the same digests.
+# kiwi-server's machines ask these first and Docker Hub second.
+name: mirror images
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    branches: [main]
+    paths: ['images/mirror/**', '.github/workflows/mirror-images.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: copy each image, every architecture
+        run: |
+          failed=0
+          while read -r img; do
+            case "$img" in ''|'#'*) continue ;; esac
+            dest="ghcr.io/${{ github.repository_owner }}/mirror/$img"
+            if docker buildx imagetools create --tag "$dest" "docker.io/$img"; then
+              echo "copied $img"
+            else
+              echo "::warning::not copied: $img"; failed=$((failed + 1))
+            fi
+          done < images/mirror/images.txt
+          [ "$failed" = 0 ] || echo "::warning::$failed images not copied: the copies from before stay"
