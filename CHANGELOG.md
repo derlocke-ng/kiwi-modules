@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The spine's images are pinned** (backlog 7, his yes of 13 Dec 2026): Pi-hole `2026.11.0` (dns 1.3.0), certbot
+  `v5.11.0` (reverse-proxy 1.5.0), dhcphelper `2026.12.02` (dhcp-relay 1.2.0) and Tor `0.4.9.18` (tor 1.2.0,
+  onion 1.1.0) instead of `latest` or no tag. A new upstream release no longer reaches a machine by surprise at its
+  next pull; the default moves with each kiwi-modules release, and Update network brings it. The LAN cache's mirror
+  list carries the pinned tags too.
+- **A spine container that stays unhealthy is killed and started again** on podman machines (backlog 11): nginx
+  (reverse-proxy), Pi-hole (dns) and the VPN server (vpn-server 1.6.0) get `x-kiwi-health-on-failure: kill`, which
+  becomes `HealthOnFailure=kill` in their quadlets, and systemd starts them again. Docker machines ignore the mark.
+
 ## 0.173.0 — controllers from the LAN
 
 - control 1.4.0: **`controller_lans`**: networks from which a controller (Kiwi with its token) reaches the control
