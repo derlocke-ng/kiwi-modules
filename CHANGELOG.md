@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- backup 1.3.1: **a backup server that does not answer is not "nothing stored"** (the research of 13 Dec 2026): a
+  rebuilt machine whose server was away took the silence for an empty history, marked itself restored without
+  restoring anything, and its next backup put its empty state on top. Now the restore stops before anything stops,
+  names the server and is tried again; with several servers, one away stops it too (it could hold the freshest copy).
+  The restore test says so instead of "nothing stored yet".
 - **The copies of Docker Hub's images cover a master and the usual parts** (the research of 13 Dec 2026): Tor,
   Portainer, Vaultwarden, Kanidm, sftp, PostgreSQL, Valkey, coturn and PrivateBin join `images/mirror/images.txt`
   (Tor was on Docker Hub only, and a master in RAM pulls every image at every boot). The daily copy job now fails
