@@ -2619,6 +2619,49 @@ class TestFederation(unittest.TestCase):
         self.assertRegex(compose, r"server=/internal/[0-9.]+;server=/\*\.internal/[0-9.]+")    # past Pi-hole's local=/internal/
         self.assertEqual(compose.count("server=/%s/" % m["domain"]), 1)                       # its own domain once, as before
 
+    def test_a_nodes_pihole_asks_every_master_in_use(self):
+        """Two masters in use (the mesh app): the node's Pi-hole asks both, the first master first; CoreDNS in front
+        forwards to both with its health check, then to the fallbacks; dnsmasq lists both in order for the network's
+        names and a partner's. With one master nothing changes but local-ttl."""
+        def lines(compose):
+            env = yaml.safe_load(compose)["services"]["kn-pihole"]["environment"]
+            return next(e for e in env if e.startswith("FTLCONF_misc_dnsmasq_lines=")).split("=", 1)[1].split(";")
+        # one master
+        out = self.render("m1-one", MACHINES["m1"])
+        one = lines(read(out, "docker-compose.yml"))
+        self.assertEqual(one[:4], ["strict-order", "no-hosts", "local-ttl=30", "server=/home/10.8.0.1"])
+        self.assertNotIn("use-stale-cache", ";".join(one))     # Pi-hole writes its own; a second one stops its DNS
+        self.assertIn("forward . 10.8.0.1 tls://1.1.1.1 tls://1.0.0.1 {", read(out, "kn-pihole/Corefile"))
+        # two: a node on both masters by the mesh app
+        with open(os.path.join(self.tmp, "secrets", "dn2.home.conf"), "w") as f:
+            f.write(WG % "10.8.0.8")
+        with open(os.path.join(self.tmp, "secrets", "dn2.home@b.conf"), "w") as f:
+            f.write(WG % "10.9.0.8")
+        node = {"name": "dn2", "domain": "home", "role": "node", "master_ip": "10.8.0.1", "seed": "secrets/seed",
+                "node": {"modules": ["mesh", "dns"], "mesh": {"mesh_b": "10.9.0.0/16", "config_b": "secrets/dn2.home@b.conf"},
+                         "dns": {"pihole_password": "golden-pihole-dn2", "partner_domains": ["kiwi2.home"]}}}
+        out = self.render("dn2", node)
+        two = lines(read(out, "docker-compose.yml"))
+        self.assertEqual([x for x in two if x.startswith("server=")],
+                         ["server=/home/10.8.0.1", "server=/home/10.9.0.1",
+                          "server=/kiwi2.home/10.8.0.1", "server=/kiwi2.home/10.9.0.1",
+                          "server=/*.kiwi2.home/10.8.0.1", "server=/*.kiwi2.home/10.9.0.1"])
+        core = read(out, "kn-pihole/Corefile")
+        self.assertIn("forward . 10.8.0.1 10.9.0.1 tls://1.1.1.1 tls://1.0.0.1 {", core)
+        self.assertIn("policy sequential", core)
+        self.assertIn("health_check 1s", core)
+        # without the resolver in front, Pi-hole's own upstreams: both masters, in order
+        node["node"]["dns"]["fallback_dns"] = ""
+        with open(os.path.join(self.render("dn2-nofb", node), "docker-compose.yml")) as f:
+            self.assertIn("FTLCONF_dns_upstreams=10.8.0.1;10.9.0.1", yaml.safe_load(f)["services"]["kn-pihole"]["environment"])
+        # the second master's address sits where the first one's sits in its own range; without the mesh app, one master
+        from types import SimpleNamespace
+        spec = SimpleNamespace(master_ip="10.8.0.254", mesh_subnet="10.8.0.0/16",
+                               module_config={"mesh": {"mesh_a": "10.8.0.0/16", "mesh_b": "10.9.0.0/16"}})
+        self.assertEqual(modules.master_ips(spec, ["mesh", "dns"]), ["10.8.0.254", "10.9.0.254"])
+        self.assertEqual(modules.master_ips(spec, ["vpn-client", "dns"]), ["10.8.0.254"])
+        self.assertEqual(modules.master_ips(SimpleNamespace(master_ip="", mesh_subnet="", module_config={}), ["mesh"]), [])
+
     def test_a_master_links_to_a_partner_and_lets_in_only_what_is_shared(self):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": self.PARTNER}
