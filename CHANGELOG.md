@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.170.0 — the spine survives a greedy app, nginx logs cut in a flood
 
 - reverse-proxy 1.4.3: **nginx's log files are cut when a flood makes them large** (the research of 13 Dec 2026):
   hourly, a file past 50 MB keeps its last 20,000 lines, in place (nginx appends on, fail2ban reads on). Before, they
