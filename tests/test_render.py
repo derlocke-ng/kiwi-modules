@@ -5762,3 +5762,168 @@ class TestFedDns(unittest.TestCase):
                                          lambda u, d: self.answer_for(d, [(1, socket.inet_aton("10.10.0.5")), (16, b"\x03a,b")])))
         self.assertEqual(socket.inet_ntoa(out["rrs"][0][5][1]), "10.10.0.5")            # its own address, as it is
         self.assertEqual(out["rrs"][1][5][1], b"\x03a,b")                               # a TXT record untouched
+
+
+# kiwi-stack's update goes back to the image a container had when the new one is not well (unhealthy, down,
+# restarting), but only for a container labelled kiwi.update.go-back=true. Every module that starts containers is
+# here, with the ones that carry it (kn- for the prefix, * for a name the settings give): a new module, or a new
+# container, is classified on purpose. Only one that keeps no data a newer image could migrate carries it: the old
+# image on a migrated database is worse than an unwell new one (no part with data moves by itself).
+GO_BACK = {
+    "accounts": [],                                       # Kanidm's database; the sign-up's invites
+    "ai": ["kn-ai"],                                      # llama.cpp only (models are downloads), not Unsloth Studio
+    "authenticator": [],                                  # 2FAuth's SQLite, migrated at its start
+    "backup-server": [],                                  # the backups
+    "btcpay": [],                                         # PostgreSQL, the chain, migrations; four images, one set
+    "cache": ["kn-cache-*", "kn-cache-apt", "kn-cache-files"],          # caches
+    "cloud": [],                                          # Nextcloud AIO: one set of images, PostgreSQL, migrations
+    "control": [],                                        # the network's data; the public page shares its image
+    "dhcp-relay": ["kn-dhcphelper"],
+    "dns": ["kn-dns-up"],                                 # not Pi-hole: it migrates gravity.db, its query log, its config
+    "downloader": [],                                     # Transmission's and JDownloader's state
+    "fail2ban": [],                                       # its ban database, upgraded in place
+    "firefox-sync": [],
+    "games": [],                                          # worlds a newer server converts
+    "git": [],
+    "hub": ["kn-hub"],
+    "immich": [],                                         # the server, its database; the ML goes with the server's version
+    "netboot": ["kn-netboot"],
+    "nostr-relay": [],                                    # strfry's LMDB
+    "onion": ["kn-onion"],
+    "opencloud": [],
+    "paperless": ["kn-paperless-gotenberg", "kn-paperless-tika"],       # converters without data
+    "paste": [],
+    "portainer": [],
+    "reverse-proxy": ["kn-nginx"],
+    "sftp": ["kn-sftp"],
+    "tang": ["kn-tang-*"],
+    "tor": ["kn-tor"],
+    "turn": ["kn-turn"],
+    "vault": [],
+    "vip": ["kn-vip"],
+    "vpn-client": ["kn-vpn-client"],
+    "vpn-server": ["kn-vpn-server", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
+    "xmpp": [],
+}
+GO_BACK_LABEL = "kiwi.update.go-back"
+# images that keep a database: never one that goes back, whatever its volumes
+DATABASE_IMAGE = re.compile(r"postgres|mariadb|mysql|mongo|valkey|redis", re.I)
+
+
+def compose_blocks(path):
+    """(container name, its service's lines) of each container a compose template can start: the name with kn for
+    the prefix and * for a name the settings give."""
+    with open(path) as f:
+        lines = f.read().splitlines()
+
+    def boundary(line):    # a service's key, or a top-level key (services:, volumes:); not jinja, not a comment
+        return (line.startswith("  ") and line[2:3] not in (" ", "#", "")) or (line[:1] not in ("", " ", "{", "#"))
+    out = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^    container_name:\s*(.*?)\s*$", line)
+        if not m:
+            continue
+        start = max(j for j in range(i) if boundary(lines[j]))
+        end = next((j for j in range(i + 1, len(lines)) if boundary(lines[j])), len(lines))
+        name = re.sub(r"\{\{[^}]*\}\}", "*", m.group(1).replace("{{ container_prefix }}", "kn"))
+        out.append((name, lines[start:end]))
+    return out
+
+
+def carries_go_back(block):
+    return any(re.match(r'^\s+%s:\s*"true"\s*$' % re.escape(GO_BACK_LABEL), line) for line in block)
+
+
+class TestGoBack(unittest.TestCase):
+    """Which containers an update may take back to the image they had (kiwi-stack, kiwi.update.go-back)."""
+    setUp, tearDown, write, stack_of = TestRender.setUp, TestRender.tearDown, TestRender.write, TestRender.stack_of
+
+    def templates(self):
+        for name in sorted(os.listdir(os.path.join(ROOT, "modules"))):
+            p = os.path.join(ROOT, "modules", name, "docker-compose.yml.j2")
+            if os.path.isfile(p):
+                yield name, p
+
+    def test_every_module_is_classified_and_exactly_these_carry_it(self):
+        starts = {}
+        for name, path in self.templates():
+            blocks = compose_blocks(path)
+            if blocks:
+                starts[name] = sorted({n for n, b in blocks if carries_go_back(b)})
+        self.assertEqual(sorted(starts), sorted(GO_BACK), "a module that starts containers is not in GO_BACK (or one is gone)")
+        for name, labelled in starts.items():
+            self.assertEqual(labelled, sorted(GO_BACK[name]), name)
+
+    def test_no_database_and_no_named_volume_goes_back(self):
+        """Read from the templates: a container that carries it runs no database image (the module's defaults) and
+        mounts no named volume (a volume of its own is an app's data here)."""
+        for name, path in self.templates():
+            with open(os.path.join(ROOT, "modules", name, "module.yaml")) as f:
+                meta = yaml.safe_load(f)
+            known = {s["key"]: str(s.get("default", "")) for s in meta.get("settings") or []}
+            known.update({k: str(v) for k, v in (meta.get("derived") or {}).items()})
+
+            def expand(text, depth=3):
+                names = re.findall(r"[a-z_][a-z0-9_]*", " ".join(re.findall(r"\{\{(.*?)\}\}", text)))
+                more = " ".join(known.get(n, "") for n in names)
+                return text + " " + (expand(more, depth - 1) if depth and more.strip() else more)
+            for container, block in compose_blocks(path):
+                if not carries_go_back(block):
+                    continue
+                image = next(line.split(":", 1)[1] for line in block if line.startswith("    image:"))
+                self.assertIsNone(DATABASE_IMAGE.search(expand(image)), "%s: %s" % (container, expand(image)))
+                mounts = [line.strip()[2:].split(":", 1)[0] for line in block if re.match(r"^      - \S", line)
+                          and ":/" in line]
+                self.assertEqual([m for m in mounts if not m.startswith(("/", "{{"))], [], container)
+
+    def rendered(self):
+        """(machine, bundle) of the test machines, a master with plain WireGuard, the data apps with office
+        documents, and both engines of ai."""
+        out = [self.stack_of(data) for data in list(MACHINES.values()) + [SH3]]
+        os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"), exist_ok=True)
+        with open(os.path.join(self.tmp, "secrets", "wg-easy", "plain1.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = golden-server-key\nAddress = 10.8.0.1/24\nListenPort = 51820\n")
+        plain = json.loads(json.dumps(MACHINES["gate"]))
+        plain.update(name="plain1")
+        plain["master"]["vpn-server"]["wg_easy"] = False
+        out.append(self.stack_of(plain))
+        apps = {k: v for k, v in SH3["node"].items() if k in ("vpn-client", "reverse-proxy")}
+        apps.update(modules=["vpn-client", "reverse-proxy", "opencloud", "immich", "paperless"],
+                    paperless={"office_documents": True})
+        out.append(self.stack_of(dict(SH3, node=apps)))          # (sh3: its mesh address is in secrets/)
+        for engine in ({"engine": "llama", "gpu": "vulkan", "models": ["ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"]},
+                       {"gpu": "amd"}):
+            m = json.loads(json.dumps(MACHINES["m1"]))
+            m["node"]["modules"] = m["node"]["modules"] + ["ai"]
+            m["node"]["ai"] = dict(engine, allow=["192.168.2.0/24"])
+            out.append(self.stack_of(m))
+        return out
+
+    def test_rendered_the_table_holds_and_podman_carries_it(self):
+        from fnmatch import fnmatch
+        from kiwimodules.modules import PREFIX
+        seen = set()
+        for m, b in self.rendered():
+            services = b.compose["services"]
+            labelled = {s for s, body in services.items() if (body.get("labels") or {}).get(GO_BACK_LABEL) == "true"}
+            for s, body in services.items():
+                module = b.service_modules[s]
+                short = "kn-" + s[len(PREFIX[m.role]) + 1:] if s.startswith(PREFIX[m.role] + "-") else s
+                if s in labelled:
+                    seen.add(short)
+                    self.assertTrue(any(fnmatch(short, p) for p in GO_BACK[module]), "%s on %s" % (s, m.name))
+                    self.assertIsNone(DATABASE_IMAGE.search(body["image"]), s)
+                    self.assertEqual([v for v in body.get("volumes") or [] if not v.startswith("/")], [], s)
+                # an update that goes back puts the old image under the image's name: every container of that
+                # image goes back with it, so a container that must not shares no image with one that does
+                others = {o for o, ob in services.items() if ob["image"] == body["image"]}
+                self.assertTrue(others <= labelled or not others & labelled, "%s on %s: %s" % (body["image"], m.name, others))
+                unit = b.quadlets["%s.container" % s]
+                self.assertEqual("Label=%s=true" % GO_BACK_LABEL in unit.splitlines(), s in labelled, s)
+            if "vpn-server" in b.module_services:
+                wg_easy = "PASSWORD" in " ".join(services["km-vpn-server"]["environment"])
+                self.assertEqual("km-vpn-server" in labelled, not wg_easy, m.name)
+            if "ai" in b.module_services:
+                self.assertEqual("kn-ai" in labelled, "llama.cpp" in services["kn-ai"]["image"], m.name)
+        for short in ("kn-nginx", "kn-vpn-client", "kn-vpn-server", "kn-paperless-gotenberg", "kn-paperless-tika", "kn-ai"):
+            self.assertIn(short, seen)
