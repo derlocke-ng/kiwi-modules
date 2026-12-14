@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.177.0 — a moving address that holds while any master answers
 
 - vip 1.1.0 (keepalived image 2.3-kiwi4): **the moving address checks each master.** `check_ping` is a list:
   with two masters in use kiwi-server fills in each one's VPN address, the first one first, and the route check
