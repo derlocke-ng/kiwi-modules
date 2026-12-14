@@ -2406,6 +2406,34 @@ trap 'test_clean' EXIT
         self.assertIn("[Route]\nDestination=10.9.0.0/16\nTable=128\n", network_b)
         self.assertNotIn("0.0.0.0/0", network_b)            # the LAN's internet: the first master's, the watch moves it
 
+    def test_the_mesh_interfaces_take_the_tunnels_mtu(self):
+        """mesh.sh: each interface's MTU is its config's MTU, else the network's wg_mtu; in the .network file, so
+        networkctl reconfigure sets it on an interface that is there already."""
+        data = self._mesh_gateway()
+        data["node"].update(wg_mtu=1360, docker_dir=os.path.join(self.tmp, "gw2-mtu.bundle"))    # mesh.sh reads the configs there
+        with open(os.path.join(self.tmp, "secrets", "gw2.home@b.conf")) as f:
+            conf_b = f.read()
+        with open(os.path.join(self.tmp, "secrets", "gw2.home@b.conf"), "w") as f:
+            f.write(conf_b.replace("DNS = 10.8.0.1\n", "DNS = 10.8.0.1\nMTU = 1392\n"))
+        out = self.render("gw2-mtu", data)
+        self.assertIn("mtu=1360 ;;", read(out, "kiwi/mesh.sh"))
+        t = os.path.join(self.tmp, "gw2-mtu-run")
+        net = os.path.join(t, "network")
+        os.makedirs(os.path.join(t, "bin"))
+        os.makedirs(net)
+        stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
+                 "systemctl": "exit 0", "networkctl": "exit 0", "ip": "exit 1"}
+        for name, body in stubs.items():
+            with open(os.path.join(t, "bin", name), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+        r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[Match]\nName=kiwi-mesh-a\n[Link]\nMTUBytes=1360\n[Network]\n", read(net, "50-kiwi-mesh-a.network"))
+        self.assertIn("[Match]\nName=kiwi-mesh-b\n[Link]\nMTUBytes=1392\n[Network]\n", read(net, "50-kiwi-mesh-b.network"))
+        self.assertNotIn("MTU", read(net, "50-kiwi-mesh-a.netdev"))
+
     def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
         out = self.render("gw2-one", self._mesh_gateway(two=False))
         path = os.path.join(out, "kiwi", "gw.sh")
@@ -2887,6 +2915,62 @@ class TestFederation(unittest.TestCase):
         env = svc["environment"]
         self.assertEqual((env["VIP_ADDRESS"], env["VIP_PEERS"], env["VIP_PRIORITY"], env["VIP_ROUTER_ID"], env["VIP_CHECK_DNS"]),
                          ("192.168.2.70/16", "192.168.2.30", "150", "70", "1"))
+        self.assertEqual(env["VIP_CHECK_PING"], "")
+        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi4")
+
+    def test_the_moving_address_checks_each_master(self):
+        """vip.check_ping is a list: kiwi-server fills in each master in use, the first one first (two masters, the
+        mesh app); one answering is enough (the image's check-ping.sh). One address, as fleets set it, stays one."""
+        m = json.loads(json.dumps(MACHINES["m1"]))
+        m["node"]["modules"] = ["vpn-client", "dns", "gateway", "vip"]
+        m["node"]["vip"] = {"address": "192.168.2.70/16", "peers": ["192.168.2.30"], "priority": 150, "password": "pairpass"}
+
+        def check_ping(name):
+            with open(os.path.join(self.render(name, m), "docker-compose.yml")) as f:
+                return yaml.safe_load(f)["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"]
+        m["node"]["vip"]["check_ping"] = "10.8.0.1"
+        self.assertEqual(check_ping("vip-one"), "10.8.0.1")
+        m["node"]["vip"]["check_ping"] = ["10.8.0.1", "10.9.0.1"]
+        self.assertEqual(check_ping("vip-two"), "10.8.0.1 10.9.0.1")
+        # a kiwi-server that fills in one address after the settings are read (as before the list) gives a string
+        from kiwimodules import machine as machinemod, profiles as profmod
+        del m["node"]["vip"]["check_ping"]
+        mm = machinemod.load(self.write("vip-filled", m))
+        profile, ms = profmod.discover()[mm.role], modules.discover()
+        resolver.resolve_settings(profile, mm, ms)
+        self.assertEqual(mm.module_settings["vip"]["check_ping"], [])
+        mm.module_settings["vip"]["check_ping"] = "10.8.0.1"
+        spec = resolver.stack_spec(mm, profile, mm.dns_records, master_ip=mm.master_ip, ca_cert=mm.ca_cert)
+        bundle = modules.Renderer(ms).render(spec)
+        self.assertEqual(bundle.compose["services"]["kn-vip"]["environment"]["VIP_CHECK_PING"], "10.8.0.1")
+
+    def test_the_route_check_passes_when_one_master_answers(self):
+        """images/keepalived/check-ping.sh, with a stand-in ping: one address a ping, in order; one answering is
+        enough. start.sh runs it for the route check, and the image has it."""
+        here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "images", "keepalived")
+        t = os.path.join(self.tmp, "check-ping")
+        os.makedirs(t)
+        with open(os.path.join(t, "ping"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "$T/log"\nfor a; do :; done\ngrep -qx "$a" "$T/up"\n')
+        os.chmod(os.path.join(t, "ping"), 0o755)
+
+        def check(up, *addresses):
+            with open(os.path.join(t, "up"), "w") as f:
+                f.write("".join(a + "\n" for a in up))
+            if os.path.exists(os.path.join(t, "log")):
+                os.remove(os.path.join(t, "log"))
+            r = subprocess.run(["sh", os.path.join(here, "check-ping.sh")] + list(addresses), capture_output=True,
+                               text=True, timeout=30, env=dict(os.environ, PATH=t + ":" + os.environ["PATH"], T=t))
+            return r.returncode, read(t, "log") if os.path.exists(os.path.join(t, "log")) else ""
+        self.assertEqual(check(["10.9.0.1"], "10.8.0.1", "10.9.0.1"),
+                         (0, "-c 1 -W 2 10.8.0.1\n-c 1 -W 2 10.9.0.1\n"))           # the first is gone, the second answers
+        self.assertEqual(check(["10.8.0.1", "10.9.0.1"], "10.8.0.1", "10.9.0.1"), (0, "-c 1 -W 2 10.8.0.1\n"))
+        self.assertEqual(check([], "10.8.0.1", "10.9.0.1")[0], 1)                        # neither answers
+        self.assertEqual(check(["10.8.0.1"], "10.8.0.1"), (0, "-c 1 -W 2 10.8.0.1\n"))   # one address, as before
+        self.assertEqual(check([])[0], 1)
+        start, image = read(here, "start.sh"), read(here, "Containerfile")
+        self.assertIn('script \\"/bin/sh /check-ping.sh$pings\\"', start)
+        self.assertIn("COPY start.sh check-ping.sh /", image)
 
     def test_dhcp_follows_the_moving_address(self):
         """dhcp-relay with `follow` (filled in by kiwi-server beside vip): only the holder of the moving

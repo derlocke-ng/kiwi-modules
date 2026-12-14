@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- vip 1.1.0 (keepalived image 2.3-kiwi4): **the moving address checks each master.** `check_ping` is a list:
+  with two masters in use kiwi-server fills in each one's VPN address, the first one first, and the route check
+  passes while one of them answers (the image's check-ping.sh, one address a ping). iputils' ping took a second
+  address as a hop of a source route, so two addresses always failed. One address, as fleets set it, stays one.
+- mesh 0.3.1: **the WireGuard interfaces take the tunnels' MTU.** mesh.sh ignored the config's `MTU` line, so
+  kiwi-mesh-* ran at 1420 rather than the network's wg_mtu (1376). Each interface's .network file now sets
+  `MTUBytes`: the config's MTU, else wg_mtu; `networkctl reconfigure` sets it on an interface that is there.
+
 ## 0.176.0 — a gateway with mesh, DNS with every master
 
 - dns 1.4.0: **a node's Pi-hole asks every master in use.** With two masters (the mesh app) the resolver in front
