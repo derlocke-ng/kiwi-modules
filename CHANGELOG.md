@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.178.0 — stateless apps may go back after a bad update
 
 - **An update goes back only where nothing migrates.** kiwi-stack takes a container back to the image it had when
   the new one is not well only where it says `kiwi.update.go-back: "true"`. Those that keep no data a newer image
