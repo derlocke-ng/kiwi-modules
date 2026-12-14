@@ -7,8 +7,8 @@
 #   VIP_ROUTER_ID 1-255, the same on both machines of a pair
 #   VIP_PASSWORD  the pair's password (VRRP keeps its first 8 characters)
 #   VIP_CHECK_DNS 1: the address goes when the Pi-hole here does not answer a name
-#   VIP_CHECK_PING an address that must answer through this machine (the master on the VPN): the
-#                 gateway works; empty: no such check
+#   VIP_CHECK_PING addresses, space separated, that must answer through this machine (the masters on
+#                 the VPN): the gateway works while one of them answers (check-ping.sh); empty: no such check
 # A check that fails lowers this machine's priority by more than the pair's gap: the other one takes
 # the address. When both fail the same check (the master's VPN restarts: both lose the route at the
 # same second), the one that holds the address keeps it. Until kiwi2 a failed check put the machine
@@ -37,10 +37,12 @@ vrrp_script dns {
     track="$track        dns
 "
 fi
-if [ -n "${VIP_CHECK_PING:-}" ]; then
+pings=""
+for a in ${VIP_CHECK_PING:-}; do pings="$pings $a"; done
+if [ -n "$pings" ]; then
     checks="$checks
 vrrp_script route {
-    script \"/bin/ping -c 1 -W 2 ${VIP_CHECK_PING}\"
+    script \"/bin/sh /check-ping.sh$pings\"
     interval 5
     fall 3
     rise 2

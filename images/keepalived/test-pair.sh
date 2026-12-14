@@ -26,4 +26,8 @@ sleep 25; echo "both checks fail: $(who)"
 podman rm -f vip-a vip-b >/dev/null 2>&1
 run vip-a 10.89.70.11 10.89.70.12 150 10.89.70.250; run vip-b 10.89.70.12 10.89.70.11 100 10.89.70.11
 sleep 25; echo "only a's check fails: $(who)"
-
+# two addresses to check (two masters in use): a's first is not there, its second answers, so a keeps it
+podman rm -f vip-a vip-b >/dev/null 2>&1
+run vip-a 10.89.70.11 10.89.70.12 150 "10.89.70.250 10.89.70.12"; run vip-b 10.89.70.12 10.89.70.11 100 10.89.70.11
+sleep 25; echo "a's first address is gone, its second answers: $(who)"
+podman logs vip-a 2>&1 | grep -i "route\|script" | tail -3
