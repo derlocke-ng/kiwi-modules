@@ -2406,6 +2406,34 @@ trap 'test_clean' EXIT
         self.assertIn("[Route]\nDestination=10.9.0.0/16\nTable=128\n", network_b)
         self.assertNotIn("0.0.0.0/0", network_b)            # the LAN's internet: the first master's, the watch moves it
 
+    def test_the_mesh_interfaces_take_the_tunnels_mtu(self):
+        """mesh.sh: each interface's MTU is its config's MTU, else the network's wg_mtu; in the .network file, so
+        networkctl reconfigure sets it on an interface that is there already."""
+        data = self._mesh_gateway()
+        data["node"].update(wg_mtu=1360, docker_dir=os.path.join(self.tmp, "gw2-mtu.bundle"))    # mesh.sh reads the configs there
+        with open(os.path.join(self.tmp, "secrets", "gw2.home@b.conf")) as f:
+            conf_b = f.read()
+        with open(os.path.join(self.tmp, "secrets", "gw2.home@b.conf"), "w") as f:
+            f.write(conf_b.replace("DNS = 10.8.0.1\n", "DNS = 10.8.0.1\nMTU = 1392\n"))
+        out = self.render("gw2-mtu", data)
+        self.assertIn("mtu=1360 ;;", read(out, "kiwi/mesh.sh"))
+        t = os.path.join(self.tmp, "gw2-mtu-run")
+        net = os.path.join(t, "network")
+        os.makedirs(os.path.join(t, "bin"))
+        os.makedirs(net)
+        stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
+                 "systemctl": "exit 0", "networkctl": "exit 0", "ip": "exit 1"}
+        for name, body in stubs.items():
+            with open(os.path.join(t, "bin", name), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+        r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[Match]\nName=kiwi-mesh-a\n[Link]\nMTUBytes=1360\n[Network]\n", read(net, "50-kiwi-mesh-a.network"))
+        self.assertIn("[Match]\nName=kiwi-mesh-b\n[Link]\nMTUBytes=1392\n[Network]\n", read(net, "50-kiwi-mesh-b.network"))
+        self.assertNotIn("MTU", read(net, "50-kiwi-mesh-a.netdev"))
+
     def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
         out = self.render("gw2-one", self._mesh_gateway(two=False))
         path = os.path.join(out, "kiwi", "gw.sh")
