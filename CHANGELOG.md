@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- **An update goes back only where nothing migrates.** kiwi-stack takes a container back to the image it had when
+  the new one is not well only where it says `kiwi.update.go-back: "true"`. Those that keep no data a newer image
+  could migrate say it: nginx, the VPN client, the VPN server with plain WireGuard (not wg-easy), the link DNS, the
+  resolver in front of Pi-hole, Tor, the onion services, Tang, the moving address, the DHCP relay, netboot, the
+  caches, TURN, the hub, SFTP, Paperless's Gotenberg and Tika, and ai with llama.cpp. Not Pi-hole (it migrates
+  gravity.db and its config), not fail2ban (its ban database), not an app with a database or data of its own. A
+  test lists them, so a new container is classified on purpose. Podman's units now carry compose labels (`Label=`).
+  reverse-proxy 1.5.1, dns 1.4.1, vpn-client 1.1.3, vpn-server 1.6.1, tor 1.2.1, onion 1.1.1, tang 1.0.3, vip 1.1.1,
+  dhcp-relay 1.2.1, netboot 1.0.1, cache 1.0.2, turn 1.0.1, hub 1.3.1, sftp 1.1.1, paperless 1.2.1, ai 1.2.1.
+
 ## 0.177.0 — a moving address that holds while any master answers
 
 - vip 1.1.0 (keepalived image 2.3-kiwi4): **the moving address checks each master.** `check_ping` is a list:
