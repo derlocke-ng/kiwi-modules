@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.184.0 — ten more containers say whether they are well
+
+- Tor, the relay for calls (coturn), SFTP, Tika, BTCPay with its Bitcoin node and NBXplorer, the local AI (llama.cpp and
+  Studio) and a linked network's DNS have a health check: an apply waits until they answer, the pages show one that
+  does not, and an update that leaves one unwell goes back where that is safe.
+
 ## 0.183.0 — containers of your own on a gateway reach the Internet
 
 - gateway: a container on any network but the stack's (one of your own in Portainer, a plain `podman run`) got no answer

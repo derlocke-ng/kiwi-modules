@@ -1210,6 +1210,24 @@ class TestRender(unittest.TestCase):
         self.assertEqual(start(FAKE_OWNER="33"), (False, True, True))       # its folder is its own: nothing to do
         self.assertEqual(start(FAKE_ID="33"), (False, True, True))          # read again by its own scripts, not as root
 
+    def test_every_container_says_whether_it_is_well(self):
+        """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
+        update that goes back can tell. What has none is on this list, with why."""
+        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image", "onion": "it listens on a socket only",
+                   "dhcphelper": "a relay: nothing to ask", "jdownloader": "its image's own init watches it",
+                   "netboot": "it answers on the LAN card only", "vip": "its own script checks the masters"}
+        found = set()
+        for d in sorted(os.listdir(os.path.join(ROOT, "modules"))):
+            path = os.path.join(ROOT, "modules", d, "docker-compose.yml.j2")
+            if not os.path.isfile(path):
+                continue
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            for m in re.finditer(r"(?m)^  (\{\{[^\n]*?|[a-z][^\n:]*):\n(.*?)(?=^  (?:\{\{|[a-z])[^\n]*:\n|\Z)", text, re.S):
+                if "    image:" in m.group(2) and "healthcheck" not in m.group(2):
+                    found.add(re.sub(r"\{\{.*?\}\}-?", "", m.group(1)).strip())
+        self.assertEqual(found, set(without))
+
     def test_what_helper_containers_print_stays_out_of_the_journal(self):
         """podman keeps a container's output in the journal: passwords, reset links and client secrets were in there."""
         for path in ("accounts/accounts.sh.j2", "backup-server/offsite.sh.j2"):
