@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.180.0 — every app in one line
+
+- **Every module says in one short line what it does for a person** (`summary` in module.yaml, at most 60 characters):
+  the lists people pick apps from showed the first sentence of the description, written for developers and cut.
+
 ## 0.179.0 — one machine for files and gateway
 
 - **The node role has a preset `cloud-gateway`**: Nextcloud and Vaultwarden, and the home's DNS server and route through
