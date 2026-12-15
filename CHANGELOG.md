@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.183.0 — containers of your own on a gateway reach the Internet
+
+- gateway: a container on any network but the stack's (one of your own in Portainer, a plain `podman run`) got no answer
+  from outside: answers came in on the LAN card, and the gateway sent them into the VPN. Devices at home go through the
+  VPN as before.
+
 ## 0.182.0 — a new Nextcloud installs itself again
 
 - cloud: a new Nextcloud failed its first installation since 0.11.0 ("Cannot write into config directory") and then

@@ -2402,6 +2402,11 @@ trap 'test_clean' EXIT
         t = os.path.join(self.tmp, "gw2-run")
         log, said = self._run_gw(path, t, "start")
         self.assertIn("ip rule add iif eth0 table 128\n", log)
+        # answers to what the machine's own containers opened: before table 128, and only to networks of this machine
+        replies = "ip rule add iif eth0 fwmark 0x4b000000/0xff000000 table main suppress_prefixlength 0\n"
+        self.assertGreater(log.index(replies), log.index("ip rule add iif eth0 table 128\n"))      # (added later: looked at first)
+        mark = "PREROUTING -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark 0x4b000000/0xff000000\n"
+        self.assertIn("iptables -t mangle -C " + mark, log)
         self.assertIn("ip route replace table 128 10.8.0.0/16 dev kiwi-mesh-a proto static\n", log)
         self.assertIn("ip route replace table 128 10.9.0.0/16 dev kiwi-mesh-b proto static\n", log)
         self.assertIn("ip route replace table 128 default dev kiwi-mesh-a proto static metric 100\n", log)
@@ -2418,6 +2423,7 @@ trap 'test_clean' EXIT
             f.write("kiwi-mesh-b\n")
         log, said = self._run_gw(path, t, "watch")
         self.assertIn("ip route replace table 128 default dev kiwi-mesh-b proto static metric 50\n", log)
+        self.assertIn(replies, log)                                         # gone with the LAN's rule: put back after it
         self.assertIn("10.8.0.1 does not answer: the LAN's internet leaves through 10.9.0.1", said)
         # it answers again: back
         with open(os.path.join(t, "up"), "w") as f:
@@ -2427,7 +2433,7 @@ trap 'test_clean' EXIT
         self.assertIn("10.8.0.1 answers again", said)
         # stop takes everything away again
         log, _said = self._run_gw(path, t, "stop")
-        for line in ("ip route flush table 128", "iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE",
+        for line in ("ip route flush table 128", "iptables -t mangle -D " + mark.strip(), "iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE",
                      "iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
                      "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "iptables -D FORWARD -i eth0 -o eth0 -j DROP"):
             self.assertIn(line + "\n", log)
