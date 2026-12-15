@@ -5132,6 +5132,20 @@ class TestTlsProfile(unittest.TestCase):
         for key in ("ssl_ciphers", "ssl_conf_command", "ssl_ecdh_curve"):
             self.assertNotIn(key, default)                       # OpenSSL's own choice, as before
 
+    def test_a_site_says_that_it_opens_on_the_vpn_only(self):
+        """A person at home without the VPN read "403 Forbidden nginx" on the control page's new address (the first-use
+        walk, 15 Dec 2026). A machine with a public name keeps the bare 403: a stranger learns nothing from it."""
+        conf = self.nginx("vpn-only", self.sh3())
+        sites = conf.count("        location / {\n            set $backend")
+        self.assertGreater(sites, 1)
+        self.assertEqual(conf.count("error_page 403 @vpn_only;"), sites)
+        self.assertEqual(conf.count("This page opens on the VPN only</h1>"), 1)      # the text once, for all of them
+        self.assertNotIn("error_page 403 @vpn_only;", conf.split("server_name _;")[1])
+        master = json.loads(json.dumps(MACHINES["hub1"]))
+        master["master"]["reverse-proxy"] = dict(TLS, public=True, exposed={"names": {"chat.example.org": "10.8.0.25"}, "ports": []})
+        master["master"]["hub"] = dict(master["master"]["hub"], hub_domain="hub.example.org")
+        self.assertNotIn("vpn_only", self.nginx("vpn-only-public", master, "km"))
+
     def test_bsi_takes_aes_gcm_and_the_groups_the_tr_lists(self):
         default = self.nginx("tls-default", self.sh3())
         bsi = self.nginx("tls-bsi", self.sh3(tls_profile="bsi"))

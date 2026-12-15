@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.181.0 — "opens on the VPN only", said in words
+
+- reverse-proxy: a page that an address rule refuses (the device is not on the VPN, or in a VPN group that may not open
+  it) says so and what to do, instead of "403 Forbidden nginx". An app's own 403 passes as it is. A machine with names
+  open to the Internet keeps the bare 403.
+
 ## 0.180.0 — every app in one line
 
 - **Every module says in one short line what it does for a person** (`summary` in module.yaml, at most 60 characters):
