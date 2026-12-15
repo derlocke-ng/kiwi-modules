@@ -1172,6 +1172,53 @@ class TestRender(unittest.TestCase):
         for line in unit.splitlines():
             self.assertFalse(line.startswith("Environment=") and "IDM_ADMIN_PASSWORD" in line, line)
 
+    def test_a_new_nextcloud_can_write_its_config_folder(self):
+        """kiwi.config.php is mounted into Nextcloud's config folder: in a new volume the container engine makes the folder,
+        as root, and every first installation failed (0.11.0 to 0.181.0). The image's start script reads kiwi-before.sh."""
+        out = self.render("sh3", SH3)
+        compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["nextcloud-aio-nextcloud"]
+        self.assertIn("BASH_ENV=/kiwi-before.sh", compose["environment"])
+        self.assertTrue(any(v.endswith("/nextcloud-aio-nextcloud/kiwi-before.sh:/kiwi-before.sh:ro,z") for v in compose["volumes"]))
+        box = tempfile.mkdtemp(dir=self.tmp)
+        html, data, fake = (os.path.join(box, x) for x in ("html", "data", "bin"))
+        for d in (os.path.join(html, "config"), data, fake):
+            os.makedirs(d)
+        script = os.path.join(box, "before.sh")
+        with open(script, "w") as f:
+            f.write(read(out, "nextcloud-aio-nextcloud/kiwi-before.sh").replace("/var/www/html", html))
+        for name, body in (("id", "echo ${FAKE_ID:-0}"), ("stat", "echo ${FAKE_OWNER:-0}"), ("chown", 'echo "$*" >> "$FAKE_LOG"')):
+            with open(os.path.join(fake, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(fake, name), 0o755)
+        log = os.path.join(box, "log")
+
+        def start(installed=False, **env):
+            for path in (os.path.join(html, "version.php"), os.path.join(data, "install.failed")):
+                with open(path, "w") as f:
+                    f.write("x")
+            with open(os.path.join(html, "config", "config.php"), "w") as f:
+                f.write("<?php" if installed else "")
+            if os.path.exists(log):
+                os.remove(log)
+            # (no input, as a container has none: with a socket there bash takes itself for a remote shell and skips BASH_ENV)
+            r = subprocess.run(["bash", "-c", "echo started"], stdin=subprocess.DEVNULL, capture_output=True, text=True, env=dict(
+                {"PATH": fake + ":" + os.environ["PATH"], "BASH_ENV": script, "FAKE_LOG": log, "NEXTCLOUD_DATA_DIR": data}, **env))
+            self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "started\n", ""))
+            return os.path.exists(log), os.path.exists(os.path.join(data, "install.failed")), os.path.exists(os.path.join(html, "version.php"))
+        self.assertEqual(start(), (True, False, False))                     # new, or failed so before: it starts over
+        self.assertEqual(start(installed=True), (True, True, True))         # a Nextcloud with data: the owner, nothing else
+        self.assertEqual(start(FAKE_OWNER="33"), (False, True, True))       # its folder is its own: nothing to do
+        self.assertEqual(start(FAKE_ID="33"), (False, True, True))          # read again by its own scripts, not as root
+
+    def test_what_helper_containers_print_stays_out_of_the_journal(self):
+        """podman keeps a container's output in the journal: passwords, reset links and client secrets were in there."""
+        for path in ("accounts/accounts.sh.j2", "backup-server/offsite.sh.j2"):
+            with open(os.path.join(ROOT, "modules", path), encoding="utf-8") as f:
+                runs = [x for x in f.read().splitlines() if re.search(r'rt"? run ', x)]
+            self.assertTrue(runs, path)
+            for x in runs:
+                self.assertIn("--log-driver none", x)
+
     def test_paperless_can_take_a_login_form(self):
         conf = read(self.apps_node("apps4"), "kn-nginx/nginx.conf")
         site = conf[conf.index("server_name paperless.sh3.home;"):]
@@ -2020,6 +2067,7 @@ trap 'test_clean' EXIT
         self.assertIn("RCLONE_CONFIG_KIWI_DIRECTORY_NAME_ENCRYPTION=true", script)
         self.assertIn('-v "$data:/data:ro,z"', script)                                           # the store is only read
         self.assertIn('--bwlimit "5M"', script)
+        self.assertIn("RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ", script)    # not the server's host certificate
         self.assertIn('--exclude "/*/locks/**"', script)
         # a store installed anew: what the copy holds and the store has not comes back; what it has stays
         fake = os.path.join(self.tmp, "fakert")
@@ -2064,6 +2112,7 @@ trap 'test_clean' EXIT
         sh.rmtree(os.path.join(here, "data", "quince.home"))
         r, calls = nightly()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(calls.index("mkdir kiwi:"), calls.index("lsf --dirs-only"))     # an account is empty at first
         self.assertNotIn(" sync ", calls)
         self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
         # both here, the same repositories: brought up to date, what was pruned here goes there too
@@ -5140,6 +5189,8 @@ class TestTlsProfile(unittest.TestCase):
         self.assertGreater(sites, 1)
         self.assertEqual(conf.count("error_page 403 @vpn_only;"), sites)
         self.assertEqual(conf.count("This page opens on the VPN only</h1>"), 1)      # the text once, for all of them
+        self.assertIn("<center>nginx</center>", conf)           # Kiwi 0.1.282 knows this 403 by nginx's own mark
+        self.assertIn("<meta name='kiwi' content='vpn-only'>", conf)
         self.assertNotIn("error_page 403 @vpn_only;", conf.split("server_name _;")[1])
         master = json.loads(json.dumps(MACHINES["hub1"]))
         master["master"]["reverse-proxy"] = dict(TLS, public=True, exposed={"names": {"chat.example.org": "10.8.0.25"}, "ports": []})

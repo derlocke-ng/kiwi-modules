@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.182.0 — a new Nextcloud installs itself again
+
+- cloud: a new Nextcloud failed its first installation since 0.11.0 ("Cannot write into config directory") and then
+  restarted for ever. The container engine made Nextcloud's config folder, as root, for the file kiwi-server mounts into
+  it. It gets its owner before the installation now, and one that failed so starts over by itself. A Nextcloud that
+  runs already was never affected.
+- backup-server: the copy at another place works on a gateway (its container had no connection to the outside there), at
+  an account that has no such folder yet (the first copy makes it), and at an SFTP server with a host certificate,
+  as every machine of a kiwi network is.
+- backup-server, accounts: what their helper containers print no longer lands in the machine's journal. With podman
+  the outside account's password, in rclone's reversible form, and the accounts' reset links and client secrets did.
+
 ## 0.181.0 — "opens on the VPN only", said in words
 
 - reverse-proxy: a page that an address rule refuses (the device is not on the VPN, or in a VPN group that may not open
