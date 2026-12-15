@@ -1318,6 +1318,66 @@ esac
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-talk.service")))
         self.assertFalse(os.path.exists(os.path.join(out, "kiwi", "cloud-talk.sh")))
 
+    def test_a_nextcloud_whose_first_start_found_no_app_store_gets_its_apps_later(self):
+        """The first-use walk (15 December 2026): the app store did not answer in the minute of Nextcloud's first start. Its
+        image asks once: no calendar, no contacts, no Office, and its push service started anew for good."""
+        out = self.render("apps", self.folders_data())
+        unit = read(out, "host-units/kn-cloud-apps.service")
+        self.assertIn("kiwi/cloud-apps.sh", unit)
+        self.assertIn("Restart=on-failure", unit)
+        before = read(out, "nextcloud-aio-nextcloud/kiwi-before.sh")
+        self.assertIn('[ "$0" = /start.sh ] && [ ! -s /var/www/html/config/config.php ]', before)    # (a new one waits for it)
+        script = read(out, "kiwi/cloud-apps.sh")
+        rt = "podman" if "podman exec" in script else "docker"
+        work = os.path.join(self.tmp, "apps-work")
+        os.makedirs(os.path.join(work, "bin"))
+        done = re.search(r"(?m)^DONE=(\S+)", script).group(1)
+        script = script.replace(done, os.path.join(work, "done"))
+        with open(os.path.join(work, "bin", rt), "w") as f:
+            f.write("""#!/bin/bash
+cd %s
+[[ $1 == restart ]] && { echo restart >> did; touch app-notify_push; exit 0; }
+case "$*" in
+  *healthcheck*) exit 0 ;;
+  *curl*) [[ -e store ]] ;;
+  *"test -d"*) [[ -e app-${@: -1} ]] ;;
+  *" status "*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+  *installedat*) cat made ;;
+  *app:install*) echo "install ${@: -1}" >> did; touch "app-${@: -1}" ;;
+esac
+""" % shlex.quote(work))
+        with open(os.path.join(work, "bin", "systemctl"), "w") as f:
+            f.write("#!/bin/bash\n%s restart\n" % rt)
+        for name in (rt, "systemctl"):
+            os.chmod(os.path.join(work, "bin", name), 0o755)
+
+        def run(store, made, *there):
+            for name in os.listdir(work):
+                if name.startswith("app-") or name in ("did", "done", "store"):
+                    os.unlink(os.path.join(work, name))
+            for name in ["app-" + x for x in there] + (["store"] if store else []):
+                open(os.path.join(work, name), "w").close()
+            with open(os.path.join(work, "made"), "w") as f:
+                f.write("%s.5\n" % made)
+            return again()
+
+        def again():
+            r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=os.path.join(work, "bin") + ":" + os.environ["PATH"], KIWI_WAIT="0"),
+                               capture_output=True, text=True)
+            did = read(work, "did").split("\n")[:-1] if os.path.exists(os.path.join(work, "did")) else []
+            return r.returncode, did
+        now, old = int(time.time()), int(time.time()) - 90 * 86400
+        every = ["deck", "tasks", "calendar", "contacts", "notes", "end_to_end_encryption"]
+        rc, did = run(True, now)                                        # nothing there: all of them, then its own start's
+        self.assertEqual((rc, did), (0, ["install " + a for a in every] + ["restart"]))
+        self.assertEqual(again(), (0, did))                             # and nothing a second time
+        os.unlink(os.path.join(work, "app-deck"))                       # removed by its admin later: stays so
+        self.assertEqual(again(), (0, did))
+        self.assertEqual(run(True, old, "notify_push", "calendar"), (0, []))        # an older one, some removed long ago
+        self.assertEqual(run(True, now, "notify_push", "calendar")[1], ["install " + a for a in every if a != "calendar"])
+        self.assertEqual(run(False, now), (1, []))                      # no store yet: the unit tries again
+        self.assertFalse(os.path.exists(os.path.join(work, "done")))
+
     def test_a_company_nextcloud_keeps_its_records(self):
         """GoBD Rz. 107-111 and 134 (kiwi-server's docs/design/compliance.md, proposal 7): `company`
         turns the audit log on, keeps file versions and deleted files ten years, the activity 90 days,

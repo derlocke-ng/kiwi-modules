@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.185.0 — Nextcloud gets its apps, whenever the app store answers
+
+- A new Nextcloud asks the app store for its apps once, in its first minute. When the store did not answer then, calendar, contacts,
+  notes, tasks, Deck and Office were missing for good, and Client Push started anew every fifteen seconds. Its
+  installation waits for the store now, two minutes at most, and `kn-cloud-apps.service` fetches what is missing after
+  a start. An app its admin removed stays removed.
+
 ## 0.184.0 — ten more containers say whether they are well
 
 - Tor, the relay for calls (coturn), SFTP, Tika, BTCPay with its Bitcoin node and NBXplorer, the local AI (llama.cpp and
