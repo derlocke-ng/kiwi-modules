@@ -6,7 +6,9 @@
   restarted for ever. The container engine made Nextcloud's config folder, as root, for the file kiwi-server mounts into
   it. It gets its owner before the installation now, and one that failed so starts over by itself. A Nextcloud that
   runs already was never affected.
-- backup-server: the copy at another place works on a gateway. Its container had no connection to the outside there.
+- backup-server: the copy at another place works on a gateway (its container had no connection to the outside there), at
+  an account that has no such folder yet (the first copy makes it), and at an SFTP server with a host certificate,
+  as every machine of a kiwi network is.
 - backup-server, accounts: what their helper containers print no longer lands in the machine's journal. With podman
   the outside account's password, in rclone's reversible form, and the accounts' reset links and client secrets did.
 

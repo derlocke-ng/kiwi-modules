@@ -38,6 +38,9 @@ known=$dir/offsite-known_hosts
         echo "RCLONE_CONFIG_DAV_TYPE=sftp"
         echo "RCLONE_CONFIG_DAV_HOST=$host"
         echo "RCLONE_CONFIG_DAV_PORT=$port"
+        # its plain host key, the one kept below: a server with a host certificate too (every machine of a kiwi
+        # network) showed that, and rclone refused it ("no authorities for hostname")
+        echo "RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 rsa-sha2-512 rsa-sha2-256"
         echo "RCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE=/kiwi/known_hosts"
         echo "RCLONE_CONFIG_DAV_SHELL_TYPE=none"      # no commands there: a storage box runs few
         echo "RCLONE_CONFIG_KIWI_REMOTE=dav:$folder"
@@ -131,6 +134,9 @@ started=$(date +%s)
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
 missing=(); other=()
+# the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
+# taken for a place that cannot be read: no first copy was ever made there)
+rclone mkdir kiwi: || true
 if there=$(rclone lsf --dirs-only kiwi:); then
     while IFS= read -r n; do
         n=${n%/}

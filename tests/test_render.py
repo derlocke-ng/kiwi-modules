@@ -2067,6 +2067,7 @@ trap 'test_clean' EXIT
         self.assertIn("RCLONE_CONFIG_KIWI_DIRECTORY_NAME_ENCRYPTION=true", script)
         self.assertIn('-v "$data:/data:ro,z"', script)                                           # the store is only read
         self.assertIn('--bwlimit "5M"', script)
+        self.assertIn("RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ", script)    # not the server's host certificate
         self.assertIn('--exclude "/*/locks/**"', script)
         # a store installed anew: what the copy holds and the store has not comes back; what it has stays
         fake = os.path.join(self.tmp, "fakert")
@@ -2111,6 +2112,7 @@ trap 'test_clean' EXIT
         sh.rmtree(os.path.join(here, "data", "quince.home"))
         r, calls = nightly()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertLess(calls.index("mkdir kiwi:"), calls.index("lsf --dirs-only"))     # an account is empty at first
         self.assertNotIn(" sync ", calls)
         self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
         # both here, the same repositories: brought up to date, what was pruned here goes there too
