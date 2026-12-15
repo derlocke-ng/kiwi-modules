@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.179.0 — one machine for files and gateway
+
+- **The node role has a preset `cloud-gateway`**: Nextcloud and Vaultwarden, and the home's DNS server and route through
+  the VPN, on one machine. The first network of most homes has one machine, and it could be one or the other only.
+
 ## 0.178.0 — stateless apps may go back after a bad update
 
 - **An update goes back only where nothing migrates.** kiwi-stack takes a container back to the image it had when
