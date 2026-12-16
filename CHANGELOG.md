@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.187.0 — a rebuilt control node keeps the network it got
+
+- backup: a machine that was rebuilt brings its apps back from its backups by itself. The control node's own data came back
+  that way too, from last night, over the network it had just got from its newest network backup or from a controller: settings
+  changed since went back, and SSH host keys of the lost machine returned. It is left alone now while it holds a network
+  (`not_over` in a module's `backup`); by hand, `kiwi-stack restore control` brings it back as before.
+
 ## 0.186.0 — a lost backup server gets its backups back by itself
 
 - backup-server: one that is installed anew and still empty asks its offsite copy once, and gets back every repository it holds.
