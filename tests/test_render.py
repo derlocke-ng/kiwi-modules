@@ -1700,6 +1700,27 @@ esac
         for mark in ("last-success", "restored", "new-history"):        # it backs up here already, or was told to start anew
             self.assertEqual(run("yes", "none", [mark])[0], "rc=1", mark)
 
+    def test_a_rebuilt_control_node_keeps_the_network_it_got(self):
+        """The lab, 16 Dec 2026: a lost first machine's network came back from the newest network backup, and the machine's own
+        restore then put last night's copy of the control node over it: settings and SSH host keys from before. While it holds
+        a network, the rest comes back without it; an empty one gets it from the backup as before."""
+        src = read(os.path.join(ROOT, "modules", "backup"), "backup.sh.j2")
+        func = re.search(r"^restore_all\(\) \{.*?^\}$", src, re.S | re.M).group(0)
+        here = os.path.join(self.tmp, "kn-control")
+        os.makedirs(here)
+        prog = ("MODULES=(cloud control vpn-server)\ndeclare -A NO_RESTORE=([cloud]= [control]= [vpn-server]=carries) "
+                "NOT_OVER=([cloud]= [control]=\"%s/fleet.yaml.age %s/fleet.yaml\" [vpn-server]=)\nrestore() { echo \"restores $*\"; }\n%s\nrestore_all" % (here, here, func))
+        run = lambda: subprocess.run(["bash", "-uc", prog], capture_output=True, text=True).stdout.splitlines()      # noqa: E731
+        self.assertEqual(run(), ["restores cloud control"])
+        with open(os.path.join(here, "fleet.yaml.age"), "w") as f:
+            f.write("x")
+        said = run()
+        self.assertIn("control is left as it is: its data here is newer", said[0])
+        self.assertEqual(said[1], "restores cloud")
+        from kiwimodules import modules as m
+        block = m.discover().get("control").backup
+        self.assertEqual([x.rsplit("/", 1)[1] for x in block["not_over"]], ["fleet.yaml.age", "fleet.yaml"])
+
     def test_a_module_that_moved_here_is_restored_from_the_other_machines_copies(self):
         """restore --from MACHINE: that machine's copies, its servers and its way in (read from
         standard input, kept in RAM for the run and removed), and nothing of it stays."""
