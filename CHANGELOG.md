@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.188.0 — access rules load while the VPN runs, and Nextcloud signs people in again
+
+- vpn-server: what each group of the VPN may reach stands in a file of its own (`groups.rules`), which the running server loads again
+  when it changes, all rules at once. Before, the rules were part of its start script: a machine added to the network, or another
+  rule, needed a restart of the VPN server, and that waits for the master's maintenance window. Until then only a group with
+  everything reached the new machine.
+- cloud: with the network's accounts connected, Nextcloud may ask servers at private addresses. The accounts are one: Nextcloud 35
+  refused to ask them, and *Login with accounts* ended at "Could not reach the OpenID Connect provider".
+
 ## 0.187.0 — a rebuilt control node keeps the network it got
 
 - backup: a machine that was rebuilt brings its apps back from its backups by itself. The control node's own data came back
