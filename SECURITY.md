@@ -11,6 +11,7 @@ fix is out before others learn about the problem.
   <https://github.com/derlocke-ng/kiwi-modules/security/advisories/new>
   (the repository's **Security** tab, **Report a vulnerability**). Only the
   maintainers see it.
+- **By e-mail:** <info@kiwi-network.eu>.
 
 Please do not open a public issue, pull request or discussion about a
 vulnerability.
