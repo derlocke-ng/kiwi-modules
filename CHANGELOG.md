@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.189.0 — a machine's one-time way in reaches nothing
+
+- **vpn-server**: every group may answer the control node. Only answers: nothing can open a connection to it by this. So the one-time VPN
+  key on a machine's install media can live in a group that reaches nothing; until now it was in no group and reached everything on the VPN.
+  Tried with the real kernel: `tests/netns/groups-rules.sh`.
+
 ## 0.188.0 — access rules load while the VPN runs, and Nextcloud signs people in again
 
 - vpn-server: what each group of the VPN may reach stands in a file of its own (`groups.rules`), which the running server loads again
