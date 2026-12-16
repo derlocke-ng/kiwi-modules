@@ -16,6 +16,10 @@ package to manage a whole fleet of machines.
 - Needs: PyYAML and Jinja2
 - License: GPL-3.0-or-later
 
+> [!NOTE]
+> Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release.
+> Mistakes can still happen: please [tell us](https://github.com/derlocke-ng/kiwi-modules/issues).
+
 ## Install
 
 ```bash
@@ -51,11 +55,6 @@ This renders the stack of a node called `sh3` and installs it there.
 | [Development](docs/development.md) | tests, CI, releases |
 
 The same pages are on [kiwi-network.eu](https://kiwi-network.eu/docs/server/modules/).
-
-## Made with AI
-
-Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release. Mistakes can still happen:
-please [tell us](https://github.com/derlocke-ng/kiwi-modules/issues).
 
 ## License
 
