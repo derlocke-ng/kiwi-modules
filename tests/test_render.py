@@ -4970,6 +4970,13 @@ class TestAccess(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "modules", "vpn-server", "module.yaml")) as f:
             self.assertIn("vpn-server/groups.rules\", mode: 0644, live: true }", f.read())       # (its change restarts nothing)
         self.assertIn("KIWI_GROUPS_FWD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP", rules)
+        # the control node gets its answers from every group, also from one that reaches nothing: only answers, and before the DROPs
+        self.assertNotIn("ESTABLISHED,RELATED -j ACCEPT\n-A KIWI_GROUPS_FWD -s", rules)                    # (a network without one)
+        m["dns_records"] = RECORDS + [["10.8.0.25", "control.sh3.home"]]
+        rules = read(self.render("gate-control", m), "km-vpn-server/groups.rules")
+        answers = "-A KIWI_GROUPS_FWD -d 10.8.0.25 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n"
+        self.assertEqual(rules.count(answers), 1)
+        self.assertLess(rules.index(answers), rules.index("-j DROP"))
 
     def test_jabber_and_tor_on_the_master_stay_for_the_groups_that_had_them(self):
         """Jabber on the master (5222, 5223) for a group with every app or every node, or the port named; Tor's SOCKS
