@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.186.0 — a lost backup server gets its backups back by itself
+
+- backup-server: one that is installed anew and still empty asks its offsite copy once, and gets back every repository it holds.
+  Then the machine restores its own apps from them. Before, a person had to know a command for it, and a network with a single
+  machine at home had its data nowhere else. When the other place does not answer, it is asked again every ten minutes. A
+  backup server that has a repository already is not asked.
+
 ## 0.185.0 — Nextcloud gets its apps, whenever the app store answers
 
 - A new Nextcloud asks the app store for its apps once, in its first minute. When the store did not answer then, calendar, contacts,

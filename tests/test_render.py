@@ -2212,6 +2212,50 @@ trap 'test_clean' EXIT
             fcntl.flock(lk, fcntl.LOCK_EX)
             r = subprocess.run(["bash", path], capture_output=True, text=True)
         self.assertIn("tonight's copy waits", r.stdout)
+        # a store installed anew asks once by itself: one with a repository of its own is left alone; an empty one gets
+        # everything back, then this machine's backup job restores its apps; afterwards nothing is asked again
+        done = os.path.join(here, "offsite-first")
+        sbin = os.path.join(self.tmp, "sbin")
+        os.makedirs(sbin)
+        with open(os.path.join(sbin, "systemctl"), "w") as f:
+            f.write('#!/bin/sh\necho "systemctl $*" >> "%s/calls"\n' % here)
+        os.chmod(os.path.join(sbin, "systemctl"), 0o755)
+
+        def first(answers=True):
+            for gone in (os.path.join(here, "calls"), os.path.join(here, "offsite-last")):
+                if os.path.exists(gone):
+                    os.remove(gone)
+            with open(fake) as f:
+                good = f.read()
+            if not answers:
+                with open(fake, "w") as f:
+                    f.write(good.replace("*lsf*) printf", "*lsf*) exit 3; printf"))
+            r = subprocess.run(["bash", path, "first"], capture_output=True, text=True, env=dict(os.environ, PATH=sbin + ":" + os.environ["PATH"]))
+            with open(fake, "w") as f:
+                f.write(good)
+            with contextlib.suppress(OSError), open(os.path.join(here, "calls")) as f:
+                return r, f.read()
+            return r, ""
+        r, calls = first()
+        self.assertEqual((r.returncode, os.path.exists(done)), (0, True), r.stdout + r.stderr)
+        self.assertNotIn("copy kiwi:", calls)
+        for left in ("data/lime.home", "data/quince.home"):
+            sh.rmtree(os.path.join(here, left))
+        os.remove(done)
+        r, calls = first(answers=False)             # the other place is away: tried again (the unit), nothing is called done
+        self.assertEqual((r.returncode, os.path.exists(done)), (1, False), r.stdout)
+        r, calls = first()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("holds lime.home quince.home: they come back", r.stdout)
+        self.assertIn("copy kiwi:lime.home /back", calls)
+        self.assertIn("copy kiwi:quince.home /back", calls)
+        self.assertIn("systemctl start --no-block kn-backup.service", calls)
+        self.assertTrue(os.path.isdir(os.path.join(here, "data", "lime.home")))
+        r, calls = first()
+        self.assertEqual((r.returncode, calls.count("lsf")), (0, 0))
+        unit = read(out, "host-units/kn-backup-offsite-first.service")
+        self.assertIn("backup-offsite.sh first", unit)
+        self.assertIn("ConditionPathExists=!", unit)
         timer = read(out, "host-units/kn-backup-offsite.timer")
         self.assertIn("OnCalendar=*-*-* 05:30:00", timer)
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-backup-offsite.service")))
