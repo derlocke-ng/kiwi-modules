@@ -88,6 +88,18 @@ def read(out, rel):
         return f.read()
 
 
+
+def vpn_rules(out, prefix="km"):
+    """The VPN server's start script with the groups' rules (groups.rules, loaded by it) where it loads them, each in the
+    words of the command that would set it."""
+    start = read(out, prefix + "-vpn-server/start.sh")
+    groups = read(out, prefix + "-vpn-server/groups.rules")
+    for chain, words in (("KIWI_GROUPS_NAT", "-t nat -A POSTROUTING"), ("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
+        groups = groups.replace("-A %s " % chain, "iptables %s " % words)
+    mark = "# the groups, and what each may reach: groups.rules beside this script."
+    assert start.count(mark) == 1
+    return start.replace(mark, groups + mark)
+
 class TestRender(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="kiwi-modules-")
@@ -1549,6 +1561,7 @@ esac
         for script in ("cloud-accounts.sh", "cloud-retention.sh"):
             self.assertIn("occ_set() { flock -w 600 /run/kn-cloud-config.lock ", read(out, "kiwi/" + script), script)
         self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
+        self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
@@ -3035,8 +3048,7 @@ class TestFederation(unittest.TestCase):
         out = self.render(name, m)
         path = os.path.join(out, "km-vpn-server", "start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", path]).returncode, 0)
-        with open(path) as f:
-            return f.read()
+        return vpn_rules(out)
 
     def test_a_network_leaves_through_its_partner_over_the_link(self):
         """The exit rides the link that is there: no VPN client that logs in to the partner's
@@ -4847,8 +4859,7 @@ class TestAccess(unittest.TestCase):
         out = self.render(name, m)
         path = os.path.join(out, "km-vpn-server", "start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", path]).returncode, 0)
-        with open(path) as f:
-            return f.read()
+        return vpn_rules(out)
 
     def test_a_narrow_group_reaches_a_linked_network_only_when_named(self):
         m = json.loads(json.dumps(MACHINES["gate"]))
@@ -4860,8 +4871,7 @@ class TestAccess(unittest.TestCase):
             "endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9", "mesh": "10.10.0.0/16",
             "domain": "internal", "dns": "10.10.0.1", "share": [], "from": [], "as": "10.8.255.1"}}
         m["dns_records"] = RECORDS
-        with open(os.path.join(self.render("gate-groups-fed", m), "km-vpn-server", "start.sh")) as f:
-            start = f.read()
+        start = vpn_rules(self.render("gate-groups-fed", m))
         self.assertIn("-A FORWARD -s 10.8.1.0/24 -d 10.10.0.0/16 -j DROP", start)       # not named: what kiwi2 opens is not theirs
         self.assertIn("-A FORWARD -s 10.8.2.0/24 -d 10.10.0.0/16 -j ACCEPT", start)     # named
         self.assertNotIn("-s 10.8.3.0/24 -d 10.10.0.0/16", start)                      # everything: as before
@@ -4938,6 +4948,29 @@ class TestAccess(unittest.TestCase):
         # before the accept-all for wg0
         self.assertLess(start.index("-s 10.8.6.0/24 -j DROP"), start.index("iptables -A FORWARD -i wg0 -j ACCEPT"))
 
+    def test_the_groups_rules_load_at_once_and_again_when_they_change(self):
+        """A machine added to the network was out of reach for every group without `all` until the master's maintenance
+        window: the rules were part of start.sh, so the VPN server had to restart (16 Dec 2026). They are a file of their
+        own, which the running server reads again (`live`), as iptables-restore takes it: all at once."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["vpn-server"]["groups"] = {"guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
+                                               "quiet": {"subnet": "10.8.2.0/24", "reach": [], "internet": False}}
+        m["dns_records"] = RECORDS
+        out = self.render("gate-live", m)
+        rules = read(out, "km-vpn-server/groups.rules")
+        for line in rules.splitlines():
+            self.assertRegex(line, r"^(#.*|\*(filter|nat)|:KIWI_GROUPS_[A-Z]+ - \[0:0\]|-A KIWI_GROUPS_[A-Z]+ .*|COMMIT)$")
+        self.assertEqual((rules.count("COMMIT"), rules.count("*filter"), rules.count("*nat")), (2, 1, 1))
+        self.assertIn("-A KIWI_GROUPS_FWD -s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT\n", rules)
+        self.assertNotIn("KIWI_GROUPS_NAT -s 10.8.2.0/24", rules)               # no internet: no way out
+        start = read(out, "km-vpn-server/start.sh")
+        self.assertNotIn("10.8.1.0/24", start)                                  # another machine, another rule: start.sh stays
+        # the chains stand before wg0's accept-all
+        self.assertLess(start.index("-A FORWARD -j KIWI_GROUPS_FWD"), start.index("iptables -A FORWARD -i wg0 -j ACCEPT"))
+        with open(os.path.join(os.path.dirname(__file__), "..", "modules", "vpn-server", "module.yaml")) as f:
+            self.assertIn("vpn-server/groups.rules\", mode: 0644, live: true }", f.read())       # (its change restarts nothing)
+        self.assertIn("KIWI_GROUPS_FWD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP", rules)
+
     def test_jabber_and_tor_on_the_master_stay_for_the_groups_that_had_them(self):
         """Jabber on the master (5222, 5223) for a group with every app or every node, or the port named; Tor's SOCKS
         port where its torrc puts it, for a group with the internet; no Tor in the VPN server's network: no port."""
@@ -4951,7 +4984,7 @@ class TestAccess(unittest.TestCase):
             "offline": {"subnet": "10.8.11.0/24", "reach": ["apps"], "internet": False},
             "chat": {"subnet": "10.8.12.0/24", "reach": ["cloud.sh3", "gate:5222"]}}
         m["dns_records"] = RECORDS
-        start = read(self.render("gate-jabber", m), "km-vpn-server/start.sh")
+        start = vpn_rules(self.render("gate-jabber", m))
 
         def ports(subnet):
             head = "iptables -A INPUT -i wg0 -s %s -p tcp --dport " % subnet
