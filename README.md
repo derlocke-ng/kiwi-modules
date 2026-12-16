@@ -52,9 +52,11 @@ This renders the stack of a node called `sh3` and installs it there.
 
 The same pages are on [kiwi-network.eu](https://kiwi-network.eu/docs/server/modules/).
 
-## License
-
-GPL-3.0-or-later; see [LICENSE](LICENSE).
+## Made with AI
 
 Made with the help of AI (Anthropic's Claude, GitHub Copilot) and tested before every release. Mistakes can still happen:
 please [tell us](https://github.com/derlocke-ng/kiwi-modules/issues).
+
+## License
+
+GPL-3.0-or-later; see [LICENSE](LICENSE).
