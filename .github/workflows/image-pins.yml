@@ -31,7 +31,8 @@ jobs:
           set -uo pipefail
           command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq skopeo; }
           python3 -c 'import yaml' 2>/dev/null || pip install -q pyyaml
-          python3 tools/image-pins.py > pins.txt; rc=$?
+          # (GitHub's shell ends at the first error: one registry without an answer ended the step before it wrote its list, 14 Dec 2026)
+          rc=0; python3 tools/image-pins.py > pins.txt || rc=$?
           cat pins.txt
           { echo "## Image pins"; echo; echo '```'; cat pins.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -E '  (newer: |.* moved: |not pinned)' pins.txt > todo.txt || true
