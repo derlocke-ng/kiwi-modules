@@ -5507,7 +5507,7 @@ class TestGit(unittest.TestCase):
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
         svc = self.services(out)["kn-git"]
-        self.assertEqual(svc["image"], "codeberg.org/forgejo/forgejo:15-rootless")
+        self.assertEqual(svc["image"], "codeberg.org/forgejo/forgejo:17-rootless")
         self.assertEqual(svc["user"], "1000:1000")
         self.assertEqual((svc["entrypoint"], svc["command"]), (["/bin/sh"], ["/kiwi-start.sh"]))
         self.assertEqual(svc["volumes"], ["/home/user/docker/kn-git/start.sh:/kiwi-start.sh:ro,z",
