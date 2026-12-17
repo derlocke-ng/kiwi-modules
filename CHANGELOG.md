@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.192.0 — newer images for nine apps, most of them for security
+
+- authenticator: **2FAuth 9.1.0** (from 9.0.1), three security releases in a row. The most serious ones need its reverse-proxy login, which we do not use.
+- opencloud: **OpenCloud 9.3.0** (from 9.0.0) and paperless: **Paperless-ngx 3.6.1** (from 3.6.0), with security fixes.
+- dns: **CoreDNS 1.15.0** (from 1.12.4) in front of a node's Pi-hole, with the fixes of eight releases.
+- backup: **restic 0.20.0**; backup-server: **rest-server 0.15.0** and **rclone 1.76.1**. They read and write the repositories there are.
+- turn: **coturn 4.19.2**; two settings it no longer knows are gone (what they switched off is off by default). reverse-proxy: certbot 5.12.0.
+- Tried on the test network with data in them: the update, a backup with the old tools and one with the new, a document deleted and
+  restored, names with the VPN on and off, a call relayed.
+
 ## 0.191.0 — a VPN group's Internet is the Internet alone
 
 - vpn-server: **a group that has Internet no longer gets to the master's own containers and its host** at their addresses inside the stack
