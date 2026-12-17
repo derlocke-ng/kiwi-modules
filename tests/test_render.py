@@ -3004,7 +3004,7 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             compose = f.read()
         self.assertIn("km-fed-dns:", compose)
-        self.assertIn("km-fed-dns:\n    image: docker.io/library/python:3.13-alpine\n    container_name: km-fed-dns\n    network_mode: service:km-vpn-server", compose)
+        self.assertIn("km-fed-dns:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-dns\n    network_mode: service:km-vpn-server", compose)
         self.assertIn("server=/kiwi2.%s/127.0.0.1#5353" % m["domain"], compose)
         self.assertIn("server=/*.kiwi2.%s/127.0.0.1#5353" % m["domain"], compose)
         with open(os.path.join(out, "km-vpn-server", "fed-dns", "fed-dns.json")) as f:
