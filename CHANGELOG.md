@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.194.0 — Forgejo 17, registry 3, Python 3.15
 
 - cache: **registry 3.1.4** (from 2.8.3) for the pull-through mirrors. It serves what 2.8.3 cached; tried with images cached by the old
   one and new ones fetched through the new one.
