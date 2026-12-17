@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.193.0 — newer BTCPay Server and Tika, a gateway that cleans up after itself
+
+- btcpay: **BTCPay Server 2.5.0** (from 2.4.7) with NBXplorer 2.6.27, as its own set-up pins them together.
+- paperless: **Apache Tika 3.4.0** (from 3.3.1), which reads the text out of Office files.
+- gateway: one switched between `vpn-client` and `mesh` takes out the firewall rules of its other way. Switched back from mesh it kept
+  them until its next restart.
+- Tried: a shop with its wallet and a paid invoice on a test chain through the update, and a new invoice paid after it; the same files read
+  by both Tikas; the gateway's rules with the real kernel.
+
 ## 0.192.0 — newer images for nine apps, most of them for security
 
 - authenticator: **2FAuth 9.1.0** (from 9.0.1), three security releases in a row. The most serious ones need its reverse-proxy login, which we do not use.
