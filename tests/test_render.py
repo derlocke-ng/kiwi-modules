@@ -4888,7 +4888,8 @@ class TestAccess(unittest.TestCase):
             self.assertTrue(any(x.endswith(want) for x in g), want)
         self.assertFalse(any(x.endswith("-d 10.8.0.25 -j ACCEPT") or x.endswith("-d 10.8.0.6 -j ACCEPT") for x in g))
         self.assertEqual(len([x for x in g if "--dport 443" in x and "FORWARD" in x]), 1)      # two services of sh3: one rule
-        self.assertEqual(g[-2:], ["iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP",
+        self.assertEqual(g[-3:], ["iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP",
+                                  "iptables -A FORWARD -s 10.8.1.0/24 -o eth0 -d 172.64.0.0/24 -j DROP",      # the master's own containers
                                   "iptables -t nat -A POSTROUTING -s 10.8.1.0/24 -o eth0 -j MASQUERADE"])
         self.assertIn("# reach nowhere: no such name in this fleet, left out", start)
         self.assertNotIn("-d nowhere", start)
@@ -4947,6 +4948,31 @@ class TestAccess(unittest.TestCase):
                          + ["-j DROP"])
         # before the accept-all for wg0
         self.assertLess(start.index("-s 10.8.6.0/24 -j DROP"), start.index("iptables -A FORWARD -i wg0 -j ACCEPT"))
+
+    def test_a_groups_internet_is_the_internet_alone(self):
+        """A group that reaches nothing and has Internet got to the master's own containers and its host at their addresses
+        (Portainer at 172.x.0.250, past the switch Admin services), and without an exit to the LAN of a master at home or a
+        hosting provider's metadata (backlog 36, 17 Dec 2026). tests/netns/groups-rules.sh shows it with the kernel."""
+        groups = {"devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True},
+                  "routers": {"subnet": "10.8.4.0/24", "reach": ["all"]},
+                  "guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
+                  "quiet": {"subnet": "10.8.2.0/24", "reach": [], "internet": False}}
+
+        def dropped(name, subnet, exits):
+            m = json.loads(json.dumps(MACHINES["gate"]))
+            m["master"]["vpn-server"]["groups"] = groups
+            if not exits:
+                m["master"].pop("vpn-client")
+                m["master"]["modules"] = ["vpn-server", "dns", "reverse-proxy"]
+            rules = read(self.render("%s-%s" % (name, subnet.split(".")[2]), m), "km-vpn-server/groups.rules")
+            head = "-A KIWI_GROUPS_FWD -s %s -o eth0 -d " % subnet
+            return [x[len(head):].split()[0] for x in rules.splitlines() if x.startswith(head) and x.endswith(" -j DROP")]
+        private = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
+        for name, exits in (("gate-with-exit", True), ("gate-no-exit", False)):
+            self.assertEqual(dropped(name, "10.8.3.0/24", exits), [])                   # all of it, and the admin pages
+            self.assertEqual(len(dropped(name, "10.8.4.0/24", exits)), 1)               # all, without the admin pages: its containers
+            self.assertEqual(dropped(name, "10.8.2.0/24", exits), [])                   # no Internet: nothing leaves at all
+            self.assertEqual(dropped(name, "10.8.1.0/24", exits)[1:], [] if exits else private)
 
     def test_the_groups_rules_load_at_once_and_again_when_they_change(self):
         """A machine added to the network was out of reach for every group without `all` until the master's maintenance

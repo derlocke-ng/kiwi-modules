@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.191.0 — a VPN group's Internet is the Internet alone
+
+- vpn-server: **a group that has Internet no longer gets to the master's own containers and its host** at their addresses inside the stack
+  network, such as Portainer's page past the switch *Admin services*. A group with everything and the admin services keeps that.
+- vpn-server: **without an exit, a group's Internet no longer includes private addresses**: the LAN of a master at home, or a hosting
+  provider's internal services. A group that reaches everything keeps that too. With an exit these addresses leave through its tunnel, as before.
+- `tests/netns/groups-rules.sh` shows both with the real kernel.
+
 ## 0.190.0 — Kanidm 1.12.4, and the weekly look for newer images reports again
 
 - accounts: **Kanidm 1.12.4** (from 1.12.1). 1.12.3 closes a hole rated high: a person of the accounts could log in over SSH as a local user
