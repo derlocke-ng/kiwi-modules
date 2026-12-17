@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.195.0 — the tech group for desktop roles
 
 - **accounts 1.4.0:** the group `tech` (Unix attributes, like `computers` and `admins`): on the network's managed desktops a terminal and KVM, no sudo (kiwi-server's desktop roles).
 
