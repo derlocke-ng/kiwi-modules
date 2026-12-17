@@ -13,14 +13,14 @@ pihole/pihole:2026.11.0
 qmcgaw/gluetun:v3
 linuxserver/fail2ban:1.1.0
 weejewel/wg-easy:7
-coredns/coredns:1.12.4
+coredns/coredns:1.15.0
 certbot/certbot:latest
-certbot/certbot:v5.11.0
+certbot/certbot:v5.12.0
 homeall/dhcphelper:latest
 homeall/dhcphelper:2026.12.02
-restic/restic:0.19.1
-restic/rest-server:0.14.0
-rclone/rclone:1.75.2
+restic/restic:0.20.0
+restic/rest-server:0.15.0
+rclone/rclone:1.76.1
 dockurr/tor:latest
 dockurr/tor:0.4.9.18
 portainer/portainer-ce:lts
@@ -32,5 +32,5 @@ jmcombs/sftp:latest
 library/postgres:18
 valkey/valkey:9
 valkey/valkey:9-alpine
-coturn/coturn:4.18.0
+coturn/coturn:4.19.2
 privatebin/nginx-fpm-alpine:2.1.1
