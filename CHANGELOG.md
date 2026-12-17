@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **cloud:** its summary names Nextcloud instead of an analogy (kiwi-server's docs check).
+
 ## 0.195.0 — the tech group for desktop roles
 
 - **accounts 1.4.0:** the group `tech` (Unix attributes, like `computers` and `admins`): on the network's managed desktops a terminal and KVM, no sudo (kiwi-server's desktop roles).
