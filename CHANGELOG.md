@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **accounts 1.4.0:** the group `tech` (Unix attributes, like `computers` and `admins`): on the network's managed desktops a terminal and KVM, no sudo (kiwi-server's desktop roles).
+
 ## 0.194.0 — Forgejo 17, registry 3, Python 3.15
 
 - cache: **registry 3.1.4** (from 2.8.3) for the pull-through mirrors. It serves what 2.8.3 cached; tried with images cached by the old
