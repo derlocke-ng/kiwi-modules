@@ -2489,7 +2489,7 @@ trap 'test_clean' EXIT
         # with the VPN client (no mesh app) everything goes into it, as it always did
         self.assertIn('ip route add table 128 default via "$CONTAINER_IP"', text)
         self.assertIn("iptables -t nat -N KIWI_GW_NAT", text)
-        self.assertNotIn("kiwi-mesh", text)
+        self.assertFalse([ln for ln in text.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
 
     def _mesh_gateway(self, two=True):
         """A gateway on the machine's own WireGuard (the mesh app), no VPN client; with two masters in use."""
@@ -5918,6 +5918,17 @@ if __name__ == "__main__":
 
 class TestLanGroups(unittest.TestCase):
     setUp, tearDown, render, write = TestRender.setUp, TestRender.tearDown, TestRender.render, TestRender.write
+
+    def test_a_gateway_takes_out_what_its_other_way_put_in(self):
+        """Switched from its own WireGuard (`mesh`) back to the VPN client, a gateway kept the rules of the old way until its next
+        restart (17 Dec 2026; tried with the kernel: every one of them goes, a person's own rule stays)."""
+        gw = read(self.render("gw-back", MACHINES["m1"]), "kiwi/gw.sh")
+        self.assertNotIn("mesh_routes", gw)                        # (it goes through the VPN client)
+        gone = gw[gw.index("rules_del() {"):gw.index("\n}\n", gw.index("rules_del() {"))]
+        for rule in ('-D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT', '-D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE"',
+                     "-t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE", "-t mangle -D FORWARD -o kiwi-mesh-+", "-j KIWI_GW_LAN\\)$/"):
+            self.assertIn(rule, gone)
+        self.assertNotIn("RANGE", gw)
 
     def test_the_gateway_keeps_a_group_of_the_home_network_to_what_it_was_given(self):
         m = json.loads(json.dumps(MACHINES["m1"]))
