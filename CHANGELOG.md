@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- cache: **registry 3.1.4** (from 2.8.3) for the pull-through mirrors. It serves what 2.8.3 cached; tried with images cached by the old
+  one and new ones fetched through the new one.
+- git: **Forgejo 17** (from 15). Tried on 15's data with the module's settings: repository, files and issues kept, a commit after the
+  update, no complaint about the settings. 16 stopped trusting every proxy by default; the module names the stack's network itself.
+- vpn-server: the link's small DNS (fed-dns.py) on **Python 3.15** (from 3.13); its tests pass on both.
+- paperless: Gotenberg stays at 8: version 9 renames the fields Paperless sends (paperless-ngx#14839), and Paperless itself pins 8.38.
+
 ## 0.193.0 — newer BTCPay Server and Tika, a gateway that cleans up after itself
 
 - btcpay: **BTCPay Server 2.5.0** (from 2.4.7) with NBXplorer 2.6.27, as its own set-up pins them together.

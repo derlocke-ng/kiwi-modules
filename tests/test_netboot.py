@@ -397,8 +397,9 @@ class TestNetbootServer(unittest.TestCase):
         self.assertIn(MAC, self.nb.waiting())
         self.assertEqual(get("/m/%s/live.ign" % MAC, base=https), (200, b"its secrets"))
         until = time.time() + 10                     # the server lets it go right after the last byte went
-        while MAC in self.nb.waiting() and time.time() < until:
-            time.sleep(0.05)
+        gone = os.path.join(self.nb.RUN, "machines", MAC)
+        while (MAC in self.nb.waiting() or os.path.exists(gone)) and time.time() < until:
+            time.sleep(0.05)       # (its folder goes a moment after its name leaves the list: CI saw it in between, 17 Dec 2026)
         self.assertNotIn(MAC, self.nb.waiting())                             # once: then it starts from its disk
         self.assertFalse(os.path.exists(os.path.join(self.nb.RUN, "machines", MAC)))
         self.assertEqual(get("/m/%s/live.ign" % MAC, base=https)[0], 404)

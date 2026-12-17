@@ -3004,7 +3004,7 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             compose = f.read()
         self.assertIn("km-fed-dns:", compose)
-        self.assertIn("km-fed-dns:\n    image: docker.io/library/python:3.13-alpine\n    container_name: km-fed-dns\n    network_mode: service:km-vpn-server", compose)
+        self.assertIn("km-fed-dns:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-dns\n    network_mode: service:km-vpn-server", compose)
         self.assertIn("server=/kiwi2.%s/127.0.0.1#5353" % m["domain"], compose)
         self.assertIn("server=/*.kiwi2.%s/127.0.0.1#5353" % m["domain"], compose)
         with open(os.path.join(out, "km-vpn-server", "fed-dns", "fed-dns.json")) as f:
@@ -5507,7 +5507,7 @@ class TestGit(unittest.TestCase):
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
         svc = self.services(out)["kn-git"]
-        self.assertEqual(svc["image"], "codeberg.org/forgejo/forgejo:15-rootless")
+        self.assertEqual(svc["image"], "codeberg.org/forgejo/forgejo:17-rootless")
         self.assertEqual(svc["user"], "1000:1000")
         self.assertEqual((svc["entrypoint"], svc["command"]), (["/bin/sh"], ["/kiwi-start.sh"]))
         self.assertEqual(svc["volumes"], ["/home/user/docker/kn-git/start.sh:/kiwi-start.sh:ro,z",

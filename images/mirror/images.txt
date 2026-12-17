@@ -6,8 +6,8 @@
 # of 13 Dec 2026: Tor was on Docker Hub only, and one image that cannot be pulled stops a stack's first start).
 library/nginx:1
 library/nginx:1-alpine
-library/python:3.13-alpine
-library/registry:2.8.3
+library/python:3.15-alpine
+library/registry:3.1.4
 pihole/pihole:latest
 pihole/pihole:2026.11.0
 qmcgaw/gluetun:v3
