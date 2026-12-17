@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.190.0 — Kanidm 1.12.4, and the weekly look for newer images reports again
+
+- accounts: **Kanidm 1.12.4** (from 1.12.1). 1.12.3 closes a hole rated high: a person of the accounts could log in over SSH as a local user
+  where a machine asks Kanidm for SSH keys. No machine or desktop that kiwi-server sets up does that, so nobody was open to it.
+- downloader: Transmission 4.1.5, the image's newest build.
+- The weekly check for newer images writes its list also when a registry does not answer. It ended before it wrote anything, so no issue was
+  opened.
+
 ## 0.189.0 — a machine's one-time way in reaches nothing
 
 - **vpn-server**: every group may answer the control node. Only answers: nothing can open a connection to it by this. So the one-time VPN
