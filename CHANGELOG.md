@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.205.0 — shellcheck in nc_scan
 
 - **backup 1.4.1:** nc_scan's loop variable named `_` (shellcheck SC2034 failed kiwi-server's check of every rendered backup.sh).
 
