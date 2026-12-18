@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.196.0 — SCIM operations, the cloud summary
 
 - **cloud:** its summary names Nextcloud instead of an analogy (kiwi-server's docs check).
 - **accounts 1.4.1:** `accounts.sh` for kiwi-server's SCIM API (Entra ID, Okta): `update` (display name, email address), `disable`/`enable` (Kanidm's account expiry), `groups`, `group GROUP make|delete|add|remove`; `create` takes an email address. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are refused, also by `member`.
