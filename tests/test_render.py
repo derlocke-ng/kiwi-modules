@@ -4760,6 +4760,24 @@ class TestFederation(unittest.TestCase):
         self.assertIn("PublishPort=25565:25565/tcp", unit)
         self.assertIn("StopTimeout=90", unit)
 
+    def test_abiotic_factor_gets_a_password_of_its_own_when_none_is_given(self):
+        # its image joins with the word "password" when none is set (backlog 45, 18 Dec 2026)
+        def envs(file):
+            out = self.render(file, self.games_machine(servers={
+                "lab": {"game": "abiotic-factor"}, "lab2": {"game": "abiotic-factor", "port": 7800},
+                "given": {"game": "abiotic-factor", "port": 7900, "password": "join-me"},
+                "isle": {"game": "enshrouded"}}))
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                svcs = yaml.safe_load(f)["services"]
+            return {n: dict(e.split("=", 1) for e in svcs["kn-game-" + n]["environment"]) for n in ("lab", "lab2", "given", "isle")}
+        first, again = envs("sh3-games"), envs("sh3-games-again")      # (a second file: a render's folder is new)
+        made = first["lab"]["ServerPassword"]
+        self.assertRegex(made, r"^[A-Za-z0-9]{16}$")
+        self.assertEqual(made, again["lab"]["ServerPassword"])                  # the same at every render
+        self.assertNotEqual(made, first["lab2"]["ServerPassword"])             # one per server
+        self.assertEqual(first["given"]["ServerPassword"], "join-me")          # a given one wins
+        self.assertEqual(first["isle"]["SERVER_PASSWORD"], "")                 # a game that is open without one stays so
+
     def test_a_game_server_sleeps_while_nobody_plays_and_wakes_for_the_first_who_does(self):
         out = self.render("sh3-games-sleep", self.games_machine(eula=True, servers={
             "survival": {"game": "minecraft", "sleep": 5},
