@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.210.0 — a restore says that it runs
+
+- **backup 1.4.4:** a restore leaves a mark while it stops and starts apps. `kiwi-stack verify` (0.9.80) waits for it: an apply on a machine set up anew no longer fails because its apps are just being restored.
+
 ## 0.209.0 — backups after a rebuild, a restore and a move
 
 - **backup-server 1.5.2:** a folder without a repository in the store no longer makes the nightly run delete that machine's backups from the offsite copy. A new store whose repositories came back only in part asks for the rest again, also after a night's copy.

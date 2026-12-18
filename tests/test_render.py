@@ -1807,13 +1807,16 @@ esac
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault')\n" % shlex.quote(d)
                     + funcs + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
-                    "put_back() { echo \"put back $1\"; }\n"
+                    "put_back() { echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
                     "systemctl() { echo \"systemctl $*\" >&2; [[ $1 != is-active ]] || echo %s; [[ $1 != stop || %s == inactive ]]; }\n"
                     "restore vault; exit $?" % (runs, runs))
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             self.assertEqual((r.returncode, "put back vault" in r.stdout), want, r.stdout + r.stderr)
             self.assertEqual(os.path.exists(os.path.join(d, "restored")), want[1])
             self.assertIn("systemctl start kn-vault.service", r.stderr)            # it runs again either way
+            # while it runs, kiwi-stack verify can see that (an apply in that moment failed, 18 Dec 2026)
+            self.assertEqual("put back vault, marked 1" in r.stdout, want[1], r.stdout)
+            self.assertEqual(sorted(os.listdir(os.path.join(d, "run"))), ["restoring.ended"])
 
     def test_a_rebuilt_machine_does_not_call_an_empty_restore_done(self):
         """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
