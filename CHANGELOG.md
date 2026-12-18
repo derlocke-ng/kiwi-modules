@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.208.0 — a database brought to a machine stays
 
 - **cloud 2.3.2:** a Nextcloud that came to a machine by a switchover, a move or a restore keeps its database: the database image deletes the data folder at its first start on a machine, and Nextcloud then ran on an empty one.
 
