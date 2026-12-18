@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **vpn-server 1.7.0:** `unlock_tunnels`: the master forwards ports 61001-63063 from its VPN address to its stack bridge's address (source NAT to the container), only for the plain VPN subnet and groups with admin: true, so a phone or computer on the VPN reaches a machine's boot system through the tunnel that machine opened to the master (kiwi-server backlog 209, unlock from outside). Unset: nothing changes.
+
 ## 0.203.0 — the AI model kept loaded
 
 - **ai 1.3.0:** `ai.model` keeps a model loaded: llama.cpp loads it at its start, and with Unsloth Studio `kn-ai-model.service` loads it after every start of the container (and again when the setting changes; a model someone loads on Studio's page meanwhile is left alone). `studio_context` (131072) and `studio_key` (the Studio API key, from the store) go with it; the machine's report carries the models Studio lists. kiwi-server backlog 41.
