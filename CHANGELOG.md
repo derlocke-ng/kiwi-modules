@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.202.0 — containers ask for names
 
 - **Names asked:** `StackSpec(name_servers=…)` (resolver.stack_spec passes it): a machine that asks for names gives its app containers `dns: [own Pi-hole?, its site's gateway, the masters…, 1.1.1.1]` instead of a copy of the host's hosts file (kiwi-server backlog 4, PR 6). Without it, as before.
 
