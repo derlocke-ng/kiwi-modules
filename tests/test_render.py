@@ -4724,7 +4724,7 @@ class TestFederation(unittest.TestCase):
             os.makedirs(d)
         counts, said = os.path.join(self.tmp, "counts"), os.path.join(self.tmp, "said")
         stubs = {
-            "iptables": 'case "$*" in *" -L "*) cat %s ;; esac\nexit 0\n' % counts,
+            "iptables": 'case "$*" in *" -L KN-GAMES-WAKE "*) cat %s.wake ;; *" -L "*) cat %s ;; esac\nexit 0\n' % (counts, counts),
             "ip6tables": "exit 1\n",
             "systemctl": 'u=""; for a; do u=${a%%.service}; done\n[ "$1" = -q ] && shift\ncase "$1" in\n'
                          '  is-active) [ -e %s/$u ] ;;\n  stop) rm -f %s/$u; echo "stop $u" >> %s ;;\n'
@@ -4735,13 +4735,18 @@ class TestFederation(unittest.TestCase):
                 f.write("#!/bin/sh\n" + body)
             os.chmod(os.path.join(bin_, name), 0o755)
 
-        def knock(survival, lab):
-            with open(counts + ".new", "w") as f:
-                f.write("Chain KN-GAMES-SLEEP (1 references)\n    pkts      bytes target     prot opt in     out     source               destination\n"
-                        "%8d 0  tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:25565 ctdir ORIGINAL /* kn-game-survival */\n"
-                        "%8d 0  udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:7800 ctdir ORIGINAL /* kn-game-lab */\n"
-                        "       1 0  udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:27038 ctdir ORIGINAL /* kn-game-lab */\n" % (survival, lab))
-            os.replace(counts + ".new", counts)
+        def knock(survival, lab, wake=None):
+            """Packets per server; `wake` (survival, lab): of them, those that may wake one (not handed on by the master)."""
+            ws, wl = wake if wake is not None else (survival, lab)
+            for path_, chain, prefix, a, b in ((counts, "KN-GAMES-SLEEP", "", survival, lab),
+                                               (counts + ".wake", "KN-GAMES-WAKE", "wake:", ws, wl)):
+                with open(path_ + ".new", "w") as f:
+                    f.write("Chain %s (1 references)\n    pkts      bytes target     prot opt in     out     source               destination\n"
+                            "%8d 0  tcp -- * * 0.0.0.0/0 0.0.0.0/0 tcp dpt:25565 ctdir ORIGINAL /* %skn-game-survival */\n"
+                            "%8d 0  udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:7800 ctdir ORIGINAL /* %skn-game-lab */\n"
+                            "       1 0  udp -- * * 0.0.0.0/0 0.0.0.0/0 udp dpt:27038 ctdir ORIGINAL /* %skn-game-lab */\n"
+                            % (chain, a, prefix, b, prefix, prefix))
+                os.replace(path_ + ".new", path_)
 
         def until(what, seconds=8):
             end = time.time() + seconds
@@ -4768,7 +4773,12 @@ class TestFederation(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(state, "kn-game-survival")))
             self.assertTrue(until(lambda: not os.path.exists(os.path.join(state, "kn-game-survival"))))      # five quiet "minutes"
             self.assertTrue(os.path.exists(os.path.join(sleeping, "kn-game-survival")))                     # asleep, not down
-            knock(8, 5)                                                     # a player knocks on both
+            knock(30, 0, wake=(7, 0))                                       # the Internet's scanners, through the master
+            time.sleep(2)
+            knock(60, 0, wake=(7, 0))
+            time.sleep(2)
+            self.assertFalse(os.path.exists(os.path.join(state, "kn-game-survival")))       # they do not wake it
+            knock(61, 5, wake=(8, 5))                                       # a player at home knocks on both
             self.assertTrue(until(lambda: os.path.exists(os.path.join(state, "kn-game-survival"))))
             self.assertTrue(until(lambda: not os.path.exists(os.path.join(sleeping, "kn-game-survival"))))   # (just after the start)
             time.sleep(1)
@@ -4778,8 +4788,9 @@ class TestFederation(unittest.TestCase):
             log = proc.communicate()[0]
         self.assertIn("kn-game-survival: nobody played for 5 minutes, it sleeps", log)
         self.assertIn("kn-game-survival: a player knocked, it wakes up (the knock came from 203.0.113.9)", log)
-        self.assertRegex(script, r"(?m)^MASTER=10\.\d+\.\d+\.\d+ ")             # the master's own address means "from outside"
-        self.assertIn('from="outside the home, through the master"', script)
+        self.assertRegex(script, r"(?m)^MASTERS=\(10\.\d+\.\d+\.\d+\) ")        # the master's own address means "from outside"
+        self.assertEqual(log.count("a knock from outside the home, through the master: it sleeps on"), 1)    # once a sleep
+        self.assertIn('-A "$WAKE" -s "$m" -j RETURN', script)
         with open(said) as f:
             self.assertEqual(f.read().split(), ["stop", "kn-game-survival", "start", "kn-game-survival"])
         self.assertIn('systemctl reset-failed "$1.service"', script)          # a game that ends with an error code: not failed
