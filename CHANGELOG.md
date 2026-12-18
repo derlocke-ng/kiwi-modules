@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Two masters:** with the mesh app, an app that requires vpn-client has the VPN through mesh; only an exit app (downloader, BTCPay) still brings the VPN client. Before, cloud, paste and the others brought gluetun back beside kiwi-mesh-a with the same WireGuard key, and the master's peer flapped between the two (kiwi2, 18 Dec 2026).
+
 ## 0.199.0 — games woken from home or the VPN, SCIM accounts without a link
 
 - **accounts 1.4.2:** `accounts.sh create NAME DISPLAY MAIL --no-link` makes no reset link: kiwi-server's SCIM API makes accounts that way, since a link nobody reads stayed valid for a day.
