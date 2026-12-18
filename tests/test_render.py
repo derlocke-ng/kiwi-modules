@@ -4978,7 +4978,10 @@ class TestFederation(unittest.TestCase):
         os.chmod(os.path.join(tmp, "start.sh"), 0o755)
         with open(script) as f:
             text = f.read().replace("/var/lib/postgresql/data", data).replace(
-                "/usr/local/share/postgresql/postgresql.conf.sample", sample).replace("exec /start.sh", "exec %s/start.sh" % tmp)
+                "/usr/local/share/postgresql/postgresql.conf.sample", sample).replace("exec /start.sh", "exec %s/start.sh" % tmp).replace(
+                "=/mnt/data", "=" + os.path.join(tmp, "dump"))
+        os.makedirs(os.path.join(tmp, "dump"))          # (an installation that runs: the image's mark is there)
+        open(os.path.join(tmp, "dump", "initial-cleanup-done"), "w").close()
         guard = os.path.join(tmp, "guard.sh")
         with open(guard, "w") as f:
             f.write(text)
