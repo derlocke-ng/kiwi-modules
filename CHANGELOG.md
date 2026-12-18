@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Names asked:** `StackSpec(name_servers=…)` (resolver.stack_spec passes it): a machine that asks for names gives its app containers `dns: [own Pi-hole?, its site's gateway, the masters…, 1.1.1.1]` instead of a copy of the host's hosts file (kiwi-server backlog 4, PR 6). Without it, as before.
+
 ## 0.201.0 — access from both masters' VPN subnets
 
 - **Two masters, access:** with the mesh app every allow of the VPN subnet names each master's (the control page, admin areas of vault, hub, xmpp, the proxy's own), and a VPN group's deny names the same place in each master's range (`mesh_subnets`, the `parallel` filter). The control page answered 403 to everyone who came through the second master (kiwi2, 18 Dec 2026).
