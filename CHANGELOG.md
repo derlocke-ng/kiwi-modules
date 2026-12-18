@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **cloud 2.3.2:** a Nextcloud that came to a machine by a switchover, a move or a restore keeps its database: the database image deletes the data folder at its first start on a machine, and Nextcloud then ran on an empty one.
+
 ## 0.207.0 — a password per Abiotic Factor server
 
 - **games 1.8.0:** an Abiotic Factor server without a password gets one of its own, made from the network's seed (its image otherwise joins with the word "password"); `server_passwords` holds them, shown on the game page. Other games stay open without one. A map setting with `generate_each` and no `generate_hash_of` now makes one secret per entry.
