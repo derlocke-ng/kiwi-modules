@@ -3687,6 +3687,78 @@ class TestFederation(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("did not make the client x-sh3: invalid origin", r.stderr)
 
+    def test_accounts_for_scim_update_disable_and_groups(self):
+        """kiwi-server's SCIM API (Entra ID, Okta): accounts.sh update, disable/enable, groups and group, run for real
+        against a stand-in for podman that keeps one person (anna), her expiry and one group."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        out = self.render("accounts-scim", n)
+        with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
+            sh = f.read()
+        self.assertIn('--mail "${4:-$2@id.sh3.home}"', sh)                 # (create: an address of its own, else none read)
+        base = tempfile.mkdtemp()
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        log, fake = os.path.join(base, "log"), os.path.join(base, "podman")
+        with open(fake, "w") as f:
+            f.write('#!/bin/sh\nB=' + base + '\nk=$(echo "$*" | sed -n "s/.* kanidm //p")\n[ -n "$k" ] && echo "$k" >> $B/log\n'
+                    'case "$k" in\n'
+                    '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
+                    '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
+                    '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
+                    '  "group list -o json") echo \'[{"name": ["staff"], "member": ["anna@id.sh3.home"]}]\' ;;\n'
+                    '  "group get staff") [ -f $B/staff ] && echo "name: staff" ;;\n'
+                    '  "group create staff") touch $B/staff ;;\n'
+                    '  "group delete staff") rm -f $B/staff ;;\n'
+                    '  "group list-members staff") echo "anna@id.sh3.home"; echo "bert@id.sh3.home" ;;\n'
+                    'esac\n'
+                    'case "$*" in *recover-account*) echo \'{"new_password": "x"}\' ;; esac\n')
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+
+        def run(*words):
+            open(log, "w").close()
+            r = subprocess.run(["sh", script] + list(words), capture_output=True, text=True)
+            with open(log) as f:
+                return r, f.read().splitlines()
+        r, cmds = run("disable", "anna")
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "anna", "active": False}), r.stderr)
+        self.assertIn("person validity expire-at anna 1970-01-01T00:00:00+00:00", cmds)
+        r, cmds = run("enable", "anna")
+        self.assertEqual(json.loads(r.stdout), {"name": "anna", "active": True})
+        self.assertIn("person validity expire-at anna clear", cmds)
+        r, _cmds = run("disable", "nobody")
+        self.assertEqual((r.returncode, r.stderr.strip()), (3, "accounts: no account nobody"))
+        r, cmds = run("update", "anna", "Anna Berg", "anna.berg@corp.example")
+        self.assertEqual(json.loads(r.stdout), {"name": "anna", "updated": True})
+        self.assertIn("person update anna --displayname Anna Berg", cmds)
+        self.assertIn("person update anna --mail anna.berg@corp.example", cmds)
+        r, cmds = run("update", "anna", "", "")                                 # ("": as it is)
+        self.assertFalse([c for c in cmds if c.startswith("person update")])
+        r, _cmds = run("groups")
+        self.assertEqual(json.loads(r.stdout), [{"name": ["staff"], "member": ["anna@id.sh3.home"]}])
+        r, cmds = run("group", "staff", "make")
+        self.assertEqual(json.loads(r.stdout), {"group": "staff", "exists": True})
+        r, cmds = run("group", "staff", "add", "anna", "bert")
+        self.assertIn("group add-members staff anna bert", cmds)
+        self.assertEqual(json.loads(r.stdout), {"group": "staff", "members": ["anna", "bert"]})
+        r, cmds = run("group", "tech", "add", "anna")                          # (a Unix account on the managed desktops)
+        self.assertIn("person posix set anna", cmds)
+        r, cmds = run("group", "staff", "remove", "bert")
+        self.assertIn("group remove-members staff bert", cmds)
+        r, cmds = run("group", "staff", "delete")
+        self.assertEqual(json.loads(r.stdout), {"group": "staff", "exists": False})
+        # Kanidm's own groups: never through the script, neither here nor through `member`
+        for words in (("group", "idm_admins", "add", "anna"), ("group", "system_admins", "delete"), ("member", "idm_people_admins", "anna", "on")):
+            r, cmds = run(*words)
+            self.assertEqual(r.returncode, 2, words)
+            self.assertIn("Kanidm's own groups", r.stderr)
+            self.assertFalse([c for c in cmds if c.startswith("group ")], words)
+        r, _cmds = run("group", "staff")
+        self.assertEqual(r.returncode, 2)
+
     def test_a_service_with_a_public_name_keeps_its_vpn_name_as_a_way_there(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "git"]
