@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.200.0 — mesh is the VPN an app wants
 
 - **Two masters:** with the mesh app, an app that requires vpn-client has the VPN through mesh; only an exit app (downloader, BTCPay) still brings the VPN client. Before, cloud, paste and the others brought gluetun back beside kiwi-mesh-a with the same WireGuard key, and the master's peer flapped between the two (kiwi2, 18 Dec 2026).
 
