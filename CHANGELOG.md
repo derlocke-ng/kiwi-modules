@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **cloud:** its summary names Nextcloud instead of an analogy (kiwi-server's docs check).
+- **accounts 1.4.1:** `accounts.sh` for kiwi-server's SCIM API (Entra ID, Okta): `update` (display name, email address), `disable`/`enable` (Kanidm's account expiry), `groups`, `group GROUP make|delete|add|remove`; `create` takes an email address. Kanidm's own groups (`idm_*`, `system_*`, `domain_*`) are refused, also by `member`.
 
 ## 0.195.0 — the tech group for desktop roles
 
