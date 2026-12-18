@@ -349,16 +349,21 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT
     restic "${mounts[@]}" -- restore "$5" --target /restore --delete "${labels[@]}" "${EXCLUDES[@]}"
 }
 
-service() { # stop|start SERVICE...
-    local verb=$1 s
+service() { # stop|start SERVICE...   stop: 1 when one of them still runs
+    local verb=$1 s rc=0
     shift
     for s; do
 {% if runtime == 'podman' %}
         systemctl "$verb" "$s.service"
+        [[ $verb == stop ]] || continue
+        case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
 {% else %}
         docker "$verb" "$s" >/dev/null
+        [[ $verb == stop ]] || continue
+        [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
 {% endif %}
     done
+    return "$rc"
 }
 
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
@@ -418,7 +423,13 @@ restore() { # [--at TIME] MODULE...
     for m; do
         [[ -v "SNAP[$m,frozen]" || -v "SNAP[$m,bulk]" ]] || continue
         read -ra list <<<"${SERVICES[$m]}"
-        service stop "${list[@]}"
+        # nothing is put under a container that still writes there (a review, 18 Dec 2026)
+        if ! service stop "${list[@]}"; then
+            echo "backup: $m: not all of it stopped: nothing of it was restored" >&2
+            service start "${list[@]}"
+            rc=1
+            continue
+        fi
         if [[ -v "SNAP[$m,frozen]" ]]; then
             put_back "$m" frozen "${FROZEN[$m]}" ${SNAP[$m,frozen]} || { echo "backup: $m: its frozen part did not come back" >&2; rc=1; }
         fi
@@ -502,6 +513,7 @@ held() { # true while this machine must not back up; says why on stderr
     # have them back yet (the bring-back from the offsite copy). A first backup now would start an empty history
     # that the bring-back then skips (the recovery audit, 9 Dec 2026, G2): it waits, and restores once they are back.
     if [[ $HAD_BACKUPS == yes ]]; then
+        WAITING=1           # (there is nothing to restore yet: restore_all would call that done, and the empty apps the newest backup)
         echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
@@ -824,7 +836,7 @@ case "${1:-}" in
     backup)     test_yield || exit 1
                 if [[ ${2:-} == --new ]]; then rm -f "$DIR/held"; touch "$DIR/new-history"; fi
                 if held; then
-                    [[ $AUTO_RESTORE == yes ]] || exit 1
+                    [[ $AUTO_RESTORE == yes && -z ${WAITING:-} ]] || exit 1
                     echo "backup: this machine was rebuilt: restoring every module before its first backup"
                     restore_all || { echo "backup: the restore did not finish: nothing is backed up until it has" >&2; exit 1; }
                 fi
