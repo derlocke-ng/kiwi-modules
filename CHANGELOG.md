@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Two masters, access:** with the mesh app every allow of the VPN subnet names each master's (the control page, admin areas of vault, hub, xmpp, the proxy's own), and a VPN group's deny names the same place in each master's range (`mesh_subnets`, the `parallel` filter). The control page answered 403 to everyone who came through the second master (kiwi2, 18 Dec 2026).
+
 ## 0.200.0 — mesh is the VPN an app wants
 
 - **Two masters:** with the mesh app, an app that requires vpn-client has the VPN through mesh; only an exit app (downloader, BTCPay) still brings the VPN client. Before, cloud, paste and the others brought gluetun back beside kiwi-mesh-a with the same WireGuard key, and the master's peer flapped between the two (kiwi2, 18 Dec 2026).

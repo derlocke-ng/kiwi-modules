@@ -423,6 +423,33 @@ class TestRender(unittest.TestCase):
         self.assertEqual(re.findall(r"^endpoint (\S+)$", log, re.M)[:2], ["192.168.2.70:51820", "198.51.100.9:51820"], log)
         self.assertEqual(re.findall(r"^restart (\S+)$", log, re.M), [], log)
 
+    def test_with_two_masters_the_proxy_lets_in_from_both_vpn_subnets(self):
+        """Two masters in use (kiwi2, 18 Dec 2026): the control page answered 403 to everyone who came through the second
+        master, its allow lines named the first VPN subnet only. With the mesh app every allow of the VPN subnet names
+        each master's, and a group's deny names the same place in each (the groups are kept parallel)."""
+        from kiwimodules import modules
+        self.assertEqual(modules.parallel("10.10.1.0/24", ["10.10.0.0/16", "10.11.0.0/16"]), ["10.10.1.0/24", "10.11.1.0/24"])
+        self.assertEqual(modules.parallel("10.10.255.1", ["10.10.0.0/16", "10.11.0.0/16"]), ["10.10.255.1", "10.11.255.1"])
+        self.assertEqual(modules.parallel("192.168.2.0/24", ["10.10.0.0/16", "10.11.0.0/16"]), ["192.168.2.0/24"])
+        self.assertEqual(modules.parallel("10.10.1.0/24", ["10.10.0.0/16"]), ["10.10.1.0/24"])
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["mesh", "reverse-proxy", "vault"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        os.makedirs(os.path.join(self.tmp, "secrets"), exist_ok=True)
+        for stem, ip in (("sh3.home", "10.8.0.7"), ("sh3.home@b", "10.9.0.7")):
+            with open(os.path.join(self.tmp, "secrets", stem + ".conf"), "w") as f:
+                f.write(WG % ip)
+        n["node"]["mesh"] = {"mesh_b": "10.9.0.0/16", "config_b": "secrets/sh3.home@b.conf"}
+        n["node"]["reverse-proxy"] = dict(n["node"].get("reverse-proxy") or {}, access={"others": ["10.8.1.0/24"], "admin": ["10.8.5.0/24"]})
+        out = self.render("two-masters-proxy", n)
+        with open(os.path.join(out, "km-nginx", "nginx.conf") if os.path.exists(os.path.join(out, "km-nginx", "nginx.conf")) else
+                  next(os.path.join(d, f) for d, _s, fs in os.walk(out) for f in fs if f == "nginx.conf")) as f:
+            conf = f.read()
+        self.assertIn("deny 10.8.1.0/24;", conf)
+        self.assertIn("deny 10.9.1.0/24;", conf)
+        self.assertIn("deny 10.9.5.0/24;", conf)
+        self.assertIn("allow 10.9.0.0/16;", conf)
+
     def test_the_mesh_app_is_the_vpn_an_app_wants_and_only_an_exit_brings_gluetun(self):
         """Two masters in use (docs/design/two-masters.md): a node runs mesh instead of vpn-client. Cloud, paste and
         the others require vpn-client and brought it back, and gluetun ran beside kiwi-mesh-a with the same WireGuard
