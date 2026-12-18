@@ -2490,6 +2490,10 @@ trap 'test_clean' EXIT
         self.assertIn('ip route add table 128 default via "$CONTAINER_IP"', text)
         self.assertIn("iptables -t nat -N KIWI_GW_NAT", text)
         self.assertFalse([ln for ln in text.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
+        # a LAN host's own tunnel reaches the masters: UDP to their WireGuard endpoints passes, added after the LAN-to-LAN drop
+        self.assertIn('ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main', text)
+        self.assertLess(text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP\nendpoints_add'), len(text))
+        self.assertIn("-vpn-client/wg0*.conf", text)
 
     def _mesh_gateway(self, two=True):
         """A gateway on the machine's own WireGuard (the mesh app), no VPN client; with two masters in use."""
