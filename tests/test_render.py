@@ -1227,6 +1227,40 @@ class TestRender(unittest.TestCase):
         for line in unit.splitlines():
             self.assertFalse(line.startswith("Environment=") and "IDM_ADMIN_PASSWORD" in line, line)
 
+    def test_a_database_brought_to_a_machine_outlives_the_images_first_start(self):
+        """The database image deletes the data folder at its first start on a machine, unless its mark lies in the dump volume:
+        after a switchover, a move or a restore on a new machine Nextcloud ran on an empty database (kiwi2, 18 Dec 2026)."""
+        out = self.render("sh3", SH3)
+        box = tempfile.mkdtemp(dir=self.tmp)
+        data, dump = os.path.join(box, "data"), os.path.join(box, "dump")
+        image = os.path.join(box, "start.sh")           # the image's rule, in its own words
+        with open(image, "w") as f:
+            f.write('#!/bin/sh\nif ! [ -f "%s/export.failed" ] && ! [ -f "%s/initial-cleanup-done" ]; then\n'
+                    '    rm -rf "%s/"*; touch "%s/initial-cleanup-done"\nfi\n' % (dump, dump, data, dump))
+        script = os.path.join(box, "kiwi-start.sh")
+        with open(script, "w") as f:
+            f.write(read(out, "nextcloud-aio-database/kiwi-start.sh").replace("/var/lib/postgresql/data", data)
+                    .replace("=/mnt/data", "=" + dump).replace("exec /start.sh", "exec sh " + image))
+
+        def start(here=(), dumps=()):
+            for d, names in ((data, here), (dump, dumps)):
+                shutil.rmtree(d, ignore_errors=True)
+                os.makedirs(d)
+                for n in names:
+                    with open(os.path.join(d, n), "w") as f:
+                        f.write("17\n")
+            r = subprocess.run(["sh", script], capture_output=True, text=True)
+            return r, sorted(os.listdir(data)), sorted(os.listdir(dump))
+        r, kept, marks = start(here=["PG_VERSION", "base"])                    # brought here: no mark, no dump
+        self.assertEqual((r.returncode, kept, marks), (0, ["PG_VERSION", "base"], ["initial-cleanup-done"]), r.stderr)
+        self.assertIn("it stays", r.stdout)
+        self.assertEqual(start()[1:], ([], ["initial-cleanup-done"]))          # a new installation: as the image does it
+        self.assertEqual(start(here=["leftover"])[1], [])                      # no database in the folder: the image's business
+        r, kept, marks = start(here=["PG_VERSION", "base"], dumps=["database-dump.sql"])       # its own dump: it imports that
+        self.assertEqual((kept, marks), ([], ["database-dump.sql", "initial-cleanup-done"]))
+        r, kept, marks = start(here=["PG_VERSION", "base"], dumps=["initial-cleanup-done"])     # every later start
+        self.assertEqual((kept, r.stdout), (["PG_VERSION", "base"], ""))
+
     def test_a_new_nextcloud_can_write_its_config_folder(self):
         """kiwi.config.php is mounted into Nextcloud's config folder: in a new volume the container engine makes the folder,
         as root, and every first installation failed (0.11.0 to 0.181.0). The image's start script reads kiwi-before.sh."""
