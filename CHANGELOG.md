@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **backup 1.4.0, cloud 2.3.1:** a module's backup block may say `after_restore:` (commands run once the module came back and its services run again); the cloud app runs Nextcloud's files scan there (`nc_scan`), so files uploaded while a backup ran (in its folders, not yet in the database's dump made first) are taken in after a restore (kiwi-server backlog 210: the drill on kiwi2 found 6 such files of ~105, nothing lost).
-- **vpn-server 1.7.0:** `unlock_tunnels`: the master forwards ports 61001-63063 from its VPN address to its stack bridge's address (source NAT to the container), only for the plain VPN subnet and groups with admin: true, so a phone or computer on the VPN reaches a machine's boot system through the tunnel that machine opened to the master (kiwi-server backlog 209, unlock from outside). Unset: nothing changes.
+- **vpn-server 1.7.0:** `unlock_tunnels` (a list of ports): the master forwards those ports (multiport, in chunks) from its VPN address to its stack bridge's address, where a machine's boot system's tunnel listens, with source NAT to the container — only from the control node's VPN address, groups with admin: true, and the plain VPN subnet while admin_from_mesh is on; nothing from the Internet (kiwi-server backlog 209, unlock from outside, after a security review). Unset: nothing changes.
 
 ## 0.203.0 — the AI model kept loaded
 
