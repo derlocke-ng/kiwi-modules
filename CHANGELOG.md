@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.207.0 — a password per Abiotic Factor server
 
 - **games 1.8.0:** an Abiotic Factor server without a password gets one of its own, made from the network's seed (its image otherwise joins with the word "password"); `server_passwords` holds them, shown on the game page. Other games stay open without one. A map setting with `generate_each` and no `generate_hash_of` now makes one secret per entry.
 
