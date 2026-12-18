@@ -3727,6 +3727,13 @@ class TestFederation(unittest.TestCase):
             r = subprocess.run(["sh", script] + list(words), capture_output=True, text=True)
             with open(log) as f:
                 return r, f.read().splitlines()
+        # an account SCIM makes gets no reset link: one nobody reads stays valid for a day
+        r, cmds = run("create", "carla", "Carla", "", "--no-link")
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": ""}), r.stderr)
+        self.assertFalse([c for c in cmds if "create-reset-token" in c])
+        self.assertIn("person update carla --mail carla@id.sh3.home", cmds)
+        r, cmds = run("create", "dora")                                       # the page's: with its link
+        self.assertTrue([c for c in cmds if c.startswith("person credential create-reset-token dora")])
         r, cmds = run("disable", "anna")
         self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "anna", "active": False}), r.stderr)
         self.assertIn("person validity expire-at anna 1970-01-01T00:00:00+00:00", cmds)

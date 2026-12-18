@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **accounts 1.4.2:** `accounts.sh create NAME DISPLAY MAIL --no-link` makes no reset link: kiwi-server's SCIM API makes accounts that way, since a link nobody reads stayed valid for a day.
 - **games:** only people at home or on the VPN wake a sleeping server (his choice, 18 Dec 2026). What a master hands on from the Internet keeps a running server awake but no longer wakes one, so the Internet's scanners stop waking public servers on well-known ports. The log says once a sleep that such a knock came. On a master, only the VPN wakes one. Anyone else starts it at the game page.
 
 ## 0.198.0 — the gateway reads its own app folder
