@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.203.0 — the AI model kept loaded
 
 - **ai 1.3.0:** `ai.model` keeps a model loaded: llama.cpp loads it at its start, and with Unsloth Studio `kn-ai-model.service` loads it after every start of the container (and again when the setting changes; a model someone loads on Studio's page meanwhile is left alone). `studio_context` (131072) and `studio_key` (the Studio API key, from the store) go with it; the machine's report carries the models Studio lists. kiwi-server backlog 41.
 
