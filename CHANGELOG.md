@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.198.0 — the gateway reads its own app folder
 
 - **gateway 1.2.2:** the VPN client's config is read from the node's own app folder (docker_dir, container prefix), not a guessed /home/*/docker.
 
