@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.197.0 — the gateway lets LAN tunnels reach the masters
 
 - **gateway 1.2.1:** a LAN host's own tunnel reaches the masters: UDP to each master's WireGuard endpoint (from the VPN client's config, or the mesh's peers) leaves through the LAN's router, past table 128 and the LAN-to-LAN drop; everything else keeps to the VPN. A desktop whose kill switch keeps its tunnel on the gateway's LAN (kiwi-killswitch 0.3.2) had none (kiwi2, 18 Dec 2026).
 
