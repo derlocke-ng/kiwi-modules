@@ -423,6 +423,22 @@ class TestRender(unittest.TestCase):
         self.assertEqual(re.findall(r"^endpoint (\S+)$", log, re.M)[:2], ["192.168.2.70:51820", "198.51.100.9:51820"], log)
         self.assertEqual(re.findall(r"^restart (\S+)$", log, re.M), [], log)
 
+    def test_the_mesh_app_is_the_vpn_an_app_wants_and_only_an_exit_brings_gluetun(self):
+        """Two masters in use (docs/design/two-masters.md): a node runs mesh instead of vpn-client. Cloud, paste and
+        the others require vpn-client and brought it back, and gluetun ran beside kiwi-mesh-a with the same WireGuard
+        key (kiwi2's nashi, 18 Dec 2026). With mesh asked for, they have the VPN through it; the downloader and
+        BTCPay leave through the VPN client and still bring it."""
+        from kiwimodules import modules
+        ms = modules.discover()
+        for app in ("cloud", "immich", "git", "paperless", "backup-server", "vault", "games", "opencloud"):
+            got = ms.resolve(["mesh", "reverse-proxy", app], "node")
+            self.assertNotIn("vpn-client", got, app)
+            self.assertIn(app, got)
+        for app in ("downloader", "btcpay"):
+            self.assertIn("vpn-client", ms.resolve(["mesh", "reverse-proxy", app], "node"), app)
+        self.assertIn("vpn-client", ms.resolve(["mesh", "vpn-client", "cloud"], "node"))        # asked for: stays
+        self.assertIn("vpn-client", ms.resolve(["reverse-proxy", "cloud"], "node"))             # no mesh: as before
+
     def test_vpn_false_never_drops_the_vpn_client_a_module_sends_its_traffic_through(self):
         """The downloader, the gateway and BTCPay leave through the VPN client: on a machine with no
         VPN they need a commercial one listed, not a silent drop (their traffic would leave at home)."""
