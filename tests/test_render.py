@@ -1755,6 +1755,36 @@ esac
         self.assertLess(restore.index("found == 2"), restore.index("service stop"))   # before anything stops
         self.assertLess(restore.index("found == 2"), restore.index('touch "$DIR/restored"'))
 
+    def test_nothing_is_restored_under_a_container_that_still_runs(self):
+        """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
+        script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("service", "restore"))
+        for runs, want in (("inactive", (0, True)), ("active", (1, False))):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault')\n" % shlex.quote(d)
+                    + funcs + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
+                    "put_back() { echo \"put back $1\"; }\n"
+                    "systemctl() { echo \"systemctl $*\" >&2; [[ $1 != is-active ]] || echo %s; [[ $1 != stop || %s == inactive ]]; }\n"
+                    "restore vault; exit $?" % (runs, runs))
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            self.assertEqual((r.returncode, "put back vault" in r.stdout), want, r.stdout + r.stderr)
+            self.assertEqual(os.path.exists(os.path.join(d, "restored")), want[1])
+            self.assertIn("systemctl start kn-vault.service", r.stderr)            # it runs again either way
+
+    def test_a_rebuilt_machine_does_not_call_an_empty_restore_done(self):
+        """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
+        newest state (a review, 18 Dec 2026). It waits until a server has its backups."""
+        script = read(self.backup_node("hb3", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
+        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        arm = re.search(r"^    backup\) .*?;;$", script, re.S | re.M).group(0)
+        for holds, want in (("[]", (1, [])), ('[{"short_id":"ab"}]', (0, ["restored", "backed up"]))):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            prog = ("set -uo pipefail\nDIR=%s\nHOST=hb3.home\nHAD_BACKUPS=yes\nAUTO_RESTORE=yes\nTARGETS=(https://b)\nASK_LIMIT=3m\n" % shlex.quote(d)
+                    + held + "\nname() { echo lychee; }\ntest_yield() { :; }\nrestore_all() { echo restored; }\nbackup() { echo 'backed up'; }\n"
+                    "restic() { case \"$*\" in *snapshots*) echo '%s' ;; esac; }\nset -- backup\ncase $1 in\n%s\nesac\n" % (holds, arm))
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            self.assertEqual((r.returncode, [x for x in r.stdout.splitlines() if not x.startswith("backup:")]), want, r.stdout + r.stderr)
+
     def test_a_rebuilt_machine_that_had_backups_waits_when_no_server_has_them_yet(self):
         """The recovery audit, 9 Dec 2026 (G2): a machine rebuilt while its backup servers were rebuilt too found no
         repository, started an empty history, and the bring-back from the offsite copy then skipped it. With
@@ -2326,6 +2356,12 @@ trap 'test_clean' EXIT
         r, calls = nightly()
         self.assertIn(" sync /data kiwi:", calls)
         self.assertIn('/.*/**', calls)                                  # (one coming back is not brought there)
+        # a folder without a repository: the copy keeps that machine's backups, and nothing is deleted there
+        os.remove(os.path.join(here, "data", "quince.home", "config"))
+        r, calls = nightly()
+        self.assertNotIn(" sync ", calls)
+        self.assertIn("/quince.home/**", calls)
+        self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
         # another repository under a name the copy has (a machine installed anew began an empty one): left out
         with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
             f.write("new")
@@ -2370,6 +2406,31 @@ trap 'test_clean' EXIT
         os.remove(done)
         r, calls = first(answers=False)             # the other place is away: tried again (the unit), nothing is called done
         self.assertEqual((r.returncode, os.path.exists(done)), (1, False), r.stdout)
+        # one of the two does not come: the next try goes on with it, also after a night's copy in between
+        with open(fake) as f:
+            good = f.read()
+        with open(fake, "w") as f:
+            f.write(good.replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in *"copy kiwi:quince.home"*) exit 5 ;; esac\n', 1)
+                    .replace("#!/bin/bash\n", '#!/bin/bash\ncase "$*" in *"copy kiwi:quince.home"*) exit 5 ;; esac\n', 1))
+        with open(fake) as f:
+            self.assertNotEqual(f.read(), good)
+        r, calls = first()
+        self.assertEqual((r.returncode, os.path.exists(done)), (1, False), r.stdout)
+        self.assertTrue(os.path.isdir(os.path.join(here, "data", "lime.home")))
+        self.assertNotIn("systemctl start", calls)
+        with open(os.path.join(here, "data", "lime.home", "config"), "w") as f:
+            f.write("l")
+        with open(fake, "w") as f:
+            f.write(good)
+        r, calls = first()
+        self.assertEqual((r.returncode, os.path.exists(done)), (0, True), r.stdout)
+        self.assertIn("copy kiwi:quince.home /back", calls)
+        self.assertNotIn("copy kiwi:lime.home /back", calls)
+        self.assertIn("systemctl start --no-block kn-backup.service", calls)
+        self.assertFalse(os.path.exists(os.path.join(here, "offsite-pending")))
+        for left in ("data/lime.home", "data/quince.home"):
+            sh.rmtree(os.path.join(here, left))
+        os.remove(done)
         r, calls = first()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("holds lime.home quince.home: they come back", r.stdout)

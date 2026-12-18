@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **backup-server 1.5.2:** a folder without a repository in the store no longer makes the nightly run delete that machine's backups from the offsite copy. A new store whose repositories came back only in part asks for the rest again, also after a night's copy.
+- **backup 1.4.3:** a restore puts nothing under a container that still runs. A rebuilt machine whose backups are not back yet waits, instead of calling an empty restore done and backing its empty apps up as the newest state.
+
 ## 0.208.0 — a database brought to a machine stays
 
 - **cloud 2.3.2:** a Nextcloud that came to a machine by a switchover, a move or a restore keeps its database: the database image deletes the data folder at its first start on a machine, and Nextcloud then ran on an empty one.
