@@ -51,8 +51,7 @@ fi
 ENDPOINT_PREF=32700
 endpoints() {   # "IP PORT" of each master's WireGuard endpoint this machine knows: its VPN client's config, the mesh's peers
     {
-        sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' /home/*/docker/*-vpn-client/wg0*.conf \
-            /var/home/*/docker/*-vpn-client/wg0*.conf 2>/dev/null
+        sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' {{ docker_dir }}/{{ container_prefix }}-vpn-client/wg0*.conf 2>/dev/null
 {% if mesh %}
         wg show all endpoints 2>/dev/null | awk '$1 ~ /^kiwi-mesh/ { print $3 }'
 {% endif %}
