@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **backup 1.4.1:** nc_scan's loop variable named `_` (shellcheck SC2034 failed kiwi-server's check of every rendered backup.sh).
+
 ## 0.204.0 — unlock tunnels, files scan after a restore
 
 - **backup 1.4.0, cloud 2.3.1:** a module's backup block may say `after_restore:` (commands run once the module came back and its services run again); the cloud app runs Nextcloud's files scan there (`nc_scan`), so files uploaded while a backup ran (in its folders, not yet in the database's dump made first) are taken in after a restore (kiwi-server backlog 210: the drill on kiwi2 found 6 such files of ~105, nothing lost).
