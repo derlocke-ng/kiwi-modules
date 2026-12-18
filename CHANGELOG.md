@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **backup-server 1.5.2:** a folder without a repository in the store no longer makes the nightly run delete that machine's backups from the offsite copy. A new store whose repositories came back only in part asks for the rest again, also after a night's copy.
-- **backup 1.4.3:** a restore puts nothing under a container that still runs. A rebuilt machine whose backups are not back yet waits, instead of calling an empty restore done and backing its empty apps up as the newest state.
+- **backup 1.4.3:** a restore puts nothing under a container that still runs. A rebuilt machine whose backups are not back yet waits, instead of calling an empty restore done and backing its empty apps up as the newest state. A module with a database and files gets both back from one run, never a newer database beside older files. A move takes the backup made after the app stopped (`restore --from MACHINE --after SECONDS`), whatever the two machines' clocks say.
 
 ## 0.208.0 — a database brought to a machine stays
 
