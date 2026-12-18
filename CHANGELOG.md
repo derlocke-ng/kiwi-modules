@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.206.0 — nc_scan waits only for a known container
 
 - **backup 1.4.2:** nc_scan waits only for a container the runtime knows (up to 5 min while it starts); a restore no longer waits 5 minutes for one that does not exist (kiwi-server's restore test with a stand-in runtime timed out).
 
