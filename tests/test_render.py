@@ -1261,6 +1261,14 @@ class TestRender(unittest.TestCase):
         r, kept, marks = start(here=["PG_VERSION", "base"], dumps=["initial-cleanup-done"])     # every later start
         self.assertEqual((kept, r.stdout), (["PG_VERSION", "base"], ""))
 
+    def test_a_new_nextcloud_has_time_to_install_itself(self):
+        """Its check counted from the first second: "unhealthy" after 90, while it still installed itself or rebuilt its
+        database after an update (a machine without its data, 19 Dec 2026)."""
+        out = self.render("sh3", SH3)
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        self.assertEqual(services["nextcloud-aio-nextcloud"]["healthcheck"]["start_period"], "900s")
+        self.assertEqual(services["nextcloud-aio-redis"]["healthcheck"]["start_period"], "0s")     # these are up in seconds
+
     def test_a_new_nextcloud_can_write_its_config_folder(self):
         """kiwi.config.php is mounted into Nextcloud's config folder: in a new volume the container engine makes the folder,
         as root, and every first installation failed (0.11.0 to 0.181.0). The image's start script reads kiwi-before.sh."""
