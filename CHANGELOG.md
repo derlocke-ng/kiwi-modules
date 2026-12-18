@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **games 1.8.0:** an Abiotic Factor server without a password gets one of its own, made from the network's seed (its image otherwise joins with the word "password"); `server_passwords` holds them, shown on the game page. Other games stay open without one. A map setting with `generate_each` and no `generate_hash_of` now makes one secret per entry.
+
 ## 0.206.0 — nc_scan waits only for a known container
 
 - **backup 1.4.2:** nc_scan waits only for a container the runtime knows (up to 5 min while it starts); a restore no longer waits 5 minutes for one that does not exist (kiwi-server's restore test with a stand-in runtime timed out).
