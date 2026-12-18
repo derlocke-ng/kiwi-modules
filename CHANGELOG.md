@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **backup 1.4.2:** nc_scan waits only for a container the runtime knows (up to 5 min while it starts); a restore no longer waits 5 minutes for one that does not exist (kiwi-server's restore test with a stand-in runtime timed out).
+
 ## 0.205.0 — shellcheck in nc_scan
 
 - **backup 1.4.1:** nc_scan's loop variable named `_` (shellcheck SC2034 failed kiwi-server's check of every rendered backup.sh).
