@@ -1,8 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **cloud 2.3.3:** a new Nextcloud has 15 minutes to install itself, and one that was updated to rebuild its database. Its health check called it unhealthy after 90 seconds: the first apply of a machine failed although all went well, and an update could have gone back to the old image half way.
+
 ## 0.210.0 — a restore says that it runs
 
-- **backup 1.4.4:** a restore leaves a mark while it stops and starts apps. `kiwi-stack verify` (0.9.80) waits for it: an apply on a machine set up anew no longer fails because its apps are just being restored.
+- **backup 1.4.4:** a restore leaves a mark while it stops and starts apps. `kiwi-stack verify` (0.9.80) waits for it: an apply that runs at the same time no longer fails because the apps are stopped for it.
 
 ## 0.209.0 — backups after a rebuild, a restore and a move
 
