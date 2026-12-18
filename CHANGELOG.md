@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.201.0 — access from both masters' VPN subnets
 
 - **Two masters, access:** with the mesh app every allow of the VPN subnet names each master's (the control page, admin areas of vault, hub, xmpp, the proxy's own), and a VPN group's deny names the same place in each master's range (`mesh_subnets`, the `parallel` filter). The control page answered 403 to everyone who came through the second master (kiwi2, 18 Dec 2026).
 
