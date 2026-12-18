@@ -2138,6 +2138,21 @@ trap 'test_clean' EXIT
         self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
 
+    def test_after_a_restore_nextcloud_scans_its_files(self):
+        """Backlog 210 (kiwi-server, 18 Dec 2026): files uploaded while a backup ran are in its copy's folders but not in
+        the database's dump made first; after a restore Nextcloud's files scan takes them in (after_restore: nc_scan),
+        once its services run again. A module without after_restore: nothing."""
+        import subprocess
+        script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
+        self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
+        self.assertIn('for m; do after_restore "$m"; done', script)
+        self.assertLess(script.index("    stack_up || rc=1\n    if (( rc == 0 )); then\n        for m; do after_restore"),
+                        len(script))                                    # (after the services are up again)
+        self.assertIn("php occ files:scan --all", script)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
+        self.assertNotIn("nc_scan nextcloud", plain.split("after_restore() {")[1].split("\n}")[0])
+
     def test_a_backup_keeps_the_certificates_of_a_public_site(self):
         host = self.public_hub()
         host["master"]["modules"] = [*host["master"]["modules"], "backup"]
