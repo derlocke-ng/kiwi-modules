@@ -1683,7 +1683,7 @@ esac
 
     def test_restore_at_a_time_picks_the_newest_snapshot_from_then(self):
         script = read(self.backup_node("backup7"), "kiwi/backup.sh")
-        func = re.search(r"^snapshot_at\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        func = "AFTER=0\n" + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("listed", "snapshot_at"))
         listing = json.dumps([      # restic's own order and fields, as `snapshots --json` gives them
             {"time": "2026-11-09T22:05:00.123456789+01:00", "tree": "t", "paths": ["/x"], "hostname": "h",
              "summary": {"backup_start": "2026-11-09T21:05:00Z", "backup_end": "2026-11-09T21:05:01Z"}, "id": "a" * 64, "short_id": "aaaaaaaa"},
@@ -1733,7 +1733,8 @@ esac
         stored", marked itself restored without restoring anything, and its next backup put its empty state on top."""
         script = read(self.backup_node("rs1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "snapshot_at", "freshest", "freshest_of"))
+                          for f in ("name", "listed", "snapshot_at", "freshest", "freshest_of"))
+        funcs = "AFTER=0\n" + funcs
         one = '[{"time": "2026-11-10T08:00:00Z", "short_id": "aaaaaaaa"}]'
 
         def ask(a, b):          # what each server answers: "away", "none" or "some"
@@ -1754,6 +1755,49 @@ esac
         restore = re.search(r"^restore\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         self.assertLess(restore.index("found == 2"), restore.index("service stop"))   # before anything stops
         self.assertLess(restore.index("found == 2"), restore.index('touch "$DIR/restored"'))
+
+    def test_a_database_and_its_files_come_from_one_run(self):
+        """A run whose files did not get through left a newer database beside older files, and a restore paired them; a move
+        picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
+        script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore"))
+
+        def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
+            d = tempfile.mkdtemp(dir=self.tmp)
+            for host, held in (("a.home", a), ("b.home", b)):
+                for kind in ("frozen", "bulk"):
+                    with open(os.path.join(d, "%s.%s" % (host, kind)), "w") as f:
+                        json.dump([{"time": t, "short_id": i} for k, t, i in held if k == kind], f)
+            prog = ("set -uo pipefail\nDIR=%s\nREPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
+                    "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
+                    + funcs + "\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
+                    "stack_up() { :; }\nafter_restore() { :; }\nput_back() { echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            return [x for x in r.stdout.splitlines() if x.startswith(("put ", "rc="))], r.stdout + r.stderr
+        day1 = [("frozen", "2026-12-01T03:00:00Z", "f1"), ("bulk", "2026-12-01T03:01:00Z", "b1")]
+        day2 = [("frozen", "2026-12-02T03:00:00Z", "f2"), ("bulk", "2026-12-02T03:01:00Z", "b2")]
+        first, second = ["put frozen a.home f1", "put bulk a.home b1", "rc=0"], ["put frozen a.home f2", "put bulk a.home b2", "rc=0"]
+        self.assertEqual(restore(day1 + day2)[0], second)
+        got, said = restore(day1 + day2[:1])                        # the second run's files did not get through
+        self.assertEqual(got, first)
+        self.assertIn("a newer run is not whole", said)
+        self.assertEqual(restore(day1 + day2[1:])[0], first)        # nor do files alone make a run
+        self.assertEqual(restore(day1 + day2[:1], day2)[0], ["put frozen b.home f2", "put bulk b.home b2", "rc=0"])    # another server has it whole
+        self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 01:00 UTC' cloud")[0], first)
+        self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 03:00:30 UTC' cloud")[0], first)      # it had not ended then
+        got, said = restore(day1[:1])                               # no whole run at all: better than nothing, and said
+        self.assertEqual(got, ["put frozen a.home f1", "rc=0"])
+        self.assertIn("holds both its database and its files", said)
+        # a move: the backup made after the app stopped, and no other; by the clock of the machine that made it
+        stopped = calendar.timegm((2026, 12, 2, 2, 59, 0))
+        self.assertEqual(restore(day1 + day2, args="--after %d cloud" % stopped)[0], second)
+        got, said = restore(day1, args="--after %d cloud" % stopped)
+        self.assertEqual(got, ["rc=1"])
+        self.assertIn("the backup made after it stopped is not there: nothing was restored", said)
+        soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600))           # its clock is ten minutes ahead
+        late = [("frozen", soon, "f3"), ("bulk", soon.replace("Z", ".5Z"), "b3")]
+        self.assertEqual(restore(day1 + late)[0], ["put frozen a.home f3", "put bulk a.home b3", "rc=0"])
 
     def test_nothing_is_restored_under_a_container_that_still_runs(self):
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
@@ -1870,7 +1914,8 @@ esac
 
     def test_a_restore_takes_the_freshest_copy_of_any_server(self):
         script = read(self.backup_node("backup3", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
-        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("snapshot_at", "freshest"))
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("listed", "snapshot_at", "freshest"))
+        funcs = "AFTER=0\n" + funcs
 
         def listing(*snaps):
             return json.dumps([{"time": t, "hostname": "h", "id": i * 8, "short_id": i * 8} for t, i in snaps])
