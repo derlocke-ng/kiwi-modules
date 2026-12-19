@@ -2858,6 +2858,42 @@ trap 'test_clean' EXIT
         self.assertIn("[Match]\nName=kiwi-mesh-b\n[Link]\nMTUBytes=1392\n[Network]\n", read(net, "50-kiwi-mesh-b.network"))
         self.assertNotIn("MTU", read(net, "50-kiwi-mesh-a.netdev"))
 
+    def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
+        """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""
+        out = self.render("gw2-watch", self._mesh_gateway())
+        t = os.path.join(self.tmp, "gw2-watch-run")
+        net, sys_net, log = (os.path.join(t, x) for x in ("network", "sys", "log"))
+        for d in (net, sys_net, os.path.join(t, "bin")):
+            os.makedirs(d)
+
+        def write(path, text):
+            with open(path, "w") as f:
+                f.write(text)
+        for x in "ab":                              # both should be there; a is gone, b is up and has its address
+            write(os.path.join(net, "50-kiwi-mesh-%s.netdev" % x), "")
+        os.makedirs(os.path.join(sys_net, "kiwi-mesh-b"))
+        write(os.path.join(sys_net, "kiwi-mesh-b", "flags"), "0x10091\n")
+        stubs = {"ip": 'case "$*" in *addr*kiwi-mesh-b) echo "7: kiwi-mesh-b inet 10.9.0.4/32" ;; esac', "ping": "exit 0",
+                 "networkctl": 'echo "networkctl $*" >> "$T/log"',
+                 "sleep": 'echo sleep >> "$T/log"; [ "$(grep -c sleep "$T/log")" -lt 7 ] || kill $PPID'}
+        for name, body in stubs.items():
+            write(os.path.join(t, "bin", name), "#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+        r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
+                           env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, KIWI_MESH_NETWORKD=net,
+                                    KIWI_MESH_SYS=sys_net))
+        with open(log) as f:
+            did = f.read().splitlines()
+        again = ["networkctl reload", "networkctl reconfigure kiwi-mesh-a"]
+        self.assertEqual(did, ["sleep"] * 2 + again + ["sleep"] * 3 + again + ["sleep"] * 2, r.stderr)   # the third look, and every third after
+        self.assertIn("kiwi-mesh-a is not up", r.stdout)
+        os.remove(os.path.join(net, "50-kiwi-mesh-a.netdev"))       # one the machine should not have is left alone
+        os.remove(log)
+        subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, KIWI_MESH_NETWORKD=net, KIWI_MESH_SYS=sys_net))
+        with open(log) as f:
+            self.assertNotIn("networkctl", f.read())
+
     def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
         out = self.render("gw2-one", self._mesh_gateway(two=False))
         path = os.path.join(out, "kiwi", "gw.sh")
