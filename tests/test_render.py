@@ -2288,6 +2288,27 @@ trap 'test_clean' EXIT
         out = self.backup_node("backup2", modules=("sftp",), sftp={"sftp_password": "x"})
         self.assertIn('BULK[sftp]="/home/user/docker/sftp:/source/home/user/docker/sftp"', read(out, "kiwi/backup.sh"))
 
+    def test_the_offsite_copy_names_its_folder_apart(self):
+        """rclone makes no folder that is part of a WebDAV address: a new one was never made (19 Dec 2026)."""
+        with open(os.path.join(ROOT, "modules", "backup-server", "offsite.sh.j2")) as f:
+            script = f.read()
+        block = script[script.index("        url=${OFFSITE_URL%/}"):script.index("        case $OFFSITE_URL in\n            */remote.php")] \
+            + '        echo "RCLONE_CONFIG_KIWI_REMOTE=dav:$folder"\n'
+        for address, url, folder in (
+                ("https://sd2dav.1und1.de/kiwi", "https://sd2dav.1und1.de", "kiwi"),
+                ("https://sd2dav.1und1.de/kiwi/", "https://sd2dav.1und1.de", "kiwi"),
+                ("https://host:8443/a/b", "https://host:8443/a", "b"),
+                ("https://sd2dav.1und1.de/", "https://sd2dav.1und1.de/", ""),
+                ("https://sd2dav.1und1.de", "https://sd2dav.1und1.de", ""),
+                ("https://cloud.home/remote.php/dav/files/mira/kiwi", "https://cloud.home/remote.php/dav/files/mira", "kiwi"),
+                ("https://cloud.home/remote.php/dav/files/mira", "https://cloud.home/remote.php/dav/files/mira", ""),
+                ("https://cloud.home/remote.php/webdav", "https://cloud.home/remote.php/webdav", ""),
+                ("https://cloud.home/remote.php/webdav/kiwi", "https://cloud.home/remote.php/webdav", "kiwi"),
+                ("https://host/my%20backups", "https://host/my%20backups", "")):
+            out = subprocess.run(["bash", "-c", "set -euo pipefail\nOFFSITE_URL='%s'\n%s" % (address, block)], capture_output=True, text=True)
+            self.assertEqual(out.stdout.splitlines(), ["RCLONE_CONFIG_DAV_TYPE=webdav", "RCLONE_CONFIG_DAV_URL=" + url,
+                                                       "RCLONE_CONFIG_KIWI_REMOTE=dav:" + folder], address + out.stderr)
+
     def test_a_restore_can_only_empty_the_folders_it_puts_back(self):
         script = read(self.backup_node("backup3"), "kiwi/backup.sh")
         self.assertIn("--target /restore --delete", script)
