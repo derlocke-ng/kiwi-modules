@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **mesh 0.3.2:** a machine whose VPN interface is gone, down or without its address sets it up again within a minute. Nobody could reach it to do that. To keep it off on purpose, stop `kn-mesh-watch` first.
+
 ## 0.211.0 — a new Nextcloud has time to install itself
 
 - **cloud 2.3.3:** a new Nextcloud has 15 minutes to install itself, and one that was updated to rebuild its database. Its health check called it unhealthy after 90 seconds: the first apply of a machine failed although all went well, and an update could have gone back to the old image half way.
