@@ -1000,6 +1000,24 @@ class TestRender(unittest.TestCase):
         self.assertIn("auth-required:", answers[3]["msg"])
         self.assertIn("restricted:", answers[4]["msg"])
 
+    def test_a_stranger_cannot_fill_the_relay_with_sealed_notes(self):
+        """The security scan of 20 Dec 2026: gift wraps to a member need no sign-in, and nothing counted them."""
+        out, _conf = self.relay_files("hub8b", members="registered", register_pow=8, notes_per_hour=3)
+
+        def note(source=self.OUTSIDE, content="x", **kw):
+            return self.post(self.BOARD, source, event_kind=1059, tags=[["p", self.PERSON]], content=content, **kw)
+        answers = self.verdicts(self.ask_policy(out, [self.signup()] + [note()] * 5 + [
+            note("203.0.113.10"), note("203.0.113.10", content="x" * 200000), note("203.0.113.10"),       # another address; too much at once
+            note(authed=self.PERSON), note(self.MESH_ADDRESS)]))                                          # a member, the VPN: not counted
+        self.assertEqual(answers, ["accept"] + ["accept"] * 3 + ["reject"] * 2 + ["accept", "reject", "accept", "accept", "accept"])
+        # many addresses: the member's own limit, and over Tor (one address for all) only that
+        many = self.verdicts(self.ask_policy(out, [self.signup()] + [note("198.51.100.%d" % i) for i in range(40)]))
+        self.assertEqual(many.count("accept"), 1 + 30)
+        tor = self.verdicts(self.ask_policy(out, [self.signup()] + [note("127.0.0.1")] * 40))
+        self.assertEqual(tor.count("accept"), 1 + 30)
+        out, _conf = self.relay_files("hub8c", members="registered", register_pow=8, notes_per_hour=0)
+        self.assertEqual(self.verdicts(self.ask_policy(out, [self.signup()] + [note()] * 400)).count("accept"), 401)
+
     def test_an_approved_relay_reads_only_until_an_admin_says_so(self):
         out, _conf = self.relay_files("hub9", members="approved", register_pow=8, write_pubkeys=[self.ADMIN])
         answers = self.ask_policy(out, [
@@ -2389,7 +2407,7 @@ trap 'test_clean' EXIT
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)

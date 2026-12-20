@@ -6,6 +6,7 @@
 - **Backups, what counts as good:** a run fails, and says why, when a folder the last backup has is not there (its disk?), when a disk gives read errors, or when a database could not be stopped for its copy. Such runs counted as good.
 - **Restore, one run:** a database and its files are restored from one and the same run. Two broken runs, one with the database and the next with the files, were taken for a whole one.
 - **Restore, an app whose restore broke off stays down.** It was started on half of its data; a Nextcloud then tells every computer that the rest was deleted. Restore it again, or start it on what is there: `kiwi/backup.sh start-anyway APP`. Needs kiwi-stack 0.9.82 on a machine with docker.
+- **Security, nostr-relay 1.3.0:** sealed notes to a member need no sign-in, and nothing counted them: one person could fill the relay's disk. One address may leave 300 an hour now, a member gets ten times that from all strangers together (setting: Sealed notes from strangers).
 - **Copy at another place:** a store that lost more than half of a machine's backups is not followed any more: nothing is deleted there, and the copy counts as failed until somebody looked (`backup-offsite.sh fewer NAME`, when it was on purpose). What the copy deletes is kept there for 30 days, in `.gone`.
 
 ## 0.214.0 — secrets, uploads and refusals after a security scan
