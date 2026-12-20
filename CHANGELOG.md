@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.216.1 — admins are admins in Immich
 
 - **Accounts, fixed:** since 0.215.0 an admin was told to Immich as "admin" and as "user" at once. Who is in a group is now read as Kanidm writes it; `accounts.sh members` and `accounts.sh group` showed every group empty for the same reason. When everyone is an admin, nobody is kept as "no admin". When Kanidm does not answer, nothing changes.
 
