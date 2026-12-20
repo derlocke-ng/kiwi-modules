@@ -3937,6 +3937,12 @@ esac
             return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and ("set-members" in x or "purge-members" in x)]
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])            # once, for those who left before this
         self.assertEqual(run("list"), [])
+        mark = os.path.join(base, "kn-accounts", "data", ".kiwi-policy")
+        with open(mark) as f:
+            was = f.read()
+        with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
+            f.write(was.replace("admins3", "admins2"))
+        self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
         self.assertEqual(run("member", "games", "ben", "on"), [])
