@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Security, linked networks (vpn-server 1.7.1):** the link's private WireGuard key was in `start.sh`, which every user of the master can read. It has a file of its own now, for root only. If others can log in to your master: make a new key after the update and send your partners the new card. The VPN server restarts once.
+- **Security, proxy (reverse-proxy 1.5.4):** a VPN group that may not reach an app could still open that app's addresses with rules of their own (Vaultwarden's `/admin`, the hub's calendar). They are refused there too.
+- **Security, uploads:** every app says how much may be sent to it; the control page takes 65 MB, its open addresses for reports 600 KB and 1 MB. Before, anything without a value of its own was unlimited. A module of yours without `client_max_body_size` stays unlimited, as before.
+- **Security, paste 1.0.2:** the limit of one paste in ten seconds counted by an address the visitor could make up.
+- **Security, linked networks' names:** a flood of questions for a partner's names took a thread each on the master. A fixed number of workers answers them now.
+- **Security, podman:** a service's login inside a longer setting (Paperless with accounts) could end up in a unit file every user can read, when it was short or had a quote in it.
+
 ## 0.213.0 — the offsite copy makes its folder itself
 
 - **backup-server 1.5.3:** the offsite copy makes its folder at a WebDAV place (an address that ends in a folder) itself. Without the folder, every copy failed.
