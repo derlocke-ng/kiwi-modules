@@ -16,9 +16,10 @@
 #   backup-offsite.sh forget NAME     a repository gone from this store on purpose: gone from the copy too
 #   backup-offsite.sh fewer NAME      a repository that has far fewer backups here than the copy, on purpose: once
 #
-# A store that lost backups is not followed: a repository with fewer than half of the copy's snapshots here is only added to
-# at the other place, and the copy counts as failed until somebody looked (a review, 20 Dec 2026: the copy went on to delete
-# the last good one and said it was up to date).
+# A store that lost backups is not followed: a repository with less than half of the copy's snapshots, or of its data, is only
+# added to at the other place, and the copy counts as failed until somebody looked (a review, 20 Dec 2026: the copy went on to
+# delete the last good one and said it was up to date). It stays so however many new ones come, until this store has
+# all the copy has again, or `fewer` says that it was on purpose.
 # The copy never loses a whole repository by itself: while the copy holds one this store has not (a store
 # installed anew whose repositories are not back yet, a repository that came back only half), it is brought
 # up to date without deleting anything. A repository comes back into a hidden folder and takes its name only
@@ -170,7 +171,7 @@ case "${1:-}" in
              exec 8>"$lock"; flock 8
              rclone purge "kiwi:$2"; exit $? ;;
     fewer)   [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ && -f $data/${2:-}/config ]] || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
-             echo "$2" >> "$dir/offsite-fewer"
+             echo "$2" >> "$dir/offsite-fewer"; sed -i "/^${2//./\\.}\$/d" "$dir/offsite-shrunk" 2>/dev/null
              echo "$2: the next copy takes over what this store has; what it deletes there is kept for $keep days"; exit 0 ;;
 {% endraw %}
 esac
@@ -180,8 +181,30 @@ started=$(date +%s)
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
-missing=(); other=(); half=(); shrunk=()
-count() { grep -c . || true; }
+missing=(); other=(); half=(); shrunk=(); unread=()
+# Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: the copy did not say what it has.
+# Counted: restic's snapshots (a file for each), and the bytes of its data
+lost() { # NAME
+    local n=$1 here away rc bytes=0 theirs was=''
+    away=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
+    (( rc != 3 )) || return 1                   # (3: rclone's "no such folder": none was ever copied)
+    (( rc == 0 )) || return 2
+    away=$(grep -c . <<< "$away")
+    here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
+    theirs=$(rclone size --json "kiwi:$n/data" | sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p')
+    [[ -n $theirs ]] || return 2
+    bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
+    grep -qxF -- "$n" "$dir/offsite-shrunk" 2>/dev/null && was=1
+    if [[ -n $was ]]; then
+        (( here < away )) && return 0
+        sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk"
+    fi
+    if (( here * 2 < away || ${bytes:-0} * 2 < theirs )) && (( away >= 4 || here == 0 )); then
+        echo "$n" >> "$dir/offsite-shrunk"
+        return 0
+    fi
+    return 1
+}
 # the folder at the other place: made by the first copy (an account is empty at first, and an answer "not found" was
 # taken for a place that cannot be read: no first copy was ever made there)
 rclone mkdir kiwi: || true
@@ -198,10 +221,8 @@ if there=$(rclone lsf --dirs-only kiwi:); then
         elif [[ -f $data/$n/config ]] && [[ "$(rclone cat "kiwi:$n/config" 2>/dev/null | sha256sum)" != "$(sha256sum < "$data/$n/config")" ]]; then
             other+=("$n"); skip+=(--exclude "/$n/**")
         elif ! grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; then
-            # restic keeps a file for each snapshot: how many are here, and how many there
-            here=$(find "$data/$n/snapshots" -type f 2>/dev/null | count)
-            if away=$(rclone lsf "kiwi:$n/snapshots" --files-only); then away=$(count <<< "$away"); else away=0; fi
-            (( away < 4 && here > 0 || here * 2 >= away )) || shrunk+=("$n")
+            lost "$n"
+            case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac
         fi
     done <<< "$there"
 else
@@ -215,9 +236,11 @@ fi
 # holds every snapshot that was whole before it began
 rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0
 rc=$?
-if (( rc == 0 )) && [[ -n "${shrunk[*]}" ]]; then
+if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
     rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0 || true
-    echo "${shrunk[*]}: less than half of the backups the copy has are in this store. Was something lost here? Nothing is deleted at the other" \
+    [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
+    [[ -n "${shrunk[*]}" ]] || exit 1
+    echo "${shrunk[*]}: less than half of what the copy has was in this store. Was something lost here? Nothing is deleted at the other" \
          "place. They come back with backup-offsite.sh restore NAME DIR; fewer on purpose: backup-offsite.sh fewer NAME"
     exit 1
 elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then

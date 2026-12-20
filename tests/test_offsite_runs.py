@@ -44,11 +44,14 @@ cmd = a[0]
 if cmd == "mkdir": os.makedirs(where(words[0]), exist_ok=True)
 elif cmd == "lsf":
     d = where(words[0])
-    if not os.path.isdir(d): sys.exit("directory not found")
+    if words[0].endswith("/snapshots") and os.path.exists(F + "/silent"): sys.exit(1)
+    if not os.path.isdir(d): sys.stderr.write("directory not found\n"); sys.exit(3)
     for n in sorted(os.listdir(d)):
         isdir = os.path.isdir(d + "/" + n)
         if isdir and "--files-only" not in a: print(n + "/")
         if not isdir and "--dirs-only" not in a: print(n)
+elif cmd == "size":
+    d = where(words[0]); print('{"count":1,"bytes":%d}' % sum(os.path.getsize(d + r) for r in files(d)))
 elif cmd == "cat":
     sys.stdout.write(open(where(words[0])).read())
 elif cmd == "purge": shutil.rmtree(where(words[0]))
@@ -159,6 +162,38 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)          # on purpose: once
         self.assertEqual((self.copy(), self.held("sh3.home"), self.good()), (0, ["h", "new"], True), self.said)
         self.assertFalse(os.path.exists(os.path.join(self.dir, "offsite-fewer")))
+
+    def test_the_alarm_does_not_end_by_itself(self):
+        """Every night brings new snapshots: after a week they were half as many as the copy's, and it deleted the rest."""
+        old = ["old%02d" % i for i in range(40)]
+        self.store("sh3.home", old)
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        here = []
+        for night in range(12):
+            here += ["n%02d-%d" % (night, i) for i in range(6)]
+            self.store("sh3.home", here)
+            self.assertEqual((self.copy(), self.good()), (1, False), (night, self.said))
+            self.assertEqual(len([x for x in self.held("sh3.home") if x.startswith("old")]), 40)
+        self.store("sh3.home", old + here)                      # brought back
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def test_what_the_copy_has_cannot_be_read(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        with open(os.path.join(self.fake, "silent"), "w"):
+            pass
+        self.store("sh3.home", [])
+        self.assertEqual((self.copy(), self.held("sh3.home"), self.good()), (1, list("abcdefgh"), False), self.said)
+
+    def test_lost_data_under_whole_snapshots_is_a_loss_too(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        shutil.rmtree(os.path.join(self.data, "sh3.home", "data"))
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+        self.assertEqual(len(os.listdir(os.path.join(self.there, "sh3.home", "data", "ab"))), 8)
 
     def test_a_store_installed_anew_gets_everything_back_and_no_rubbish(self):
         self.store("sh3.home", list("abcdefgh"))
