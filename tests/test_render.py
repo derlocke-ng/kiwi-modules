@@ -4750,7 +4750,7 @@ class TestFederation(unittest.TestCase):
             conf = f.read()
         self.assertTrue(conf.startswith(";<?php http_response_code(403); /*"))  # asked for as a page, it gives nothing away
         for line in ('name = "Our paste"', "sizelimit = 20971520", 'default = "1day"', "fileupload = false",
-                     'header = "X_FORWARDED_FOR"'):
+                     'header = "X_REAL_IP"'):
             self.assertIn(line, conf)
         with open(os.path.join(out, "kn-nginx", "nginx.conf")) as f:
             site = f.read().split("server_name paste.sh3.home;", 1)[1].split("\n    server {", 1)[0]
