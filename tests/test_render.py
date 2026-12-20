@@ -3897,6 +3897,48 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
 
+    def test_who_leaves_the_admins_is_told_so_to_immich(self):
+        """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        sh = read(self.render("accounts-not-admin", n), "kiwi/accounts.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        fake, log = os.path.join(base, "podman"), os.path.join(base, "log")
+        with open(os.path.join(base, "admins"), "w") as f:
+            f.write("mira\n")
+        with open(fake, "w") as f:
+            f.write('''#!/bin/bash
+B=%s
+case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
+a=${*#* kanidm }; echo "$a" >> $B/log
+case $a in
+    "group add-members admins "*) echo "${a##* }" >> $B/admins ;;
+    "group remove-members admins "*) sed -i "/^${a##* }\\$/d" $B/admins ;;
+    "group list-members admins") sed 's/$/@sh3.home/' $B/admins ;;
+    "group get admins") echo "name: admins"; sed 's/.*/member: &@sh3.home/' $B/admins ;;
+    "group get "*) echo "name: ${a##* }" ;;
+    "person list -o json") echo '[{"name":["anna"],"displayname":["Anna B"]},{"name":["ben"]},{"name": ["mira"]}]' ;;
+esac
+''' % base)
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+
+        def run(*words):
+            open(log, "w").close()
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and "set-members" in x]
+        self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])            # once, for those who left before this
+        self.assertEqual(run("list"), [])
+        self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
+        self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
+        self.assertEqual(run("member", "games", "ben", "on"), [])
+        self.assertEqual(run("group", "admins", "add", "mira"), ["group set-members kiwi_not_admin ben"])        # a directory's way
+
     def test_accounts_oauth_makes_the_client_with_its_callbacks(self):
         """accounts.sh oauth, run for real against a stand-in for podman that writes down the
         kanidm commands it is given."""
@@ -3937,6 +3979,7 @@ class TestFederation(unittest.TestCase):
             self.assertIn("system oauth2 update-claim-map-join %s kiwi_roles array" % c, cmds)
             self.assertIn("system oauth2 update-claim-map %s immich_role admins admin" % c, cmds)
             self.assertIn("system oauth2 update-claim-map-join %s immich_role ssv" % c, cmds)
+            self.assertIn("system oauth2 update-claim-map %s immich_role kiwi_not_admin user" % c, cmds)
         self.assertIn("system oauth2 create immich-sh3 Immich on sh3 https://immich.sh3.home", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/auth/login", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/api/oauth/mobile-redirect", cmds)
