@@ -1759,7 +1759,7 @@ esac
         stored", marked itself restored without restoring anything, and its next backup put its empty state on top."""
         script = read(self.backup_node("rs1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "listed", "snapshot_at", "freshest", "freshest_of"))
+                          for f in ("name", "listed", "snapshot_at", "freshest", "freshest_of", "silent"))
         funcs = "AFTER=0\n" + funcs
         one = '[{"time": "2026-11-10T08:00:00Z", "short_id": "aaaaaaaa"}]'
 
@@ -1768,26 +1768,27 @@ esac
                     "  case $w in away) return 1 ;; none) echo '[]' ;; some) echo '%s' ;; esac; }\n" % (a, b, one))
             prog = ("set -uo pipefail\nREPO_HOST=rs1\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\n"
                     "declare -A BULK=([vault]='') FROZEN=([vault]='/x')\n" + fake + funcs
-                    + "\nfreshest_of vault frozen $(date -d 2026-12-01 +%s%N); echo \"rc=$? away=${AWAY[*]:-}\"")
+                    + "\nfreshest_of vault frozen $(date -d 2026-12-01 +%s%N); echo \"rc=$? away=$(silent)\"")
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             return r.stdout.strip().splitlines()[-1], r.stdout
-        self.assertEqual(ask("none", "none")[0], "rc=1 away=")                    # nothing stored anywhere
+        self.assertEqual(ask("none", "none")[0], "rc=1 away=one of them")                    # nothing stored anywhere
         last, out = ask("some", "none")
-        self.assertEqual(last, "rc=0 away=")
+        self.assertEqual(last, "rc=0 away=one of them")
         self.assertIn("https://a.home aaaaaaaa", out)
         self.assertEqual(ask("away", "none")[0], "rc=2 away=a.home")             # not "nothing": it did not answer
         self.assertEqual(ask("away", "some")[0], "rc=2 away=a.home")             # the one away could hold the fresher copy
         self.assertIn("did not answer: nothing was restored, the restore is tried again", script)
         restore = re.search(r"^restore\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         self.assertLess(restore.index("found == 2"), restore.index("service stop"))   # before anything stops
-        self.assertLess(restore.index("found == 2"), restore.index('touch "$DIR/restored"'))
+        self.assertLess(restore.index("found == 2"), restore.index('settled "$@"'))
 
     def test_a_database_and_its_files_come_from_one_run(self):
         """A run whose files did not get through left a newer database beside older files, and a restore paired them; a move
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore"))
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore", "came_back", "over", "let_up"))
+        funcs += "\nkeep_down() { :; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1798,11 +1799,11 @@ esac
             prog = ("set -uo pipefail\nDIR=%s\nREPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
                     "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
                     + funcs + "\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
-                    "stack_up() { :; }\nafter_restore() { :; }\nput_back() { echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
+                    "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { [[ ${6:-} == look ]] || echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             return [x for x in r.stdout.splitlines() if x.startswith(("put ", "rc="))], r.stdout + r.stderr
-        day1 = [("frozen", "2026-12-01T03:00:00Z", "f1"), ("bulk", "2026-12-01T03:01:00Z", "b1")]
-        day2 = [("frozen", "2026-12-02T03:00:00Z", "f2"), ("bulk", "2026-12-02T03:01:00Z", "b2")]
+        day1 = [("frozen", "2026-12-01T03:00:00.25Z", "f1"), ("bulk", "2026-12-01T03:01:00.25Z", "b1")]
+        day2 = [("frozen", "2026-12-02T03:00:00.25Z", "f2"), ("bulk", "2026-12-02T03:01:00.25Z", "b2")]
         first, second = ["put frozen a.home f1", "put bulk a.home b1", "rc=0"], ["put frozen a.home f2", "put bulk a.home b2", "rc=0"]
         self.assertEqual(restore(day1 + day2)[0], second)
         got, said = restore(day1 + day2[:1])                        # the second run's files did not get through
@@ -1822,18 +1823,19 @@ esac
         self.assertEqual(got, ["rc=1"])
         self.assertIn("the backup made after it stopped is not there: nothing was restored", said)
         soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600))           # its clock is ten minutes ahead
-        late = [("frozen", soon, "f3"), ("bulk", soon.replace("Z", ".5Z"), "b3")]
+        late = [("frozen", soon, "f3"), ("bulk", soon, "b3")]               # (a run since 0.215.0: one time for both)
         self.assertEqual(restore(day1 + late)[0], ["put frozen a.home f3", "put bulk a.home b3", "rc=0"])
 
     def test_nothing_is_restored_under_a_container_that_still_runs(self):
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
-        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("service", "restore"))
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
+                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + "\nkeep_down() { :; }\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
-            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault')\n" % shlex.quote(d)
-                    + funcs + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
-                    "put_back() { echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+                    + funcs + "\nhas_mine() { :; }" + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
+                    "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
                     "systemctl() { echo \"systemctl $*\" >&2; [[ $1 != is-active ]] || echo %s; [[ $1 != stop || %s == inactive ]]; }\n"
                     "restore vault; exit $?" % (runs, runs))
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
@@ -1848,12 +1850,12 @@ esac
         """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
         newest state (a review, 18 Dec 2026). It waits until a server has its backups."""
         script = read(self.backup_node("hb3", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
-        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        held = re.search(r"^mine\(\) \{.*\}$", script, re.M).group(0) + "\n" + re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         arm = re.search(r"^    backup\) .*?;;$", script, re.S | re.M).group(0)
         for holds, want in (("[]", (1, [])), ('[{"short_id":"ab"}]', (0, ["restored", "backed up"]))):
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nHOST=hb3.home\nHAD_BACKUPS=yes\nAUTO_RESTORE=yes\nTARGETS=(https://b)\nASK_LIMIT=3m\n" % shlex.quote(d)
-                    + held + "\nname() { echo lychee; }\ntest_yield() { :; }\nrestore_all() { echo restored; }\nbackup() { echo 'backed up'; }\n"
+                    + held + "\nname() { echo lychee; }\ntest_yield() { :; }\ngone_apps() { :; }\nrestore_all() { echo restored; touch \"$DIR/restored\"; }\nbackup() { echo 'backed up'; }\n"
                     "restic() { case \"$*\" in *snapshots*) echo '%s' ;; esac; }\nset -- backup\ncase $1 in\n%s\nesac\n" % (holds, arm))
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             self.assertEqual((r.returncode, [x for x in r.stdout.splitlines() if not x.startswith("backup:")]), want, r.stdout + r.stderr)
@@ -1866,7 +1868,7 @@ esac
         self.assertIn("HAD_BACKUPS=no", plain)
         script = read(self.backup_node("hb2", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
         self.assertIn("HAD_BACKUPS=yes", script)
-        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        held = re.search(r"^mine\(\) \{.*\}$", script, re.M).group(0) + "\n" + re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
 
         def run(had, repo, marks=()):
@@ -1898,7 +1900,7 @@ esac
         restore then put last night's copy of the control node over it: settings and SSH host keys from before. While it holds
         a network, the rest comes back without it; an empty one gets it from the backup as before."""
         src = read(os.path.join(ROOT, "modules", "backup"), "backup.sh.j2")
-        func = re.search(r"^restore_all\(\) \{.*?^\}$", src, re.S | re.M).group(0)
+        func = "DIR=/nowhere\n" + "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, src, re.S | re.M).group(0) for f in ("restore_all", "over")) + "\ncame_back() { false; }"
         here = os.path.join(self.tmp, "kn-control")
         os.makedirs(here)
         prog = ("MODULES=(cloud control vpn-server)\ndeclare -A NO_RESTORE=([cloud]= [control]= [vpn-server]=carries) "
@@ -2283,9 +2285,8 @@ trap 'test_clean' EXIT
         import subprocess
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
-        self.assertIn('for m; do after_restore "$m"; done', script)
-        self.assertLess(script.index("    stack_up || rc=1\n    if (( rc == 0 )); then\n        for m; do after_restore"),
-                        len(script))                                    # (after the services are up again)
+        # after the services are up again, and for each app that came back, also when another one did not
+        self.assertIn('    stack_up || rc=1\n    for m in "${back[@]}"; do after_restore "$m"; done\n', script)
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
@@ -2407,7 +2408,7 @@ trap 'test_clean' EXIT
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)
