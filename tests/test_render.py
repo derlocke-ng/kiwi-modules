@@ -3899,7 +3899,8 @@ class TestFederation(unittest.TestCase):
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
 
     def test_who_leaves_the_admins_is_told_so_to_immich(self):
-        """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one."""
+        """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one. The stand-in answers as
+        Kanidm 1.12.4 does (tried the same day: with its members in quotes every admin was taken for none)."""
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
@@ -3917,8 +3918,9 @@ s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
 case $a in
     "group add-members admins "*) echo "${a##* }" >> $B/admins ;;
     "group remove-members admins "*) sed -i "/^${a##* }\\$/d" $B/admins ;;
-    "group list-members admins") sed 's/$/@sh3.home/' $B/admins ;;
-    "group get admins") echo "name: admins"; sed 's/.*/member: &@sh3.home/' $B/admins ;;
+    "group list-members admins") sed 's/.*/"&@sh3.home"/' $B/admins ;;
+    "group get admins") [ ! -e $B/silent ] || exit 1
+        echo ---; echo "class: group"; sed 's/.*/member: &@sh3.home/' $B/admins; echo "name: admins"; echo "spn: admins@sh3.home" ;;
     "group get "*) echo "name: ${a##* }" ;;
     "person list -o json") echo '[{"name":["anna"],"displayname":["Anna B"]},{"name":["ben"]},{"name": ["mira"]}]' ;;
 esac
@@ -3932,13 +3934,27 @@ esac
             open(log, "w").close()
             r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
-            return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and "set-members" in x]
+            return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and ("set-members" in x or "purge-members" in x)]
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])            # once, for those who left before this
         self.assertEqual(run("list"), [])
+        mark = os.path.join(base, "kn-accounts", "data", ".kiwi-policy")
+        with open(mark) as f:
+            was = f.read()
+        with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
+            f.write(was.replace("admins3", "admins2"))
+        self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
         self.assertEqual(run("member", "games", "ben", "on"), [])
         self.assertEqual(run("group", "admins", "add", "mira"), ["group set-members kiwi_not_admin ben"])        # a directory's way
+        # everyone is an admin (a network of one person): nobody stays in it, where its word would come beside "admin"
+        self.assertEqual(run("member", "admins", "ben", "on"), ["group purge-members kiwi_not_admin"])
+        # Kanidm does not answer: nobody is taken for no admin
+        open(os.path.join(base, "silent"), "w").close()
+        self.assertEqual(run("member", "admins", "ben", "off"), [])
+        os.remove(os.path.join(base, "silent"))
+        r = subprocess.run(["sh", script, "members", "admins"], capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout), {"group": "admins", "members": ["anna", "mira"]})
 
     def test_accounts_oauth_makes_the_client_with_its_callbacks(self):
         """accounts.sh oauth, run for real against a stand-in for podman that writes down the
@@ -4039,10 +4055,9 @@ esac
                     '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
                     '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
                     '  "group list -o json") echo \'[{"name": ["staff"], "member": ["anna@id.sh3.home"]}]\' ;;\n'
-                    '  "group get staff") [ -f $B/staff ] && echo "name: staff" ;;\n'
+                    '  "group get staff") [ -f $B/staff ] && { echo "member: anna@id.sh3.home"; echo "member: bert@id.sh3.home"; echo "name: staff"; } ;;\n'
                     '  "group create staff") touch $B/staff ;;\n'
                     '  "group delete staff") rm -f $B/staff ;;\n'
-                    '  "group list-members staff") echo "anna@id.sh3.home"; echo "bert@id.sh3.home" ;;\n'
                     'esac\n'
                     'case "$*" in *recover-account*) echo \'{"new_password": "x"}\' ;; esac\n')
         os.chmod(fake, 0o755)
