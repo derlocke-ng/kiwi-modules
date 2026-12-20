@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Accounts, fixed:** since 0.215.0 an admin was told to Immich as "admin" and as "user" at once. Who is in a group is now read as Kanidm writes it; `accounts.sh members` and `accounts.sh group` showed every group empty for the same reason. When everyone is an admin, nobody is kept as "no admin". When Kanidm does not answer, nothing changes.
+
 ## 0.216.0 — backups that are whole, restores that cannot lose data
 
 - **Backups, a rebuilt machine:** it waits until its backups are there, however often its backup runs. It took "nothing there yet" for "restored" at the second look, and its empty apps became the newest backup. After one app was restored by hand, the others are waited for too. An app that moved here, came back already, or was started anyway is not overwritten by the automatic restore. A machine whose first backup was not whole no longer takes itself for a rebuilt one.
