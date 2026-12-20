@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.214.0 — secrets, uploads and refusals after a security scan
 
 - **Security, linked networks (vpn-server 1.7.1):** the link's private WireGuard key was in `start.sh`, which every user of the master can read. It has a file of its own now, for root only. If others can log in to your master: make a new key after the update and send your partners the new card. The VPN server restarts once.
 - **Security, proxy (reverse-proxy 1.5.4):** a VPN group that may not reach an app could still open that app's addresses with rules of their own (Vaultwarden's `/admin`, the hub's calendar). They are refused there too.
