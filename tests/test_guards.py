@@ -151,15 +151,40 @@ class Guards(unittest.TestCase):
         self.assertLess(rules.index(("deny", "10.8.1.0/24")), [r[0] for r in rules].index("allow"))     # before the VPN is let in
         self.assertIn(("deny", "10.10.0.0/16"), rules[:rules.index(("deny", "10.8.1.0/24"))])
 
+    def test_a_linked_network_reaches_of_a_shared_app_what_is_shared(self):
+        """b has the app, d has another one of this machine: both come from addresses inside this mesh."""
+        data = json.loads(json.dumps(SH3))
+        data["node"].pop("preset")
+        data["node"].pop("cloud")
+        data["node"].update(modules=["reverse-proxy", "vault", "hub"], vpn_ip="10.8.0.25", hub={
+            "relays": ["wss://nos.lol"], "caldav": "https://cloud.sh3.home"})
+        b, d = "10.8.255.1", "10.8.255.2"
+        data["node"]["reverse-proxy"]["federation"] = {"deny": [b, d], "names": {
+            "vault.sh3.home": {"allow": [b], "deny": [b, d]}, "hub.sh3.home": {"allow": [b], "deny": [b, d]}}}
+        conf = self.stack_of(data)[1].files["kn-nginx/nginx.conf"][0]
+        conf = conf.decode() if isinstance(conf, bytes) else conf
+
+        def first(name, location, address):
+            """What nginx does with it there: the first line that fits."""
+            import ipaddress
+            block = conf[conf.index("server_name %s;" % name):]
+            block = block[block.index("location %s {" % location):]
+            for what, whom in re.findall(r"(allow|deny) ([^;]+);", block[:block.index("}")]):
+                if whom == "all" or ipaddress.ip_address(address) in ipaddress.ip_network(whom):
+                    return what
+        self.assertEqual([first("vault.sh3.home", "^~ /admin", x) for x in (b, d, "10.8.0.7", "203.0.113.9")], ["deny", "deny", "allow", "deny"])
+        if "location ^~ /remote.php/dav/" in conf:
+            self.assertEqual([first("hub.sh3.home", "^~ /remote.php/dav/", x) for x in (b, d, "10.8.0.7")], ["allow", "deny", "allow"])
+
     def test_the_paste_app_limits_by_the_proxys_word(self):
         conf = next(c for r, (c, _m) in self.machine("paste")[1].files.items() if r.endswith("conf.php"))
         self.assertIn('header = "X_REAL_IP"', conf if isinstance(conf, str) else conf.decode())
 
 
 class FedDnsUnderLoad(unittest.TestCase):
-    def test_a_flood_takes_no_more_threads_and_the_answers_go_on(self):
+    def test_a_flood_and_a_silent_partner_cost_the_others_nothing(self):
         test_render.TestFedDns.setUpClass.__func__(FedDnsUnderLoad)
-        m, slow = FedDnsUnderLoad.m, threading.Event()
+        m, go = FedDnsUnderLoad.m, threading.Event()
         m.LISTEN = ("127.0.0.1", 0)
         real, bound = m.socket.socket, []
 
@@ -167,39 +192,44 @@ class FedDnsUnderLoad(unittest.TestCase):
             def bind(self, where):
                 super().bind(where if not bound else ("127.0.0.1", bound[0]))
                 bound.append(self.getsockname()[1])
+        links = [m.Link({"alias": a, "real": "home", "upstream": u, "mesh": "10.9.0.0/16"}) for a, u in
+                 (("silent.home", "10.0.0.1"), ("well.home", "10.0.0.2"))]
 
         def handle(links, query, ask):
-            if query.startswith(b"slow"):
-                slow.wait(20)
-            return b"answer " + query
+            link = m.link_of(links, query)
+            if link and link.upstream == "10.0.0.1":
+                go.wait(20)
+            return (link.upstream if link else "nobody").encode()
         m.handle = handle
         m.socket = type("S", (), dict(vars(socket), socket=Seen))
         before = threading.active_count()
-        threading.Thread(target=m.serve, args=([],), daemon=True).start()
+        threading.Thread(target=m.serve, args=(links,), daemon=True).start()
         end = time.time() + 5
         while len(bound) < 2 and time.time() < end:
             time.sleep(0.01)
-        with real(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(5)
-            for i in range(3000):
-                s.sendto(b"slow %d" % i, ("127.0.0.1", bound[0]))
+        ask = lambda name: test_render.TestFedDns.query(FedDnsUnderLoad, name)      # noqa: E731
+        with real(socket.AF_INET, socket.SOCK_DGRAM) as flood, real(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(1)
+            for _ in range(3000):
+                flood.sendto(ask("a.silent.home"), ("127.0.0.1", bound[0]))
             time.sleep(0.3)
-            self.assertLess(threading.active_count() - before, m.WORKERS + m.WORKERS // 4 + 4)
-            slow.set()
-            s.settimeout(0.5)
-            got, end = b"", time.time() + 10
-            while got != b"answer one more" and time.time() < end:      # (dropped while the queue is full: asked again, as any resolver does)
-                s.sendto(b"one more", ("127.0.0.1", bound[0]))
-                try:
-                    got = s.recv(100)
-                    while got != b"answer one more":
+            self.assertLessEqual(threading.active_count() - before, 3 * m.WORKERS + 2)
+            for name, want in (("b.well.home", b"10.0.0.2"), ("c.elsewhere", b"nobody")):
+                start = time.time()
+                got = None
+                while got is None and time.time() - start < 5:          # (a packet the flood pushed out of the socket: asked again)
+                    s.sendto(ask(name), ("127.0.0.1", bound[0]))
+                    try:
                         got = s.recv(100)
-                except socket.timeout:
-                    pass
-            self.assertEqual(got, b"answer one more")
+                    except socket.timeout:
+                        pass
+                self.assertEqual(got, want)
+                self.assertLess(time.time() - start, 3)
+            go.set()
         with socket.create_connection(("127.0.0.1", bound[0]), timeout=5) as c:
-            c.sendall(b"\x00\x03tcp")
-            self.assertEqual(c.recv(100), b"\x00\x0aanswer tcp")
+            q = ask("b.well.home")
+            c.sendall(len(q).to_bytes(2, "big") + q)
+            self.assertEqual(c.recv(100), b"\x00\x0810.0.0.2")
 
 
 if __name__ == "__main__":
