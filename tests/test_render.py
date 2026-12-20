@@ -3912,7 +3912,7 @@ class TestFederation(unittest.TestCase):
             f.write('''#!/bin/bash
 B=%s
 case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
-a=${*#* kanidm }; echo "$a" >> $B/log
+s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
 case $a in
     "group add-members admins "*) echo "${a##* }" >> $B/admins ;;
     "group remove-members admins "*) sed -i "/^${a##* }\\$/d" $B/admins ;;
