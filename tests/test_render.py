@@ -1759,7 +1759,7 @@ esac
         stored", marked itself restored without restoring anything, and its next backup put its empty state on top."""
         script = read(self.backup_node("rs1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "listed", "snapshot_at", "freshest", "freshest_of"))
+                          for f in ("name", "listed", "snapshot_at", "freshest", "freshest_of", "silent"))
         funcs = "AFTER=0\n" + funcs
         one = '[{"time": "2026-11-10T08:00:00Z", "short_id": "aaaaaaaa"}]'
 
@@ -1768,12 +1768,12 @@ esac
                     "  case $w in away) return 1 ;; none) echo '[]' ;; some) echo '%s' ;; esac; }\n" % (a, b, one))
             prog = ("set -uo pipefail\nREPO_HOST=rs1\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\n"
                     "declare -A BULK=([vault]='') FROZEN=([vault]='/x')\n" + fake + funcs
-                    + "\nfreshest_of vault frozen $(date -d 2026-12-01 +%s%N); echo \"rc=$? away=${AWAY[*]:-}\"")
+                    + "\nfreshest_of vault frozen $(date -d 2026-12-01 +%s%N); echo \"rc=$? away=$(silent)\"")
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             return r.stdout.strip().splitlines()[-1], r.stdout
-        self.assertEqual(ask("none", "none")[0], "rc=1 away=")                    # nothing stored anywhere
+        self.assertEqual(ask("none", "none")[0], "rc=1 away=one of them")                    # nothing stored anywhere
         last, out = ask("some", "none")
-        self.assertEqual(last, "rc=0 away=")
+        self.assertEqual(last, "rc=0 away=one of them")
         self.assertIn("https://a.home aaaaaaaa", out)
         self.assertEqual(ask("away", "none")[0], "rc=2 away=a.home")             # not "nothing": it did not answer
         self.assertEqual(ask("away", "some")[0], "rc=2 away=a.home")             # the one away could hold the fresher copy
