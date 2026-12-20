@@ -1788,6 +1788,7 @@ esac
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
                           for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore", "came_back", "over", "let_up"))
+        funcs += "\nkeep_down() { :; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1798,7 +1799,7 @@ esac
             prog = ("set -uo pipefail\nDIR=%s\nREPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
                     "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
                     + funcs + "\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
-                    "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
+                    "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { [[ ${6:-} == look ]] || echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             return [x for x in r.stdout.splitlines() if x.startswith(("put ", "rc="))], r.stdout + r.stderr
         day1 = [("frozen", "2026-12-01T03:00:00.25Z", "f1"), ("bulk", "2026-12-01T03:01:00.25Z", "b1")]
@@ -1829,12 +1830,12 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "restore", "settled", "came_back", "over", "let_up"))
+                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + "\nkeep_down() { :; }\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
                     + funcs + "\nhas_mine() { :; }" + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
-                    "put_back() { echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
+                    "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
                     "systemctl() { echo \"systemctl $*\" >&2; [[ $1 != is-active ]] || echo %s; [[ $1 != stop || %s == inactive ]]; }\n"
                     "restore vault; exit $?" % (runs, runs))
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
@@ -1849,12 +1850,12 @@ esac
         """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
         newest state (a review, 18 Dec 2026). It waits until a server has its backups."""
         script = read(self.backup_node("hb3", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
-        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        held = re.search(r"^mine\(\) \{.*\}$", script, re.M).group(0) + "\n" + re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         arm = re.search(r"^    backup\) .*?;;$", script, re.S | re.M).group(0)
         for holds, want in (("[]", (1, [])), ('[{"short_id":"ab"}]', (0, ["restored", "backed up"]))):
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nHOST=hb3.home\nHAD_BACKUPS=yes\nAUTO_RESTORE=yes\nTARGETS=(https://b)\nASK_LIMIT=3m\n" % shlex.quote(d)
-                    + held + "\nname() { echo lychee; }\ntest_yield() { :; }\nrestore_all() { echo restored; touch \"$DIR/restored\"; }\nbackup() { echo 'backed up'; }\n"
+                    + held + "\nname() { echo lychee; }\ntest_yield() { :; }\ngone_apps() { :; }\nrestore_all() { echo restored; touch \"$DIR/restored\"; }\nbackup() { echo 'backed up'; }\n"
                     "restic() { case \"$*\" in *snapshots*) echo '%s' ;; esac; }\nset -- backup\ncase $1 in\n%s\nesac\n" % (holds, arm))
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             self.assertEqual((r.returncode, [x for x in r.stdout.splitlines() if not x.startswith("backup:")]), want, r.stdout + r.stderr)
@@ -1867,7 +1868,7 @@ esac
         self.assertIn("HAD_BACKUPS=no", plain)
         script = read(self.backup_node("hb2", backup={"server": "https://backup.lychee.home", "had_backups": True}), "kiwi/backup.sh")
         self.assertIn("HAD_BACKUPS=yes", script)
-        held = re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        held = re.search(r"^mine\(\) \{.*\}$", script, re.M).group(0) + "\n" + re.search(r"^held\(\) \{.*?^\}$", script, re.S | re.M).group(0)
         name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
 
         def run(had, repo, marks=()):
@@ -2407,7 +2408,7 @@ trap 'test_clean' EXIT
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)

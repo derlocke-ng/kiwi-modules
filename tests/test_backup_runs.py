@@ -170,7 +170,7 @@ class BackupRuns(unittest.TestCase):
             script = f.read()
         self.script = os.path.join(self.docker, "kiwi", "backup.sh")
         with open(self.script, "w") as f:
-            f.write(script)
+            f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from.")))
         self.parts = {}
         for line in script.splitlines():
             for kind in ("FREEZE", "FROZEN", "BULK", "SERVICES"):
