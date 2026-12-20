@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.215.0 — linked networks, sealed notes, Immich's admins
 
 - **Security, nostr-relay 1.3.0:** sealed notes to a member need no sign-in, and nothing counted them: one person could fill the relay's disk. One address may leave 300 an hour now, a member gets ten times that from all strangers together (setting: Sealed notes from strangers).
 - **Security, reverse-proxy 1.5.5:** a linked network that may not reach an app could still open that app's addresses with rules of their own (Vaultwarden's `/admin`, the hub's calendar), and one the app is shared with reached its admin area. Both are refused.
