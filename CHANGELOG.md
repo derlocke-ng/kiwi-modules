@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.213.0 — the offsite copy makes its folder itself
 
-- **backup-server 1.5.3:** the offsite copy makes its folder at a WebDAV place (`https://sd2dav.1und1.de/kiwi`) itself. Without the folder, every copy failed.
+- **backup-server 1.5.3:** the offsite copy makes its folder at a WebDAV place (an address that ends in a folder) itself. Without the folder, every copy failed.
 
 ## 0.212.0 — a machine whose VPN is down sets it up again
 
