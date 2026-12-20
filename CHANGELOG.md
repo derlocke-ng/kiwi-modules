@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Backups, a rebuilt machine:** it waits until its backups are there, however often its backup runs. It took "nothing there yet" for "restored" at the second look, and its empty apps became the newest backup. After one app was restored by hand, the others are waited for too. A second try of the automatic restore leaves alone what came back at the first.
+- **Backups, what counts as good:** a run fails, and says why, when a folder the last backup has is not there (its disk?), when a disk gives read errors, or when a database could not be stopped for its copy. Such runs counted as good.
+- **Restore, one run:** a database and its files are restored from one and the same run. Two broken runs, one with the database and the next with the files, were taken for a whole one.
+- **Restore, an app whose restore broke off stays down.** It was started on half of its data; a Nextcloud then tells every computer that the rest was deleted. Restore it again, or start it on what is there: `kiwi/backup.sh start-anyway APP`. Needs kiwi-stack 0.9.82 on a machine with docker.
+- **Copy at another place:** a store that lost more than half of a machine's backups is not followed any more: nothing is deleted there, and the copy counts as failed until somebody looked (`backup-offsite.sh fewer NAME`, when it was on purpose). What the copy deletes is kept there for 30 days, in `.gone`.
+
 ## 0.214.0 — secrets, uploads and refusals after a security scan
 
 - **Security, linked networks (vpn-server 1.7.1):** the link's private WireGuard key was in `start.sh`, which every user of the master can read. It has a file of its own now, for root only. If others can log in to your master: make a new key after the update and send your partners the new card. The VPN server restarts once.

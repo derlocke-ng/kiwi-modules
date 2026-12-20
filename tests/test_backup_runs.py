@@ -1,0 +1,445 @@
+"""The backup script, whole, against a restic made up here (the outside review of 20 Dec 2026, B1-B3, backlog 245): what counts as a
+good run, what a rebuilt machine does, and what a restore that breaks off leaves behind."""
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+
+import test_render  # noqa: E402
+from test_render import SH3  # noqa: E402
+
+# podman and systemctl as the script calls them. A server is a folder; a snapshot a JSON file with the files it holds. What a test
+# wants to go wrong lies in $FAKE/fail: "down SERVER", "backup TAG", "partial TAG TEXT", "restore TAG", "pause CONTAINER",
+# "stop SERVICE"
+FAKE = r'''#!/usr/bin/env python3
+import json, os, shutil, sys, time
+F = os.environ["FAKE"]
+def log(*a):
+    open(F + "/log", "a").write(" ".join(a) + "\n")
+def fails(*what):
+    try:
+        for line in open(F + "/fail"):
+            if line.split()[:len(what)] == list(what):
+                return line.strip()
+    except OSError:
+        pass
+    return ""
+def state(name, new=None):
+    p = F + "/containers.json"; d = json.load(open(p)) if os.path.exists(p) else {}
+    if new:
+        d[name] = new; json.dump(d, open(p, "w"))
+    return d.get(name, "running")
+me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
+if me == "systemctl":
+    verb, units = a[0], [x for x in a[1:] if not x.startswith("-")]
+    if verb == "is-active":
+        s = state(units[0][:-8]); print("active" if s != "stopped" else "inactive"); sys.exit(s == "stopped")
+    log("systemctl", *a)
+    for u in units:
+        n = u[:-8] if u.endswith(".service") else u
+        masked = os.path.exists(F + "/masked-" + n)
+        if verb == "stop" and not fails("stop", n): state(n, "stopped")
+        if verb == "start" and u.endswith(".target"):
+            for x in os.environ["STACK"].split():
+                if not os.path.exists(F + "/masked-" + x) and state(x) == "stopped": state(x, "running"); log("started", x)
+        elif verb in ("start", "restart"):
+            if masked: sys.exit("Unit %s is masked." % u)
+            state(n, "running"); log("started", n)
+        if verb == "mask": open(F + "/masked-" + n, "w").close()
+        if verb == "unmask" and masked: os.remove(F + "/masked-" + n)
+    sys.exit(0)
+if a[0] in ("pause", "unpause"):
+    if a[0] == "pause" and (fails("pause", a[1]) or state(a[1]) != "running"): sys.exit(1)
+    state(a[1], "paused" if a[0] == "pause" else "running"); sys.exit(0)
+if a[0] == "inspect":
+    s = state(a[-1]); print({"running": "running", "paused": "paused"}.get(s, "exited") if "Status" in " ".join(a) else str(s == "running").lower()); sys.exit(0)
+if a[0] == "volume":
+    sys.exit(0 if os.path.isdir(F + "/volumes/" + a[-1]) else 1)
+if a[0] == "exec":
+    print("dump"); sys.exit(0)
+assert a[0] == "run", a
+vols, i = [], 1
+while i < len(a) and "restic/restic" not in a[i]:
+    if a[i] == "-v": vols.append(a[i + 1]); i += 1
+    i += 1
+r = a[i + 1:]
+at = r.index("-r"); repo = r[at + 1]; r = r[:at] + r[at + 2:]
+for o in ("--cacert", "--cache-dir"):
+    k = r.index(o); r = r[:k] + r[k + 2:]
+r = [x for x in r if x != "--no-lock"]
+server, host = repo[len("rest:https://"):].strip("/").split("/")
+d = "%s/servers/%s/%s" % (F, server, host)
+if fails("down", server): sys.exit("restic: no answer")
+def opt(name, many=False):
+    got = [r[k + 1] for k, x in enumerate(r) if x == name]
+    return got if many else (got or [""])[-1]
+def real(path):       # where the machine keeps what is mounted there
+    for v in vols:
+        src, dst = v.split(":")[:2]
+        if path == dst or path.startswith(dst + "/"):
+            return (src if src[0] == "/" else F + "/volumes/" + src) + path[len(dst):]
+cmd = r[0] if r[0] != "--json" else r[1]
+if cmd == "cat": sys.exit(0 if os.path.isdir(d) else 1)
+if cmd == "init": os.makedirs(d, exist_ok=True); sys.exit(0)
+if cmd == "unlock": sys.exit(0)
+snaps = sorted((json.load(open(d + "/" + f)) for f in (os.listdir(d) if os.path.isdir(d) else [])), key=lambda s: (s["time"], s["n"]))
+if cmd == "backup":
+    tags = [t for x in opt("--tag", True) for t in x.split(",")]
+    if fails("backup", tags[0] + "," + tags[1]): sys.exit("restic: the server closed the connection")
+    paths, skip = [], False
+    for x in r[1:]:
+        if skip or x.startswith("--"): skip = not skip and x in ("--host", "--tag", "--time", "--exclude"); continue
+        paths.append(x)
+    files = {}
+    for p in paths:
+        for top, _d, names in os.walk(real(p)):
+            for n in names: files[p + (top + "/" + n)[len(real(p)):]] = open(top + "/" + n).read()
+    t = opt("--time")
+    stamp = t.replace(" ", "T") + "Z" if t else time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%09dZ" % (time.time_ns() % 10**9)
+    n = len(snaps) + 1; sid = "%s%06x" % (tags[1][:2].replace("fr", "fa").replace("bu", "bb"), n)
+    json.dump({"time": stamp, "tags": tags, "hostname": opt("--host"), "paths": paths, "id": sid * 8, "short_id": sid, "files": files, "n": n}, open("%s/%s" % (d, sid), "w"))
+    log("stored", tags[0] + "," + tags[1], sid)
+    why = fails("partial", tags[0] + "," + tags[1])
+    if why: sys.stderr.write("error: %s\nWarning: at least one source file could not be read\n" % " ".join(why.split()[2:])); sys.exit(3)
+    sys.exit(0)
+if cmd == "snapshots":
+    tags, host = [set(x.split(",")) for x in opt("--tag", True)], opt("--host")
+    ids = [x for x in r if any(s["short_id"] == x for s in snaps)]
+    got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] == host) and (not ids or s["short_id"] in ids)]
+    print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
+if cmd == "restore":
+    s = next(s for s in snaps if s["short_id"] == r[1])
+    bad = fails("restore", ",".join(s["tags"][:2]))
+    for v in vols:
+        src, dst = v.split(":")[:2]
+        if not dst.startswith("/restore"): continue
+        home, inner = src if src[0] == "/" else F + "/volumes/" + src, dst[len("/restore"):]
+        shutil.rmtree(home, ignore_errors=True); os.makedirs(home)
+        for p, text in s["files"].items():
+            if p.startswith(inner + "/") and not bad:
+                os.makedirs(os.path.dirname(home + p[len(inner):]), exist_ok=True); open(home + p[len(inner):], "w").write(text)
+    log("restored", s["tags"][0] + "," + s["tags"][1], s["short_id"])
+    sys.exit("restic: the server closed the connection" if bad else 0)
+sys.exit("fake restic: " + " ".join(r))
+'''
+
+
+class BackupRuns(unittest.TestCase):
+    write = test_render.TestRender.write
+    render = test_render.TestRender.render
+
+    def setUp(self):
+        test_render.TestRender.setUp(self)
+        self.fake = os.path.join(self.tmp, "fake")
+        os.makedirs(os.path.join(self.fake, "bin"))
+        for n in ("podman", "systemctl"):
+            p = os.path.join(self.fake, "bin", n)
+            with open(p, "w") as f:
+                f.write(FAKE)
+            os.chmod(p, 0o755)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def machine(self, name="sh3", modules=("vault", "paperless"), **backup):
+        """A machine's own backup script, its apps' folders with a file in each. Two apps: one with a database, one with both."""
+        self.docker = os.path.join(self.tmp, name)
+        node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
+        node.update(modules=["vpn-client", "reverse-proxy", *modules, "backup"], docker_dir=self.docker,
+                    backup=dict({"server": "https://one.home"}, **backup))
+        self.made = getattr(self, "made", 0) + 1
+        out = self.render("%s%d" % (name, self.made), dict(SH3, node=node))
+        os.makedirs(os.path.join(self.docker, "kiwi", "backup"), exist_ok=True)
+        with open(os.path.join(out, "kiwi", "backup.sh")) as f:
+            script = f.read()
+        self.script = os.path.join(self.docker, "kiwi", "backup.sh")
+        with open(self.script, "w") as f:
+            f.write(script)
+        self.parts = {}
+        for line in script.splitlines():
+            for kind in ("FREEZE", "FROZEN", "BULK", "SERVICES"):
+                if line.startswith(kind + "["):
+                    self.parts[kind, line[len(kind) + 1:line.index("]")]] = shlex.split(line.split("=", 1)[1])[0].split()
+        for (kind, _m), mounts in self.parts.items():
+            for m in mounts if kind in ("FROZEN", "BULK") else ():
+                os.makedirs(self.place(m), exist_ok=True)
+        return self
+
+    def place(self, mount):
+        src = mount.split(":")[0]
+        return src if src.startswith("/") else os.path.join(self.fake, "volumes", src)
+
+    def put(self, text, *kinds):
+        for (kind, m), mounts in self.parts.items():
+            for x in mounts if kind in (kinds or ("FROZEN", "BULK")) else ():
+                os.makedirs(self.place(x), exist_ok=True)
+                with open(os.path.join(self.place(x), "data"), "w") as f:
+                    f.write("%s of %s: %s" % (kind, m, text))
+
+    def read(self, kind, m):
+        p = os.path.join(self.place(self.parts[kind, m][0]), "data")
+        if not os.path.exists(p):
+            return None
+        with open(p) as f:
+            return f.read().split(": ")[1]
+
+    def wrong(self, *lines):
+        with open(os.path.join(self.fake, "fail"), "w") as f:
+            f.write("".join(x + "\n" for x in lines))
+
+    def run_it(self, *argv):
+        env = dict(os.environ, FAKE=self.fake, PATH=os.path.join(self.fake, "bin") + ":" + os.environ["PATH"],
+                   KIWI_RESTORING=os.path.join(self.tmp, "restoring"),
+                   STACK=" ".join(sorted({s for (k, _m), v in self.parts.items() if k == "SERVICES" for s in v})))
+        r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=env, timeout=60)
+        self.said = r.stdout + r.stderr
+        return r.returncode
+
+    def service(self):
+        """As systemd runs kn-backup.service: the condition in a process of its own, then the backup."""
+        return self.run_it("backup") if self.run_it("due") == 0 else None
+
+    def mark(self, name):
+        return os.path.exists(os.path.join(self.docker, "kiwi", "backup", name))
+
+    def rebuilt(self):
+        shutil.rmtree(os.path.join(self.docker, "kiwi", "backup"))
+        os.makedirs(os.path.join(self.docker, "kiwi", "backup"))
+
+    def stored(self):
+        d = os.path.join(self.fake, "servers")
+        return sorted(os.path.join(s, h, f) for s in (os.listdir(d) if os.path.isdir(d) else []) for h in os.listdir(os.path.join(d, s))
+                      for f in os.listdir(os.path.join(d, s, h)))
+
+    def log(self):
+        p = os.path.join(self.fake, "log")
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            return f.read().splitlines()
+
+    def test_a_backup_and_its_restore(self):
+        """The control: what is stored comes back."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertTrue(self.mark("last-success"))
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "vault", "paperless"), 0, self.said)
+        self.assertEqual({self.read(k, m) for (k, m), v in self.parts.items() if k in ("FROZEN", "BULK") and v}, {"monday"})
+
+
+    # ---- a rebuilt machine ---------------------------------------------------------------------
+    def away(self, server="one.home"):
+        os.rename(os.path.join(self.fake, "servers", server), os.path.join(self.tmp, server))
+
+    def back(self, server="one.home"):
+        shutil.rmtree(os.path.join(self.fake, "servers", server), ignore_errors=True)
+        os.rename(os.path.join(self.tmp, server), os.path.join(self.fake, "servers", server))
+
+    def test_a_rebuilt_machine_waits_for_its_backups_however_often_it_is_asked(self):
+        """Its backup server was rebuilt too and has nothing yet: the unit's condition wrote down that it waits, and the backup
+        right after, a process of its own, took that for "restore now", found nothing, called it done and stored the empty apps."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        before = self.stored()
+        self.machine(had_backups=True).rebuilt()                # (the network knows by now that it had some)
+        self.put("a fresh install")
+        self.away()
+        for _ in range(3):
+            self.assertNotEqual(self.service(), 0, self.said)
+            self.assertEqual((self.stored(), self.mark("restored"), self.mark("last-success"), self.mark("held")), ([], False, False, True))
+        self.back()                                             # the offsite copy brought them back
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual((self.read("FROZEN", "vault") or self.read("BULK", "vault"), self.mark("held")), ("monday", False))
+        self.assertGreater(len(self.stored()), len(before))     # and it goes on from there
+
+    def test_an_app_restored_by_hand_does_not_speak_for_the_others(self):
+        self.machine(restore="hold").put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        n = len(self.stored())
+        self.rebuilt()
+        self.put("a fresh install")
+        self.assertNotEqual(self.service(), 0)
+        self.assertEqual(self.run_it("restore", "vault"), 0, self.said)
+        self.assertIn("paperless", self.said)                   # still to come
+        self.assertNotEqual(self.service(), 0)
+        self.assertEqual((len(self.stored()), self.mark("held")), (n, True))
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual((self.mark("held"), self.service()), (False, 0), self.said)
+
+    def test_a_server_that_is_away_settles_nothing(self):
+        self.machine(server="", servers=["https://one.home", "https://two.home"]).put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        n = len(self.stored())
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("down two.home")
+        self.assertEqual(self.run_it("restore", "vault"), 1, self.said)     # what it holds could be newer
+        self.assertNotEqual(self.service(), 0)
+        self.assertEqual(len(self.stored()), n)
+        self.wrong()
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual(self.read("FROZEN", "paperless"), "monday")
+
+    def test_a_new_machine_and_a_new_history_begin_at_once(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        shutil.rmtree(os.path.join(self.fake, "servers"))
+        self.machine(had_backups=True).rebuilt()
+        self.put("monday")
+        self.assertNotEqual(self.service(), 0)
+        self.assertEqual(self.run_it("backup", "--new"), 0, self.said)
+        self.assertEqual((self.mark("held"), self.mark("last-success")), (False, True))
+
+    # ---- a run that is not whole ---------------------------------------------------------------
+    def test_a_disk_that_cannot_be_read_fails_the_run(self):
+        self.machine().put("monday")
+        self.wrong("partial paperless,bulk read /data/x: input/output error")
+        self.assertEqual(self.service(), 1, self.said)
+        self.assertFalse(self.mark("last-success"))
+        self.assertIn("paperless", self.said)
+        self.wrong("partial paperless,bulk lstat /data/x: no such file or directory")      # went away while it was read: as ever
+        self.assertEqual(self.service(), 0, self.said)
+
+    def test_a_folder_that_is_gone_fails_the_run_and_is_not_stored_without_it(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        n, home = len(self.stored()), self.place(self.parts["BULK", "paperless"][0])
+        os.rename(home, home + ".disk")                         # its disk is not there
+        for _ in range(2):                                      # nor at the try an hour later
+            self.assertEqual(self.run_it("backup"), 1, self.said)
+            self.assertIn(home, self.said)
+        self.assertFalse([x for x in self.log() if x.startswith("stored paperless,bulk")][1:])
+        os.rename(home + ".disk", home)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertGreater(len(self.stored()), n)
+
+    def test_a_folder_that_never_was_is_only_said(self):
+        self.machine().put("monday")
+        shutil.rmtree(self.place(self.parts["BULK", "paperless"][-1]))
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertIn("is missing, left out", self.said)
+
+    def test_a_database_that_cannot_be_stopped_is_not_stored_while_it_writes(self):
+        self.machine().put("monday")
+        self.wrong("pause " + self.parts["FREEZE", "paperless"][0])
+        self.assertEqual(self.service(), 1, self.said)
+        self.assertFalse([x for x in self.log() if x.startswith("stored paperless,frozen")])
+
+    def test_two_broken_runs_are_not_one_whole_run(self):
+        """Run A stored the database and not the files, run B the files and not the database: a restore called them one run."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)                          # a whole one, older
+        self.put("tuesday")
+        self.wrong("backup paperless,bulk")
+        time.sleep(1.1)                                                         # (a run is known by its second)
+        self.assertEqual(self.run_it("backup"), 1)
+        self.put("wednesday")
+        self.wrong("backup paperless,frozen")
+        time.sleep(1.1)
+        self.assertEqual(self.run_it("backup"), 1)
+        self.wrong()
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"), self.said)
+
+    def test_runs_from_before_are_paired_as_they_were(self):
+        """Snapshots from before this version carry the moment each part was read: they go on being found."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        d = os.path.join(self.fake, "servers", "one.home", "sh3.home")
+        for i, f in enumerate(sorted(os.listdir(d), key=lambda f: f[2:])):
+            with open(os.path.join(d, f)) as fh:
+                snap = json.load(fh)
+            snap["time"] = "2026-12-01T03:00:%02d.123456789Z" % i
+            with open(os.path.join(d, f), "w") as fh:
+                json.dump(snap, fh)
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertIn("of one run", self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"))
+
+    # ---- a restore that breaks off -------------------------------------------------------------
+    def test_an_app_whose_restore_broke_off_stays_down(self):
+        """Half of its files there and started again, a Nextcloud tells every computer that the rest was deleted."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        mine, others = self.parts["SERVICES", "paperless"], self.parts["SERVICES", "vault"]
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "vault", "paperless"), 1, self.said)
+        up = [x.split()[1] for x in self.log() if x.startswith("started ")]
+        self.assertEqual([s for s in mine if s in up], [], self.said)
+        self.assertEqual([s for s in others if s not in up], [])
+        self.assertTrue(self.mark("not-back/paperless"))
+        self.assertEqual(self.run_it("backup"), 1, self.said)                   # and its half is not stored over the good ones
+        self.assertFalse([x for x in self.log() if x.startswith("stored paperless")][2:])
+        self.wrong()
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)     # tried again: back, and up
+        up = [x.split()[1] for x in self.log() if x.startswith("started ")]
+        self.assertEqual([s for s in mine if s not in up], [])
+        self.assertEqual((self.mark("not-back/paperless"), self.run_it("backup")), (False, 0), self.said)
+
+    def test_a_second_try_leaves_alone_what_came_back_at_the_first(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.service(), 1, self.said)
+        self.assertEqual(self.read("FROZEN", "vault"), "monday")
+        self.put("used since")                                  # vault is up, and somebody works with it
+        self.wrong()
+        self.assertEqual(self.service(), 0, self.said)          # an hour later
+        self.assertEqual((self.read("FROZEN", "vault"), self.read("BULK", "paperless")), ("used since", "monday"), self.said)
+
+    def test_a_restore_that_did_not_begin_changes_nothing(self):
+        """The server is asked what the snapshot holds and does not answer: nothing was touched, the app starts as it was."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.put("tuesday")
+        for f in os.listdir(os.path.join(self.fake, "servers", "one.home", "sh3.home")):
+            p = os.path.join(self.fake, "servers", "one.home", "sh3.home", f)
+            with open(p) as fh:
+                snap = json.load(fh)
+            snap["paths"] = ["/somewhere/else"]
+            with open(p, "w") as fh:
+                json.dump(snap, fh)
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.mark("not-back/paperless")), ("tuesday", False))
+        up = [x.split()[1] for x in self.log() if x.startswith("started ")]
+        self.assertEqual([s for s in self.parts["SERVICES", "paperless"] if s not in up], [])
+
+    def test_an_app_that_left_while_it_was_kept_down_leaves_nothing_behind(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1)
+        self.assertTrue(os.path.exists(os.path.join(self.fake, "masked-kn-paperless")))
+        self.wrong()
+        with open(self.script) as f:
+            gone = "\n".join(x for x in f.read().splitlines() if "[paperless]=" not in x).replace("MODULES=(reverse-proxy vault paperless)", "MODULES=(reverse-proxy vault)")
+        with open(self.script, "w") as f:
+            f.write(gone)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "masked-kn-paperless")))
+
+    def test_a_person_may_start_it_all_the_same(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1)
+        self.assertEqual(self.run_it("start-anyway", "paperless"), 0, self.said)
+        up = [x.split()[1] for x in self.log() if x.startswith("started ")]
+        self.assertEqual([s for s in self.parts["SERVICES", "paperless"] if s not in up], [])
+        self.assertFalse(self.mark("not-back/paperless"))
+
+
+if __name__ == "__main__":
+    unittest.main()
