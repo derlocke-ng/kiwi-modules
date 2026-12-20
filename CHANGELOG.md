@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.216.0 — backups that are whole, restores that cannot lose data
 
 - **Backups, a rebuilt machine:** it waits until its backups are there, however often its backup runs. It took "nothing there yet" for "restored" at the second look, and its empty apps became the newest backup. After one app was restored by hand, the others are waited for too. An app that moved here, came back already, or was started anyway is not overwritten by the automatic restore. A machine whose first backup was not whole no longer takes itself for a rebuilt one.
 - **Backups, what counts as good:** a run fails, and says why, when a folder is gone or empty that has something in the last backup (its disk?), when a disk gives read errors, or when a database could not be stopped for its copy. Such runs counted as good. Emptied on purpose: `kiwi/backup.sh emptied APP`.
