@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Security, nostr-relay 1.3.0:** sealed notes to a member need no sign-in, and nothing counted them: one person could fill the relay's disk. One address may leave 300 an hour now, a member gets ten times that from all strangers together (setting: Sealed notes from strangers).
+- **Security, reverse-proxy 1.5.5:** a linked network that may not reach an app could still open that app's addresses with rules of their own (Vaultwarden's `/admin`, the hub's calendar), and one the app is shared with reached its admin area. Both are refused.
+- **Linked networks' names (vpn-server 1.7.2):** each partner has workers of its own, so one that does not answer holds up nobody else's names.
+- **Security, immich 1.4.0:** a new Immich has its admin from the start (`admin@` and its name, the password under Logins). Until now whoever opened it first became the admin. An Immich you have already keeps its admin.
+- **Security, accounts 1.5.0:** who is taken out of `admins` is no admin in Immich any more from their next login there. Immich changes a role only when it is told one.
+
 ## 0.214.0 — secrets, uploads and refusals after a security scan
 
 - **Security, linked networks (vpn-server 1.7.1):** the link's private WireGuard key was in `start.sh`, which every user of the master can read. It has a file of its own now, for root only. If others can log in to your master: make a new key after the update and send your partners the new card. The VPN server restarts once.
