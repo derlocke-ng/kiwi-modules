@@ -1065,6 +1065,19 @@ class TestRender(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("HUB_REGISTER_POW=17", f.read())
 
+    def test_a_bundle_says_what_is_each_apps(self):
+        """An app whose backup fails stays as it is while the rest of an apply goes on (kiwi-stack): which containers, files and
+        host units are its own. Every file of the bundle but the shared ones is somebody's, and nobody else's."""
+        for name, data in MACHINES.items():
+            out = self.render("apps-" + name, data)
+            said = read(out, "stack.sh")
+            said = {k: re.findall(r"'([^']*)'", v) for k, v in re.findall(r"^KS_STACK_([A-Z]+)=\((.*)\)$", said, re.M)}
+            apps = {x.split("|")[0]: [y.split() for y in x.split("|")[1:]] for x in said["APPS"]}
+            self.assertEqual(sorted(s for a in apps.values() for s in a[0]), sorted(said["SERVICES"]), name)
+            self.assertEqual(sorted(f for a in apps.values() for f in a[1]),
+                             sorted({f.rsplit(":", 1)[0] for f in said["FILES"]} - {"docker-compose.yml", "kiwi/ca/kiwiCA.crt"}), name)
+            self.assertEqual(sorted(u for a in apps.values() for u in a[2]), sorted(said["UNITS"]), name)
+
     def test_too_much_work_is_refused(self):
         master = dict(MACHINES["hub1"]["master"])
         master["nostr-relay"] = dict(master["nostr-relay"], register_pow=64)
