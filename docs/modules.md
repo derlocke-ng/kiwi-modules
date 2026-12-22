@@ -90,7 +90,7 @@ than before.
 |---|---|---|
 | `dns.query_days` | Pi-hole's query log: which device asked for which name. Its table of devices: address, MAC address and host name. Under 6 days, Pi-hole's text log is not written at all, neither the queries nor, with DHCP on, the leases, because Pi-hole keeps that file about six days by itself. | 91 days, Pi-hole's own default |
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
-| `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, and its own log. An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log |
+| `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, its own log, and the copy of sshd's log it reads (looked at once a day, so up to a day longer). An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log, a day of sshd's |
 
 ## A hub
 
