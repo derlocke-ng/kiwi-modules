@@ -2986,6 +2986,8 @@ trap 'test_clean' EXIT
                     return
                 with conn, contextlib.suppress(OSError):
                     q = conn.recv(512)
+                    if not q:                       # only whether the port is open: no question, so nothing in Pi-hole's log
+                        continue
                     asked.append(q)
                     looks = read(t, "log").count("look") if os.path.exists(os.path.join(t, "log")) else 0
                     state = plan[me][min(looks, len(plan[me]) - 1)]
@@ -2998,7 +3000,10 @@ trap 'test_clean' EXIT
         write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
         for name, body in {
                 "ip": 'case "$*" in *route*mesh-a) echo "127.10.0.0/16 scope link" ;; *route*mesh-b) echo "127.11.0.0/16 scope link" ;; esac',
-                "ping": "exit 0", "networkctl": "exit 0",
+                # a master that is about to stop answers no ping, as one that is gone
+                "ping": 'p=$T/plan.${@: -1}; n=$(grep -c look "$T/log" 2>/dev/null); m=$(wc -l < "$p"); n=$((${n:-0} + 1)); '
+                        '[ "$(sed -n "$(( n < m ? n : m ))p" "$p")" = here ]',
+                "networkctl": "exit 0",
                 "nft": 'case $1 in -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; *) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"',
                 "sleep": 'echo look >> "$T/log"; [ "$(grep -c look "$T/log")" -lt "$LOOKS" ] || kill $PPID'}.items():
             write("bin/" + name, "#!/bin/bash\n" + body + "\n")
@@ -3007,12 +3012,17 @@ trap 'test_clean' EXIT
         def watch(looks):
             if os.path.exists(os.path.join(t, "log")):
                 os.remove(os.path.join(t, "log"))
+            for ip, states in plan.items():
+                write("plan." + ip, "".join(x + "\n" for x in states))
             r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, LOOKS=str(looks),
                                         KIWI_MESH_NETWORKD=os.path.join(t, "network"), KIWI_MESH_SYS=os.path.join(t, "sys"),
                                         KIWI_MESH_NAMES=os.path.join(t, "names.conf"), KIWI_MESH_DNS_PORT=str(port)))
             self.assertEqual(r.stderr, "")
             return read(t, "log").splitlines(), r.stdout
+        plan = {A: ["here"], B: ["here"]}
+        self.assertEqual(watch(3)[0], ["look"] * 3)
+        self.assertEqual(asked, [])             # both are well: not one question (91 days in Pi-hole's log each, 22 Dec 2026)
         to_b, to_a = ("ip daddr %s udp dport 53 dnat to %s;" % x for x in ((A, B), (B, A)))
         plan = {A: ["leaves", "leaves", "gone", "gone", "here"], B: ["here"]}
         did, said = watch(6)
