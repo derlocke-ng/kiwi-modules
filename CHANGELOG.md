@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.220.0 — A backup before a new version; Immich 4 with a way back; a spare control node's app
 
 - **Accounts 1.7.0, a user name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People change it themselves only with `self_rename` on now. Their display name stays theirs: Kanidm has one rule for both, so it has a page of its own, `https://<accounts name>/display-name`, also in each person's list of apps. The sign-up page's container serves it (kiwi-server's control image) and runs without a sign-up page too.
 - **Accounts, the name of a deleted account stays noted:** `accounts.sh create` says until when a name was in use, for kiwi-server to warn; `accounts.sh forget NAME` takes the note out again, when no app keeps anything of that person. It is noted before the account goes, and the sign-up page only reads the notes.

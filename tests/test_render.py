@@ -1078,6 +1078,13 @@ class TestRender(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("HUB_REGISTER_POW=17", f.read())
 
+    def test_a_hub_reads_unsigned_notes_unless_it_is_told_not_to(self):
+        for on in (False, True):
+            hub = dict(MACHINES["hub1"]["master"].get("hub") or {}, **({"require_signed": True} if on else {}))
+            m = dict(MACHINES["hub1"], master=dict(MACHINES["hub1"]["master"], hub=hub))
+            env = yaml.safe_load(read(self.render("signed-%s" % on, m), "docker-compose.yml"))["services"]["km-hub"]["environment"]
+            self.assertEqual([e for e in env if "SIGNED" in e], ["HUB_REQUIRE_SIGNED=true"] if on else [])
+
     def test_too_much_work_is_refused(self):
         master = dict(MACHINES["hub1"]["master"])
         master["nostr-relay"] = dict(master["nostr-relay"], register_pow=64)
