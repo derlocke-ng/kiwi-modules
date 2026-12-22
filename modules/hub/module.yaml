@@ -124,7 +124,7 @@ settings:
   - key: require_signed
     type: bool
     label: Signed notes only
-    help: "On: a note from someone who signs with a post-quantum key is dropped when it comes unsigned, not only marked. For a hub whose people run 0.34 or newer on every device. Off by default."
+    help: "On: an unsigned note from someone who signs is dropped, not only marked. For a hub whose people all run 0.34 or later."
     default: false
   - key: public_relays
     type: list
@@ -163,4 +163,4 @@ settings:
     group: Advanced
     label: Image
     help: "A distribution built with kiwi-framework's container/Dockerfile. Armory's is the default, pinned by its digest; a fork publishes its own. The default is pinned and moves with each kiwi-modules release: Update network brings it."
-    default: ghcr.io/derlocke-ng/armory:latest@sha256:9174c8197fc95b8e38ff5bdc8d11a56e30d7c3819cb6f2909832feb3d3e03c58
+    default: ghcr.io/derlocke-ng/armory:latest@sha256:60c81976ad2602de2739b14cfaf0dadd5de372d2992b6fa3683cdfd37bbc3f4f
