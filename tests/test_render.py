@@ -607,6 +607,8 @@ class TestRender(unittest.TestCase):
                     modes.append("%s:%04o" % (rel, os.stat(p).st_mode & 0o777))
         with open(os.path.join(gdir, "meta.txt")) as f:
             self.assertEqual("modes: " + " ".join(sorted(modes)), f.readline().strip())
+            dirs = re.search(r"^KS_STACK_DIRS=\((.*)\)$", read(out, "stack.sh"), re.M).group(1)
+            self.assertEqual("dirs: " + " ".join(re.findall(r"'([^']*)'", dirs)), f.readline().strip())   # (kiwi-server's test reads it)
 
     def test_the_manifest_names_the_seed_this_one_replaced(self):
         from unittest import mock
@@ -1077,6 +1079,13 @@ class TestRender(unittest.TestCase):
         out, _conf = self.relay_files("hub13", register_pow=17)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("HUB_REGISTER_POW=17", f.read())
+
+    def test_a_hub_reads_unsigned_notes_unless_it_is_told_not_to(self):
+        for on in (False, True):
+            hub = dict(MACHINES["hub1"]["master"].get("hub") or {}, **({"require_signed": True} if on else {}))
+            m = dict(MACHINES["hub1"], master=dict(MACHINES["hub1"]["master"], hub=hub))
+            env = yaml.safe_load(read(self.render("signed-%s" % on, m), "docker-compose.yml"))["services"]["km-hub"]["environment"]
+            self.assertEqual([e for e in env if "SIGNED" in e], ["HUB_REQUIRE_SIGNED=true"] if on else [])
 
     def test_too_much_work_is_refused(self):
         master = dict(MACHINES["hub1"]["master"])
@@ -1703,6 +1712,8 @@ esac
         for script in ("cloud-accounts.sh", "cloud-retention.sh"):
             self.assertIn("occ_set() { flock -w 600 /run/kn-cloud-config.lock ", read(out, "kiwi/" + script), script)
         self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
+        # a person is their account's id there: a name can change, or be somebody else's next
+        self.assertIn("--mapping-uid=sub --mapping-display-name=name", read(out, "kiwi/cloud-accounts.sh"))
         self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
     def test_without_shared_folders_there_is_no_unit(self):
@@ -4151,7 +4162,7 @@ class TestFederation(unittest.TestCase):
         r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "accounts-public.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
-        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "forget", "update", "disable|enable", "oauth", "setup"})
+        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup"})
         self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group"})
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
@@ -4283,7 +4294,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins3", "admins2"))
+            f.write(was.replace("admins4", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
@@ -4375,12 +4386,12 @@ esac
 people=%s/people; log=%s/log
 case "$*" in
     *recover-account*) echo '{"new_password": "x"}' ;;
-    *"person get "*) grep -qx "${*: -1}" "$people" && echo "name: ${*: -1}" ;;
+    *"person get "*) p=${*: -1}; grep -qx "$p" "$people" && { [ -s "$people.$p" ] || cat /proc/sys/kernel/random/uuid > "$people.$p"; echo "name: $p"; echo "uuid: $(cat "$people.$p")"; } ;;
     *"person delete "*)
         grep -qx "${*: -1}" "$people" || { echo "no such entry"; exit 1; }
         echo "delete ${*: -1} noted: $(grep -c "^${*: -1} " %s)" >> "$log"
         [ ! -e %s/cut ] || kill -9 0
-        sed -i "/^${*: -1}$/d" "$people"; echo "Successfully deleted" ;;
+        sed -i "/^${*: -1}$/d" "$people"; rm -f "$people.${*: -1}"; echo "Successfully deleted" ;;
     *"person create "*) grep -oP "person create \\K[^ ]+" <<< "$*" >> "$people" ;;
     *create-reset-token*) echo "token=abc-1" ;;
 esac
@@ -4399,16 +4410,21 @@ esac
 
         def notes():
             with open(noted) as f:
-                return f.read()
+                return re.sub(r" [0-9a-f-]{36}(?=\n)", "", f.read())        # (each line ends with the account's id)
         self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
         run("delete", "gone", code=3)                       # no such account: nothing is noted
         self.assertFalse(os.path.exists(noted))
         run("delete", "mira"); run("delete", "mira-b"); run("create", "mira", "Mira B"); run("delete", "mira")
         today = time.strftime("%Y-%m-%d", time.gmtime())
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        # both who were called mira, by their ids: the apps' data of each is found by it
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
+        earlier = run("earlier", "mira")["earlier"]
+        self.assertEqual([x["until"] for x in earlier], [today, today])
+        self.assertEqual(len({x["id"] for x in earlier}), 2)
+        self.assertEqual(run("earlier", "mir"), {"name": "mir", "earlier": []})
         self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
         run("delete", "mira", code=3)                       # gone already: its note stays
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
         self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
         self.assertEqual(run("create", "mir")["used"], "")
         run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
@@ -4426,7 +4442,7 @@ esac
             run("forget", name)
         self.assertEqual(os.path.getsize(noted), 0)
         with open(os.path.join(base, "log")) as f:
-            self.assertEqual({line.split(": ")[1].strip() for line in f}, {"1"})
+            self.assertNotIn("0", {line.split(": ")[1].strip() for line in f})
         # the note cannot be written: the account stays
         os.remove(noted); os.mkdir(noted)
         run("delete", "mir", code=4)
@@ -4485,6 +4501,11 @@ esac
             self.assertIn("system oauth2 update-claim-map %s immich_role admins admin" % c, cmds)
             self.assertIn("system oauth2 update-claim-map-join %s immich_role ssv" % c, cmds)
             self.assertIn("system oauth2 update-claim-map %s immich_role kiwi_not_admin user" % c, cmds)
+            # a claim that is only there for the admins says nothing of the others, and an app may leave them as they are:
+            # each one has a word for who is no admin (Nextcloud's user_oidc does nothing without it)
+            of = {g: {x.split()[4] for x in cmds if x.startswith("system oauth2 update-claim-map %s " % c) and x.split()[5] == g}
+                  for g in ("admins", "kiwi_not_admin")}
+            self.assertEqual(of["admins"], of["kiwi_not_admin"])
         self.assertIn("system oauth2 create immich-sh3 Immich on sh3 https://immich.sh3.home", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/auth/login", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/api/oauth/mobile-redirect", cmds)
