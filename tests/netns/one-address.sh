@@ -321,6 +321,18 @@ is "$(get x 10.8.0.6 8000 1 | cut -d' ' -f1)" same "and reads from it"
 for i in a b; do at x ip link delete kiwi-mesh-$i; done                      # a power cut: nothing of the interfaces is left
 boot x
 is "$(until_dev x 10.8.0.6 kiwi-mesh-site 8 | grep -c never)" 0 "started again, x has y directly from the file on its disk (0: yes)"
+# x gets a new WireGuard key (the same address): the masters and its neighbours are told, its config has it, an apply runs mesh.sh
+old=${P[x]}; K[x]=$(wg genkey); P[x]=$(wg pubkey <<<"${K[x]}")
+for m in a b; do
+    at $m wg set wg0 peer "$old" remove; at $m wg set wg0 peer "${P[x]}" allowed-ips "${VPN[x]}/32"
+    sed -i "s|^PrivateKey = .*|PrivateKey = ${K[x]}|" "$W/x/out/kiwi/mesh/$m.conf"
+done
+neighbours y x z; neighbours z x y
+run x bash "$W/x/out/kiwi/mesh.sh" >> "$W/x/mesh.log" 2>&1 || no "x: mesh.sh failed with its new key: $(tail -n 2 "$W/x/mesh.log")"
+for i in $(seq 1 25); do [ "$(at x wg show kiwi-mesh-site public-key 2>/dev/null)" = "${P[x]}" ] && break; sleep 1; done
+under "$i" 13 "its new key is on the direct connection after, s"
+is "$(until_dev x 10.8.0.6 kiwi-mesh-site 15 | grep -c never)$(until_dev y 10.8.0.5 kiwi-mesh-site 15 | grep -c never)" 00 "x and y are direct again (00: yes)"
+is "$(get y 10.8.0.5 8000 1 | cut -d' ' -f1)" same "y reads from x"
 printf 'y %s\nz %s %s 10.8.0.7 192.168.1.22:51830\nq not-a-key x 10.8.0.99 1.2.3.4:5\n' "${P[y]}" "${P[z]}" "$(pair x z)" > "$W/x/peers"
 sleep 3
 is "$(dev_to x 10.8.0.7)" kiwi-mesh-site "a file with a torn line and a wrong one: the whole lines still count (z)"

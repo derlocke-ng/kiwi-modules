@@ -159,9 +159,12 @@ N
         # its other cards (the main run's nftables table): without it a stranger on the LAN could send as a neighbour
         [ -n "$DIRECT" ] && command -v nft >/dev/null 2>&1 && nft list table inet kiwi_mesh >/dev/null 2>&1
     }
-    site_mtu=1280; why=''
+    own_key() { cat "$net/kiwi-mesh-a.key" 2>/dev/null || cat "$net/kiwi-mesh-b.key" 2>/dev/null || true; }     # this machine's WireGuard key
+    site_mtu=1280; why=''; keyed=''; key_now=''
     site_up() {     # the interface with this machine's WireGuard key, its VPN address and its check address. 1: not made ($why)
         local k='' x m
+        # (a machine's key can be another one meanwhile: the interface is made anew with it, as the masters' are)
+        if [ -n "$keyed" ] && [ "$keyed" != "$key_now" ]; then site_down; fi
         if ip link show "$SITE" >/dev/null 2>&1; then return 0; fi
         if ! able; then why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"; return 1; fi
         for x in a b; do if [ -s "$net/kiwi-mesh-$x.key" ]; then k=$net/kiwi-mesh-$x.key; break; fi; done
@@ -178,7 +181,7 @@ N
                 && ip addr add "$own/32" dev "$SITE" 2>/dev/null \
                 && ip -6 addr add "$(check_of "$own")/64" dev "$SITE" nodad 2>/dev/null \
                 && ip link set "$SITE" mtu "$site_mtu" up 2>/dev/null; then
-            loose "$SITE"; return 0
+            loose "$SITE"; keyed=$key_now; return 0
         fi
         why="its kernel took no IPv6 address for the check, or the port $SITE_PORT is taken"
         ip link delete "$SITE" 2>/dev/null || true
@@ -204,7 +207,7 @@ N
         local -A seen=()
         sum=none
         if [ -n "$DIRECT" ] && [ -s "$near" ]; then sum=$(sha256sum < "$near" 2>/dev/null) || sum=none; fi
-        [ "$sum" = none ] || sum="$sum ${can:-0}"      # (looked at again when the rule below comes or goes)
+        [ "$sum" = none ] || sum="$sum ${can:-0} $key_now"     # (looked at again when the rule below comes or goes, or its key changes)
         [ "$sum" != "$near_sum" ] || return 0
         near_sum=$sum
         if [ "$sum" = none ]; then
@@ -272,7 +275,7 @@ N
     while :; do
         began=${EPOCHREALTIME/[.,]/}
         if [ -z "$own" ]; then own=$(address) || own=''; fi
-        if (( tick % every == 0 )); then if able; then can=1; else can=''; fi; fi
+        if (( tick % every == 0 )); then if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum); fi
         neighbours
         # ---- one packet to each master and each neighbour, all at once ----
         pids=(); who=()
@@ -380,8 +383,10 @@ one() {     # LETTER
     routes+=$(printf '\n[Route]\nDestination=%s\nTable=128\nMetric=%s' "$subnet" "${METRIC[$1]}")
     if [ "$1" = a ]; then routes+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
 {% endif %}
-    printf '%s' "$key" | put "$net/$ifc.key" 0640 systemd-network
-    if [ -n "$psk" ]; then printf '%s' "$psk" | put "$net/$ifc.psk" 0640 systemd-network; else rm -f "$net/$ifc.psk"; fi
+    local was=$changed; changed=0
+    # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
+    put "$net/$ifc.key" 0640 systemd-network < <(printf '%s' "$key")
+    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk"); else rm -f "$net/$ifc.psk"; fi
     put "$net/50-$ifc.netdev" 0640 systemd-network <<N
 [NetDev]
 Name=$ifc
@@ -398,6 +403,9 @@ Endpoint=$ep
 AllowedIPs=$allowed{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
+    # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
+    if [ "$changed" = 1 ] && [ -e "${KIWI_MESH_SYS:-/sys/class/net}/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
+    [ "$was" = 0 ] || changed=1
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc
