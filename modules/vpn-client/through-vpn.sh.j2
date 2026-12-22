@@ -34,7 +34,10 @@ closed() { # no way out but the VPN client's: needs neither it nor the stack's n
     have=" $(ip rule show pref "$PREF" | sed -n 's/.*from \([0-9.]*\) .*/\1/p' | tr '\n' ' ')"
     for a in "${APPS[@]}"; do [[ $have == *" $a "* ]] || ip rule add pref "$PREF" from "$a" lookup "$TABLE" || return 1; done
     for a in $have; do [[ " ${APPS[*]} " == *" $a "* ]] || ip rule del pref "$PREF" from "$a"; done
-    ip rule show pref $((PREF - 1)) | grep -q . || ip rule add pref $((PREF - 1)) from "$SUBNET" fwmark "$REPLY" lookup main
+    if ! ip rule show pref $((PREF - 1)) | grep -q "from $SUBNET "; then
+        while ip rule del pref $((PREF - 1)) 2>/dev/null; do :; done            # (of a stack network it had before)
+        ip rule add pref $((PREF - 1)) from "$SUBNET" fwmark "$REPLY" lookup main
+    fi
     put mangle PREROUTING -s "$SUBNET" -m conntrack --ctdir REPLY -j MARK --set-xmark "$REPLY"
     unhook mangle FORWARD "${APPS[@]}"
 }

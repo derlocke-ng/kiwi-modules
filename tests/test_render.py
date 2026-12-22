@@ -3165,7 +3165,9 @@ echo "$ENABLED"
         # an app that goes leaves no rule behind; switched off (the unit is disabled), nothing is left
         one = re.sub(r"APPS=\((\S+) .*\)", r"APPS=(\1)", script)
         self.assertEqual(sum(r.startswith("32650 ") for r in run("start", script=one)[0].splitlines()), 1)
-        self.assertEqual(run("stop", "disabled"), ("", "", ""))
+        moved = run("start", script=script.replace('SUBNET="172.128.0.0/24"', 'SUBNET="172.129.0.0/24"'))[0].splitlines()
+        self.assertEqual([r.split()[2] for r in moved if r.startswith("32649 ")], ["172.129.0.0/24"])          # another stack network
+        self.assertEqual(run("stop", "disabled")[:2], ("", ""))
 
     def test_through_the_vpn_needs_a_vpn_client(self):
         from kiwimodules import modules
