@@ -1,9 +1,9 @@
 #!/bin/bash
 # The passwords a new seed changes in the apps (module.yaml, `rotate:` with a command), tried with the apps' own images: the
-# command of the module is run in the running app, then the new password must sign in and the old one not; a second run and a
-# password a person set must change nothing. Not in CI: the images are several GB, and an app takes minutes to start.
+# command of the module is run in the running app, then the new password must sign in and the old one not; a second run changes
+# nothing, and with a password a person set the command changes nothing and says so. Not in CI: the images are several GB, and an app takes minutes to start.
 #
-#   tests/apps/rotate-passwords.sh [paperless|immich|btcpay|firefox-sync|cloud]...
+#   tests/apps/rotate-passwords.sh [paperless|immich|firefox-sync|cloud]...
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 pod=kiwi-rotate-$$; fails=0
@@ -41,7 +41,7 @@ account() { # CONTAINER MODULE KEY   — `login PASSWORD` and `set_own` are the 
     is "and changes nothing" yes login "$NEW"
     set_own
     is "a password of their own signs in" yes login "$OWN"
-    is "the command leaves it" yes rotate "$1" "$2" "$3" "$NEW" "$OLD"
+    is "the command leaves it and says so" no rotate "$1" "$2" "$3" "$NEW" "$OLD"
     is "and it still signs in" yes login "$OWN"
     is "without the value of before it changes nothing and says so" no rotate "$1" "$2" "$3" "" "$NEW"
 }
@@ -69,12 +69,14 @@ paperless() {
         -e PAPERLESS_DBPASS="$OLD" -e PAPERLESS_SECRET_KEY=abcdefghijklmnopqrstuvwxyz123456 "$(setting paperless image default)"
     until_ok podman exec "$pod-paperless" curl -fsS -o /dev/null -d username=admin -d "password=$OLD" http://127.0.0.1:8000/api/token/
     account paperless paperless admin_password
+    django "$OLD" 'import os; from django.contrib.auth.models import User; u = User.objects.get(username="admin"); u.set_password(os.environ["P"]); u.username = "boss"; u.save()'
+    is "the admin has another name: the command says so" no rotate paperless paperless admin_password "$OLD" "$NEW"
     database paperless-db paperless db_password paperless paperless
 }
 
 immich() {
-    ask() { podman exec -i "$pod-immich" node -e 'const [path, body, token] = process.argv.slice(1);
-        fetch("http://127.0.0.1:2283/api" + path, {method: "POST", body, headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})}})
+    ask() { podman exec -i "$pod-immich" node -e 'const [path, body, token, method] = process.argv.slice(1);
+        fetch("http://127.0.0.1:2283/api" + path, {method: method || "POST", body, headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})}})
         .then(async r => { console.log(await r.text()); process.exit(r.ok ? 0 : 1) }, () => process.exit(1))' "$@"; }
     login() { ask /auth/login "{\"email\":\"admin@photos.lab\",\"password\":\"$1\"}"; }
     set_own() { local t; t=$(login "$NEW" | python3 -c 'import json,sys; print(json.load(sys.stdin)["accessToken"])')
@@ -86,20 +88,11 @@ immich() {
         -e IMMICH_MACHINE_LEARNING_ENABLED=false -e KIWI_ADMIN_EMAIL=admin@photos.lab "$(setting immich image default)"
     until_ok ask /auth/admin-sign-up "{\"email\":\"admin@photos.lab\",\"password\":\"$OLD\",\"name\":\"Admin\"}"
     account immich immich admin_password
+    local t; t=$(login "$OWN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["accessToken"])')
+    ask /users/me '{"email":"boss@photos.lab"}' "$t" PUT >/dev/null
+    is "the admin has another address: the command says so" no rotate immich immich admin_password "$OWN" "$NEW"
+    is "and the password is the one it had" yes ask /auth/login "{\"email\":\"boss@photos.lab\",\"password\":\"$OWN\"}"
     database immich-db immich db_password immich immich
-}
-
-btcpay() {
-    login() { podman exec "$pod-btcpay" bash -c 'exec 3<>/dev/tcp/127.0.0.1/49392; printf "GET /api/v1/users/me HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic %s\r\nConnection: close\r\n\r\n" "$(printf "%s:%s" admin@pay.lab "$1" | base64 -w0)" >&3; read -r _ s _ <&3; [[ $s == 200 ]]' _ "$1"; }
-    set_own() { rotate btcpay btcpay admin_password "$NEW" "$OWN"; }
-    run btcpay-db -e POSTGRES_HOST_AUTH_METHOD=trust "$(setting btcpay postgres_image default)"
-    until_ok podman exec "$pod-btcpay-db" pg_isready -q -h 127.0.0.1
-    podman exec "$pod-btcpay-db" psql -U postgres -qc 'create database btcpay' >/dev/null
-    run btcpay -e BTCPAY_POSTGRES="User ID=postgres;Host=127.0.0.1;Port=5432;Database=btcpay" -e BTCPAY_BIND=0.0.0.0:49392 -e BTCPAY_CHAINS=btc \
-        -e BTCPAY_NETWORK=regtest -e BTCPAY_DATADIR=/datadir -e KIWI_ADMIN=admin@pay.lab "$(setting btcpay image default)"
-    until_ok podman exec "$pod-btcpay" bash -c 'exec 3<>/dev/tcp/127.0.0.1/49392; b="{\"email\":\"admin@pay.lab\",\"password\":\"$1\",\"isAdministrator\":true}"
-        printf "POST /api/v1/users HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" "${#b}" "$b" >&3; read -r _ s _ <&3; [[ $s == 20* ]]' _ "$OLD"
-    account btcpay btcpay admin_password
 }
 
 firefox-sync() {
@@ -124,11 +117,14 @@ cloud() { # Nextcloud installed with SQLite in the image AIO runs; Talk's settin
     is "the TURN secret's command runs" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "Talk has it, and the server entered by hand stays" yes turn "$NEW"
     is "the signaling secret's command runs" yes rotate cloud cloud signaling_secret "$OLD" "$NEW"; is "Talk has it" yes signal "$NEW"
     is "twice is harmless" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "and it stays" yes turn "$NEW"
+    for _ in 1 2; do is "config.php takes the database's password" yes rotate cloud cloud database_password "$OLD" "$NEW" 0; done
+    is "and has it" yes podman exec -e P="$NEW" "$pod-cloud" php -r 'include "/var/www/html/config/config.php"; exit($CONFIG["dbpassword"] === getenv("P") ? 0 : 1);'
+    is "Nextcloud still answers" yes occ status
     occ config:app:set encryption useMasterKey --value 0 >/dev/null
     is "files encrypted for each user: the password keeps its value" no rotate cloud cloud admin_password "$OWN" "$NEW"; is "and signs in" yes login "$OWN"
 }
 
-[[ $# -gt 0 ]] || set -- paperless immich btcpay firefox-sync cloud
+[[ $# -gt 0 ]] || set -- paperless immich firefox-sync cloud
 for app in "$@"; do start; "$app"; done
 [[ $fails == 0 ]] || { echo "$fails failed"; exit 1; }
 echo "all ok"

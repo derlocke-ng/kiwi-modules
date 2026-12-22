@@ -19,7 +19,8 @@ The format of `module.yaml` and `role.yaml` is described with kiwi-server:
 ## Run the tests
 
 ```bash
-python3 -m unittest discover -s tests
+python3 tests/run-parallel.py              # every test, one process per core
+python3 -m unittest discover -s tests -v   # one after the other, each test named
 ```
 
 The tests need PyYAML and Jinja2. They render every preset, compare one
@@ -33,13 +34,15 @@ rendered files, the golden bundle has to be updated in both repositories.
 
 ## What CI checks
 
-On every push and pull request, on Ubuntu:
+For every pull request and every change of `main`, on Ubuntu:
 
 1. `shellcheck` on `bin/kiwi-modules` and `install.sh`,
 2. that every Python file compiles,
 3. the unit tests,
 4. an install into a temporary prefix and a render of `examples/sh3.yaml` and
    `examples/master.yaml`.
+
+A newer push to a pull request ends the run of the one before it.
 
 ## Release
 
@@ -70,9 +73,12 @@ seed. kiwi-server's command `rotate seed` uses it.
 | nothing | The secret keeps its value when the seed is replaced. |
 
 A command must work whatever the value is at that moment, and it must be safe
-to run twice. The admin password of an app is changed only while the account
-still has `$OLD`: a password a person gave it in the app stays theirs. A command
-that cannot tell ends with an error, and the secret keeps its value.
+to run twice. It ends with 0 only when `$NEW` works in the app: kiwi-server then
+forgets the value from before. The admin password of an app is changed only while
+the account still has `$OLD`: a password a person gave it in the app stays
+theirs, the command ends with an error that says so, and the secret keeps its
+value. A command passes both values on through the environment or its input, not
+as arguments of a program.
 `tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
 ## Images a script runs
