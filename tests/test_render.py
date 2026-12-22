@@ -3943,6 +3943,43 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "host")
         self.assertIn("/var/log/kiwi:/var/log/kiwi:ro,z", svc["volumes"])
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-sshd-log.service")))
+        # A start of that unit keeps the log fail2ban reads. It emptied the file each time: every restart of the unit
+        # (kiwi-stack restarted it at every update, 22 Dec 2026) took the failed logins of the last hours from
+        # fail2ban's sight. Emptied only once it is big; what the unit's own lines do, run here on a file of the test's
+        with open(os.path.join(out, "host-units", "kn-sshd-log.service")) as f:
+            pre = [line.split("=", 1)[1] for line in f.read().splitlines() if line.startswith("ExecStartPre=/bin/sh -c ")]
+        self.assertTrue(pre)
+        log = os.path.join(self.tmp, "sshd.log")
+
+        def start():            # (as systemd runs them: $$ is a dollar, %% a percent sign)
+            for line in pre:
+                script = line[len("/bin/sh -c "):].strip()[1:-1].replace("$$", "$").replace("%%", "%").replace("/var/log/kiwi/sshd.log", log)
+                subprocess.run(["sh", "-c", script], check=True)
+        start()
+        self.assertEqual(os.path.getsize(log), 0)                           # none yet: made, for the first line
+        with open(log, "w") as f:
+            f.write("%s gate sshd[1]: Failed password for root from 203.0.113.9 port 4 ssh2\n"
+                    % time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(time.time() - 3600)))
+        start()
+        self.assertIn("203.0.113.9", open(log).read())                      # a start keeps what fail2ban reads
+        with open(log, "w") as f:
+            f.write("x" * (6 * 1024 * 1024))
+        ino = os.stat(log).st_ino
+        start()
+        self.assertEqual((os.path.getsize(log), os.stat(log).st_ino), (0, ino))    # grown big: emptied, in place
+        # and it names people and addresses: emptied once its first entry is older than logs_days, a day where that is not set
+        for days in (0, 7):
+            if days:
+                m["master"]["fail2ban"] = dict(m["master"].get("fail2ban") or {}, logs_days=days)
+                out = self.render("gate-f2b-%d" % days, m)
+                with open(os.path.join(out, "host-units", "kn-sshd-log.service")) as f:
+                    pre = [line.split("=", 1)[1] for line in f.read().splitlines() if line.startswith("ExecStartPre=/bin/sh -c ")]
+            for hours, stays in ((-1, True), (1, False)):
+                at = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(time.time() - (days or 1) * 86400 - hours * 3600))
+                with open(log, "w") as f:           # (an older journalctl begins with a line of its own)
+                    f.write("-- Journal begins at Mon 2025-01-06 --\n%s gate sshd[1]: Accepted publickey for anna from 203.0.113.9 port 4 ssh2\n" % at)
+                start()
+                self.assertEqual("203.0.113.9" in open(log).read(), stays, (days, at))
 
     def test_fail2ban_watches_a_public_masters_sites_in_forward(self):
         m = TestRender.public_hub(self)
@@ -4271,7 +4308,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins3", "admins2"))
+            f.write(was.replace("admins4", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
@@ -4467,6 +4504,11 @@ esac
             self.assertIn("system oauth2 update-claim-map %s immich_role admins admin" % c, cmds)
             self.assertIn("system oauth2 update-claim-map-join %s immich_role ssv" % c, cmds)
             self.assertIn("system oauth2 update-claim-map %s immich_role kiwi_not_admin user" % c, cmds)
+            # a claim that is only there for the admins says nothing of the others, and an app may leave them as they are:
+            # each one has a word for who is no admin (Nextcloud's user_oidc does nothing without it)
+            of = {g: {x.split()[4] for x in cmds if x.startswith("system oauth2 update-claim-map %s " % c) and x.split()[5] == g}
+                  for g in ("admins", "kiwi_not_admin")}
+            self.assertEqual(of["admins"], of["kiwi_not_admin"])
         self.assertIn("system oauth2 create immich-sh3 Immich on sh3 https://immich.sh3.home", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/auth/login", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/api/oauth/mobile-redirect", cmds)
@@ -5542,6 +5584,16 @@ esac
         self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
         meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
         self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
+        # a misspelt setting made no file and said nothing; so did one that is no list or map
+        for where, part in (("outputs", meta["outputs"]["watch"]), ("storage.bind_mounts", {"host": "/srv/{{ item }}"}), ("backup", {})):
+            for name, said in (("exist", "there is no setting exist"), ("listen", "listen is no list or map setting")):
+                bad = dict(part, each=name)
+                old = dict(meta)
+                meta.update({"outputs": {"outputs": dict(meta["outputs"], watch=bad)}, "storage.bind_mounts": {"storage": {"bind_mounts": [bad]}},
+                             "backup": {"backup": {"paths": ["/srv", bad]}}}[where])
+                self.assertIn("modules/hello/module.yaml %s: each: %s" % (where, said), render("each-name", {})[2])
+                meta.clear()
+                meta.update(old)
 
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules
