@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Netboot, a second request for a machine's install file is said:** also after the file went, which is when somebody else took it first (the security scan of 20 Dec 2026). The netboot node reports it, and a request for another machine's file that was refused, with the address that asked; the control node raises the alarm. The install file still goes only once. Image `netboot:1-kiwi2`.
+
 ## 0.216.1 — admins are admins in Immich
 
 - **Accounts, fixed:** since 0.215.0 an admin was told to Immich as "admin" and as "user" at once. Who is in a group is now read as Kanidm writes it; `accounts.sh members` and `accounts.sh group` showed every group empty for the same reason. When everyone is an admin, nobody is kept as "no admin". When Kanidm does not answer, nothing changes.

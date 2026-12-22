@@ -402,14 +402,24 @@ class TestNetbootServer(unittest.TestCase):
             time.sleep(0.05)       # (its folder goes a moment after its name leaves the list: CI saw it in between, 17 Dec 2026)
         self.assertNotIn(MAC, self.nb.waiting())                             # once: then it starts from its disk
         self.assertFalse(os.path.exists(os.path.join(self.nb.RUN, "machines", MAC)))
-        self.assertEqual(get("/m/%s/live.ign" % MAC, base=https)[0], 404)
+        # asked for once more after it went: whoever took it first was perhaps not the machine (scan of 20 Dec 2026)
+        self.assertEqual(get("/m/%s/live.ign" % MAC, "HEAD", base=https)[0], 404)       # a look says nothing
+        self.assertNotIn("again", [e["what"] for e in self.nb.events()])
+        self.assertEqual(get("/m/%s/live.ign" % MAC, base=https)[0], 410)
+        self.assertEqual(get("/m/52:54:00:81:00:99/live.ign", base=https)[0], 404)     # one that never waited: nothing to say
         self.assertIn(b"exit", get("/m/%s" % MAC)[1])
         whats = [(e["what"], e["name"]) for e in self.nb.events()]
         self.assertIn(("refused", "other"), whats)
         self.assertIn(("fetched", "pxe1"), whats)
+        self.assertIn(("again", "pxe1"), whats)
         said = self.nb.lines()
         self.assertIn("kiwi-netboot waits 52:54:00:81:00:22 0123456789abcdef other", said)
         self.assertTrue(any(x.startswith("kiwi-netboot fetched %s 0123456789abcdef pxe1 " % MAC) for x in said))
+        self.assertTrue(any(x.startswith("kiwi-netboot again %s 0123456789abcdef pxe1 " % MAC) and x.endswith(" 127.0.0.1")
+                            for x in said), said)
+        self.assertTrue(any(x.startswith("kiwi-netboot refused 52:54:00:81:00:22 0123456789abcdef other ")
+                            and x.endswith(" 127.0.0.1") for x in said), said)
+        self.assertEqual(len([x for x in said if " again " in x]), 1)
         shared = os.path.join(self.nb.DATA, "files", "example.org", "k")
         os.makedirs(os.path.dirname(shared))
         with open(shared, "wb") as f:
