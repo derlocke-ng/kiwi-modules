@@ -652,19 +652,19 @@ N
     fi
     # A phone or a machine that went to the other master is heard there with its next packet. One that only receives sends
     # none: WireGuard drops what comes from the master it left, so no ACK goes out, and both sides would wait for good.
-    # So a TCP connection that sends for a second while nothing comes back (`silent`) is sent through each master in turn.
-    # Whatever arrives is answered, and that answer sets the mark above. A phone with the plain WireGuard app asked for
-    # the machine's address in the second master's range and refuses the other one with an RST: such an RST is dropped
-    # before the connection tracking sees it (`tried`).
-    if [ -s "$dir/a.conf" ] && [ -s "$dir/b.conf" ]; then
+    # So what a TCP connection sends while nothing came back for a second or two (`silent`: it is sent again anyway) goes
+    # through the other master as well. Whatever arrives is answered, and that answer sets the mark above. A phone with the
+    # plain WireGuard app asked for the machine's address in the second master's range and refuses the other one with an
+    # RST: such an RST is dropped before the connection tracking sees it (`tried`). (A copy goes to the master's address,
+    # which has its own route; WireGuard there sends it on to the packet's own destination.)
+    if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
         nft -f - <<N || echo "mesh: the rules for a silent connection were not set: one on which the other side only receives stops when that side changes the master" >&2
-table inet kiwi_mesh_try
-delete table inet kiwi_mesh_try
-table inet kiwi_mesh_try {
+table ip kiwi_mesh_try
+delete table ip kiwi_mesh_try
+table ip kiwi_mesh_try {
     set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
     set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
-    set turned { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set tried { type ifname . ipv4_addr . inet_service . inet_service; flags dynamic,timeout; size 65535; timeout 3s; }
     chain refused {
         type filter hook prerouting priority raw; policy accept;
@@ -673,33 +673,22 @@ table inet kiwi_mesh_try {
     chain came {
         type filter hook prerouting priority mangle + 1; policy accept;
         iifname "kiwi-mesh-*" meta l4proto tcp ct id != @heard add @heard { ct id } delete @silent { ct id }
-        iifname != "kiwi-mesh-*" jump turn
-    }
-    chain goes {
-        type route hook output priority mangle + 1; policy accept;
-        jump turn
-    }
-    chain turn {
-        meta l4proto != tcp return
-        ct state != established return
-        ct mark and $MARKS != { ${MARK[a]}, ${MARK[b]} } return
-        ct id @heard return
-        ct id != @silent add @silent { ct id } add @asked { ct id } return
-        ct id @asked return
-        ct id @turned delete @turned { ct id } return
-        add @turned { ct id }
-        ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]} return
-        meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
     }
     chain left {
         type filter hook postrouting priority srcnat + 10; policy accept;
-        oifname "kiwi-mesh-a" ct mark and $MARKS == ${MARK[b]} meta l4proto tcp add @tried { oifname . ip daddr . tcp dport . tcp sport }
-        oifname "kiwi-mesh-b" ct mark and $MARKS == ${MARK[a]} meta l4proto tcp add @tried { oifname . ip daddr . tcp dport . tcp sport }
+        oifname != { "kiwi-mesh-a", "kiwi-mesh-b" } return
+        meta l4proto != tcp return
+        ct state != established return
+        ct id @heard return
+        ct id != @silent add @silent { ct id } add @asked { ct id } return
+        ct id @asked return
+        oifname "kiwi-mesh-a" add @tried { "kiwi-mesh-b" . ip daddr . tcp dport . tcp sport } dup to ${MASTER[b]}
+        oifname "kiwi-mesh-b" add @tried { "kiwi-mesh-a" . ip daddr . tcp dport . tcp sport } dup to ${MASTER[a]}
     }
 }
 N
     else
-        nft delete table inet kiwi_mesh_try 2>/dev/null || true
+        nft delete table ip kiwi_mesh_try 2>/dev/null || true
     fi
 fi
 echo "mesh: $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^kiwi-mesh-/ {printf "%s %s  ", $2, $4}')"
