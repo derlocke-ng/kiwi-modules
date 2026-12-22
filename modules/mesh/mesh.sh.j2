@@ -448,6 +448,20 @@ table inet kiwi_mesh {
     }
 }
 N
+    # What a container or a LAN client behind this machine sends into the VPN leaves from the machine's VPN address, set
+    # here and not by the masquerade rules of podman and the gateway app, which come after: the kernel drops a masqueraded
+    # connection when its way out becomes another interface, so an open one stood still for good whenever the route moved
+    # between the masters, or between a master and the direct connection.
+    [ -z "$own" ] || nft -f - <<N || echo "mesh: the rule for the source address was not set: an open connection of a container stops when its way through the VPN changes" >&2
+table ip kiwi_mesh_src
+delete table ip kiwi_mesh_src
+table ip kiwi_mesh_src {
+    chain post {
+        type nat hook postrouting priority 99; policy accept;
+        oifname "kiwi-mesh-*" ip saddr != $own snat to $own
+    }
+}
+N
     # A question is answered through the master it came through (above). A table of its own: where this nft does not take
     # the marks, the rule above stays. On kiwi-mesh-site the mark goes: a neighbour is answered as the routes say.
     if nft -f - <<N

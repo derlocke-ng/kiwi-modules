@@ -297,6 +297,22 @@ is "$(cut -d' ' -f1 "$W/both")" same "x reads from y at its site while both mast
 is "$(at x ip route show 10.8.0.0/16 | grep -c kiwi-mesh)" 2 "with no master answering x keeps both routes (it never cuts itself off)"
 at a ip link set inet up; at b ip link set inet up; sleep 6
 
+echo "== 7b the open connections of a container and of a LAN client behind the gateway go on when the way changes"
+both() {    # ADDRESS PORT SECONDS: cx (the container on x) and p (behind z) read at once
+    get cx "$1" "$2" "$3" > "$W/cx.got" & local one=$!; get p "$1" "$2" "$3" > "$W/p.got" & wait $one $!
+}
+for n in x z; do is "$(at $n nft list table ip kiwi_mesh_src | grep -c "snat to ${VPN[$n]}")" 1 "$n: what goes into the VPN leaves from its address (rules)"; done
+is "$(until_dev x 10.8.0.6 kiwi-mesh-site 15 | grep -c never)$(until_dev z 10.8.0.6 kiwi-mesh-site 15 | grep -c never)" 00 "x and z have y directly (00: yes)"
+gone() { for n in x y z; do at $n iptables-nft -$1 INPUT -p udp --dport 51830 -j DROP; done; }
+( sleep 3; gone I; sleep 6; gone D ) & cut=$!
+both 10.8.0.6 8000 18; wait $cut
+for n in cx p; do is "$(cut -d' ' -f1 "$W/$n.got")" same "$n reads from y while the LAN stops passing the direct connection, and passes it again"; under "$(cut -d' ' -f3 "$W/$n.got")" 7 "its longest silence, s"; done
+( sleep 3; at a ip link set inet down; sleep 8; at a ip link set inet up ) & cut=$!
+both 10.8.0.9 8001 24; wait $cut
+for n in cx p; do is "$(cut -d' ' -f1 "$W/$n.got")" same "$n reads from d while the first master goes away and comes back"; under "$(cut -d' ' -f3 "$W/$n.got")" 7 "its longest silence, s"; done
+is "$(tail -n 2 "$W/d/seen.8001" | sort | tr '\n' ' ')" "10.8.0.5 10.8.0.7 " "d sees x's and z's VPN addresses"
+sleep 3
+
 echo "== 8 a question is answered through the master it came through"
 # d reaches the second master only (its line to the first one is cut both ways); x reaches both and prefers the first
 at d iptables-nft -A OUTPUT -d 203.0.113.1 -j DROP; at d iptables-nft -A INPUT -s 203.0.113.1 -j DROP

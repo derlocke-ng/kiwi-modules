@@ -2844,7 +2844,7 @@ trap 'test_clean' EXIT
 
     def _run_mesh(self, out, t, **env):
         """mesh.sh with stand-ins for systemd-networkd, ip and nft: its .netdev and .network files land in T/network
-        (which is returned), what it gives nft in T/nft.1 and T/nft.2, what it asks of ip in T/ip, what it says in
+        (which is returned), what it gives nft in T/nft.1 to T/nft.3, what it asks of ip in T/ip, what it says in
         self.said."""
         net = os.path.join(t, "network")
         for d in (net, os.path.join(t, "bin")):
@@ -2936,9 +2936,14 @@ trap 'test_clean' EXIT
         # whoever sends as an address of the VPN on another card is dropped before anything looks at the packet
         self.assertIn('iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop', read(t, "nft.1"))
         self.assertIn("ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh", read(out, "host-units/kn-mesh.service"))
+        # what a container or a LAN client sends into the VPN: its source set before the masquerade rules (priority 100),
+        # which lose an open connection when its way out becomes another interface
+        self.assertIn('type nat hook postrouting priority 99; policy accept;\n        oifname "kiwi-mesh-*" ip saddr != 10.8.0.7 snat to 10.8.0.7\n',
+                      read(t, "nft.2"))
+        self.assertIn("nft delete table ip kiwi_mesh_src 2>/dev/null;", read(out, "host-units/kn-mesh.service"))
         # a question is answered through the master it came through: each packet from a master marks its connection, what is
         # sent on it looks in that master's table first; on the direct connection the mark goes
-        ways = read(t, "nft.2")
+        ways = read(t, "nft.3")
         for line in ('iifname "kiwi-mesh-a" ct mark set ct mark and 4278255615 or 0x00a10000',
                      'iifname "kiwi-mesh-b" ct mark set ct mark and 4278255615 or 0x00b10000',
                      'iifname "kiwi-mesh-site" ct mark set ct mark and 4278255615',
