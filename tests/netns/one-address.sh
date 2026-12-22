@@ -1,12 +1,10 @@
 #!/bin/bash
 # One address per machine (kiwi-server's docs/design/one-address.md), proven with the kernel's WireGuard in network
 # namespaces and the mesh app's own script: every machine runs the mesh.sh this repository renders for it, with a
-# stand-in for systemd-networkd that makes its .netdev and .network files real. As root in a container that is thrown
-# away (no network of the computer it runs on):
+# stand-in for systemd-networkd that makes its .netdev and .network files real. It needs root and the kernel's WireGuard:
+# on a Linux VM (on-vm.sh says what it has, and NETNS_SSH), never on a computer's own network:
 #
-#   podman run --rm --privileged --network none -v "$PWD":/src:ro,z IMAGE bash /src/tests/netns/one-address.sh
-#
-# IMAGE has python3 with jinja2 and PyYAML, iproute, wireguard-tools, iptables-nft, nftables, iputils and tc.
+#   tests/netns/one-address.sh root@ADDRESS        or NETNS_VM=root@ADDRESS
 #
 # Two masters a and b, each with every machine as a peer at its one address. A site behind a router that masquerades,
 # with the machines x, y and z on its LAN and a stranger h there. x has a container (cx) behind its stack network; z is
@@ -14,6 +12,9 @@
 # elsewhere. 20 ms there and back on each line to the Internet. The control node's part (who is whose neighbour) is
 # written here as kiwi-server's agent writes it.
 set -u
+[ -z "${1:-${NETNS_VM:-}}" ] || exec "$(dirname "$0")/on-vm.sh" "${1:-$NETNS_VM}" "$0"
+# (without a VM named: this is it, in the namespaces on-vm.sh made)
+[ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,8p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/one-address.XXXXXX)
 bad=0
