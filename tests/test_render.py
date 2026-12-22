@@ -3158,6 +3158,16 @@ trap 'test_clean' EXIT
         self.assertEqual(health(["CMD", "/usr/bin/coolwsd", "--probe"]), ['HealthCmd=["/usr/bin/coolwsd","--probe"]'])
         self.assertEqual(health(["CMD-SHELL", "/healthcheck.sh"]), ["HealthCmd=/healthcheck.sh"])
         self.assertEqual(health("/healthcheck.sh"), ["HealthCmd=/healthcheck.sh"])
+        # with quotes inside as a list: as text, podman 5.4 (Debian 13) kept the backslashes and the check failed every time
+        self.assertEqual(health(["CMD-SHELL", 'x -c "a b" || exit 1']), ['HealthCmd=["/bin/sh","-c","x -c \\"a b\\" || exit 1"]'])
+
+    def test_systemd_waits_as_long_as_the_container_may_take_to_stop(self):
+        """Nextcloud's database dumps itself when it stops (1800 s): systemd killed it after its own 90."""
+        unit, _env = quadlet.container_unit("s", {"image": "x", "stop_grace_period": "1800s"}, {}, {"s": {}})
+        self.assertIn("StopTimeout=1800\n", unit)
+        self.assertIn("TimeoutStopSec=1815\n", unit)
+        unit, _env = quadlet.container_unit("s", {"image": "x"}, {}, {"s": {}})
+        self.assertNotIn("TimeoutStopSec", unit)
 
     def test_a_node_cannot_carry_a_hub(self):
         for modules in (["vpn-client", "reverse-proxy", "hub"], ["vpn-client", "reverse-proxy", "nostr-relay"]):
