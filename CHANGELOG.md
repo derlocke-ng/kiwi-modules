@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.217.0 — netboot alarm, a new machine's first contact, TURN bandwidth
 
 - **Netboot, the second request:** said once an hour for each machine, and not after a transfer that broke off (its own installer asks again then).
 - **TURN, bandwidth:** a call session gets at most 3 Mbit/s each way (`session_kbps`), and all of them together a limit of your choice (`total_mbps`, off by default). Everybody who visits a hub has its TURN login, so one of them could take the master's uplink (kiwi-framework's security scan, December 2026).
