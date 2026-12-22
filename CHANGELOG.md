@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Mesh, one of two masters away:** while a master is about to stop (kiwi-stack 0.9.85 says so) or does not answer, this machine and its containers ask the other master for the network's names. The first name took 5 seconds before, and in a container every name took 3.
 - **Back within a second after a restart:** a container with a fixed address keeps its hardware address too. podman gave each new container another one, and the machine and the containers beside it went on sending to the old one for 25 to 45 seconds: every restart of the proxy, of a VPN server or of an app cost that. Measured on a test network: 0.14 s now. Every container restarts once with this release.
 
 ## 0.217.0 — netboot alarm, a new machine's first contact, TURN bandwidth

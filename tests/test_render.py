@@ -2959,6 +2959,79 @@ trap 'test_clean' EXIT
         with open(log) as f:
             self.assertNotIn("networkctl", f.read())
 
+    def test_the_names_are_asked_at_the_other_master_while_one_is_away(self):
+        """The first name took 5 s on the machine and every name 3.4 s in a container while a master was down (kiwi2, 22 Dec
+        2026). The watch asks each master whether it stops, and sends what is asked of it to the other one meanwhile."""
+        import socket
+        import threading
+        out = self.render("gw2-leave", self._mesh_gateway())
+        t = os.path.join(self.tmp, "gw2-leave-run")
+        for d in ("network", "sys/kiwi-mesh-a", "sys/kiwi-mesh-b", "bin"):
+            os.makedirs(os.path.join(t, d))
+        A, B = "127.10.0.1", "127.11.0.1"
+
+        def write(path, text):
+            with open(os.path.join(t, path), "w") as f:
+                f.write(text)
+        asked, socks = [], [socket.create_server((A, 0))]
+        port = socks[0].getsockname()[1]
+        socks.append(socket.create_server((B, port)))
+
+        def serve(sock):
+            me = sock.getsockname()[0]
+            while True:
+                try:
+                    conn, _who = sock.accept()
+                except OSError:
+                    return
+                with conn, contextlib.suppress(OSError):
+                    q = conn.recv(512)
+                    asked.append(q)
+                    looks = read(t, "log").count("look") if os.path.exists(os.path.join(t, "log")) else 0
+                    state = plan[me][min(looks, len(plan[me]) - 1)]
+                    if state != "gone":
+                        r = q[2:4] + b"\x81\x80\0\1" + (b"\0\1" if state == "leaves" else b"\0\0") + b"\0\0\0\0" + q[14:]
+                        conn.sendall(len(r).to_bytes(2, "big") + r)
+        for s in socks:
+            threading.Thread(target=serve, args=(s,), daemon=True).start()
+            self.addCleanup(s.close)
+        write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
+        for name, body in {
+                "ip": 'case "$*" in *route*mesh-a) echo "127.10.0.0/16 scope link" ;; *route*mesh-b) echo "127.11.0.0/16 scope link" ;; esac',
+                "ping": "exit 0", "networkctl": "exit 0",
+                "nft": 'case $1 in -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; *) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"',
+                "sleep": 'echo look >> "$T/log"; [ "$(grep -c look "$T/log")" -lt "$LOOKS" ] || kill $PPID'}.items():
+            write("bin/" + name, "#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "bin", name), 0o755)
+
+        def watch(looks):
+            if os.path.exists(os.path.join(t, "log")):
+                os.remove(os.path.join(t, "log"))
+            r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, LOOKS=str(looks),
+                                        KIWI_MESH_NETWORKD=os.path.join(t, "network"), KIWI_MESH_SYS=os.path.join(t, "sys"),
+                                        KIWI_MESH_NAMES=os.path.join(t, "names.conf"), KIWI_MESH_DNS_PORT=str(port)))
+            self.assertEqual(r.stderr, "")
+            return read(t, "log").splitlines(), r.stdout
+        to_b, to_a = ("ip daddr %s udp dport 53 dnat to %s;" % x for x in ((A, B), (B, A)))
+        plan = {A: ["leaves", "leaves", "gone", "gone", "here"], B: ["here"]}
+        did, said = watch(6)
+        self.assertEqual(did, [to_b, "look", "look", "look", "look", "back", "look", "look"], said)
+        self.assertIn("%s stops in a moment" % A, said)
+        want = b"\x0d_kiwi-leaving\x07example\x08internal\0\0\1\0\1"
+        self.assertEqual({(int.from_bytes(q[:2], "big"), q[14:]) for q in asked}, {(12 + len(want), want)})
+        # one that does not answer: at the second look, as one lost answer is none
+        plan = {A: ["here"], B: ["gone", "here", "gone", "gone"]}
+        did, said = watch(4)
+        self.assertEqual(did, ["look", "look", "look", to_a, "look", "back"], said)       # (the watch ends: as it was)
+        self.assertIn("%s does not answer" % B, said)
+        # neither answers, or a machine without the network's names: nothing is sent anywhere else
+        plan = {A: ["leaves"], B: ["gone"]}
+        self.assertEqual(watch(3)[0], ["look"] * 3)
+        os.remove(os.path.join(t, "names.conf"))
+        plan = {A: ["leaves"], B: ["here"]}
+        self.assertEqual(watch(2)[0], ["look"] * 2)
+
     def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
         out = self.render("gw2-one", self._mesh_gateway(two=False))
         path = os.path.join(out, "kiwi", "gw.sh")
