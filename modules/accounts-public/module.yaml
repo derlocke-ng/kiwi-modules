@@ -13,6 +13,10 @@ dependencies:
   required: [reverse-proxy]
   optional: [vpn-client]
 
+# what its site is called, at the public name of its own
+pages:
+  id-public: {label: Public accounts (Kanidm), about: An account for people from outside, public: accounts_hostname}
+
 network:
   needs_vpn_dnat: true
   open_ports: []
