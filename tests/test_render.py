@@ -4229,7 +4229,7 @@ case "$*" in *recover-account*) echo '{"new_password": "x"}' ;; *"person delete 
                 return r, f.read().splitlines()
         # an account SCIM makes gets no reset link: one nobody reads stays valid for a day
         r, cmds = run("create", "carla", "Carla", "", "--no-link")
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": ""}), r.stderr)
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": "", "used": ""}), r.stderr)
         self.assertFalse([c for c in cmds if "create-reset-token" in c])
         self.assertIn("person update carla --mail carla@id.sh3.home", cmds)
         r, cmds = run("create", "dora")                                       # the page's: with its link
