@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **VPN server, linked networks (vpn-server 1.9.0):** the two masters tell each other over the link what each needs to know of the other: its CA, the certificates it signed for the other network's machines, which CA of the other one it knows. A small server in the VPN server's network (`fed-link`, port 51824) answers on the link only, and tells each linked network its own part and no other. Nothing secret. kiwi-server fills it in (`link_info`) and reads the answers.
+- **Control, an image that does not answer goes back:** the control page and the public page carry `kiwi.update.go-back`. Their unit names a kiwi-server release, and that release's image is built anew every Saturday; an update that brought one whose page does not answer went on with it, and the network's control page was away. kiwi-stack puts the image before back and leaves that one alone while the registry has it.
 
 ## 0.219.0 — Fewer questions to the masters
 
