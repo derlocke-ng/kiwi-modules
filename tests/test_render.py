@@ -2249,6 +2249,26 @@ trap 'test_clean' EXIT
         self.assertIn("ExecStartPre=-/usr/bin/podman rm -f -i --depend km-vpn-server", host)   # nothing left there blocks it
         self.assertNotIn("--depend", text)
 
+    def test_a_container_keeps_its_hardware_address_over_a_restart(self):
+        """The machine and the containers beside it sent to the old one for 25 to 45 s after every restart (kiwi2, 22 Dec
+        2026): a fixed one, made from the fixed address, for every container with one."""
+        out = self.render("hub-mac", json.loads(json.dumps(MACHINES["hub1"])))
+        seen = {}
+        for f in sorted(os.listdir(os.path.join(out, "quadlets"))):
+            text = read(out, "quadlets/" + f) if f.endswith(".container") else ""
+            ip = re.search(r"^IP=([0-9.]+)$", text, re.M)
+            mac = re.findall(r"^PodmanArgs=--mac-address=(\S+)$", text, re.M)
+            self.assertEqual(len(mac), 1 if ip else 0, f)
+            if ip:
+                self.assertEqual(mac[0], "02:42:" + ":".join("%02x" % int(x) for x in ip.group(1).split(".")), f)
+                self.assertNotIn(mac[0], seen, f)
+                seen[mac[0]] = f
+        self.assertTrue(seen)
+        # in two networks podman takes none, and one without a fixed address keeps podman's
+        for nets in ({"a": {"ipv4_address": "172.64.0.2"}, "b": {}}, {"a": {}}):
+            text, _ = quadlet.container_unit("x", {"image": "x:1", "networks": nets}, {"a": {}, "b": {}}, {"x": {}})
+            self.assertNotIn("mac-address", text)
+
     def test_the_container_the_mesh_is_routed_through_sets_the_route_at_each_start(self):
         """A master's VPN server restarted alone (by hand, after a crash, by an update) took its stack network
         and the host's route of the mesh with it (lab, 8 Dec 2026: gate's reports stopped). Its unit sets the
