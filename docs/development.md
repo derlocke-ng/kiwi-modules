@@ -33,13 +33,15 @@ rendered files, the golden bundle has to be updated in both repositories.
 
 ## What CI checks
 
-On every push and pull request, on Ubuntu:
+For every pull request and every change of `main`, on Ubuntu:
 
 1. `shellcheck` on `bin/kiwi-modules` and `install.sh`,
 2. that every Python file compiles,
 3. the unit tests,
 4. an install into a temporary prefix and a render of `examples/sh3.yaml` and
    `examples/master.yaml`.
+
+A newer push to a pull request ends the run of the one before it.
 
 ## Release
 

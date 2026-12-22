@@ -1,5 +1,15 @@
 name: ci
-on: [push, pull_request]
+# once per change: for a pull request, and for what lands on main (a branch's own push ran it a second time)
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# a newer push to a pull request's branch ends the run of the one before; a run for main has a group of its own, so
+# none of them ever waits for or ends another
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   check:
