@@ -4156,9 +4156,10 @@ class TestFederation(unittest.TestCase):
         self.assertIn("kiwi/accounts-public.sh setup", read(out, "host-units/kn-accounts-public-setup.service"))
         # its script knows no rights: nobody becomes an admin, logs in to a computer or is in a group
         sh, own = read(out, "kiwi/accounts-public.sh"), read(out, "kiwi/accounts.sh")
-        for word in ("admins", "computers", "tech", "jabber", "kiwi_roles", "immich_role", "posix", "email profile groups"):
+        for word in ("admins", "computers", "tech", "jabber", "kiwi_not_admin", "immich_role", "posix", "email profile groups"):
             self.assertNotIn(word, sh.replace("idm_admins", "").replace("idm_people_admins", ""), word)
             self.assertIn(word, own)
+        self.assertEqual(re.findall(r'update-claim-map "\$c" (.*?) >', sh), ["kiwi_roles idm_all_persons public"])   # where they come from
         r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "accounts-public.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
@@ -4167,13 +4168,45 @@ class TestFederation(unittest.TestCase):
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
         self.assertNotIn("user_oidc:provider accounts ", nc)
-        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=1 --group-provisioning=0")
-        self.assertNotIn("kiwi_roles", nc)
+        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=1 .*--group-whitelist-regex='/\^public\$/'")
+        # what is for everybody in Nextcloud is the network's own people's before the first of them can sign in
+        self.assertLess(nc.index('setApplicableGroups(["network"])'), nc.index("user_oidc:provider public-accounts"))
+        self.assertLess(nc.index('"spreed", "allowed_groups", \'["network"]\''), nc.index("user_oidc:provider public-accounts"))
+        self.assertIn("the public accounts are not connected", nc)
         self.assertNotIn("PUBLIC-SECRET", nc)
         env = services["kn-git"]["environment"]
         self.assertIn("KIWI_PUBLIC_OIDC_CLIENT=git-public", env)
         self.assertIn("FORGEJO__oauth2_client__ACCOUNT_LINKING=login", env)
-        self.assertRegex(read(out, "kn-git/start.sh"), r'provider public-accounts "\$KIWI_PUBLIC_OIDC_CLIENT" "\$public_oidc_secret" "\$KIWI_PUBLIC_OIDC_ISSUER"\n')
+        self.assertRegex(read(out, "kn-git/start.sh"), r'provider public-accounts "\$KIWI_PUBLIC_OIDC_CLIENT" "\$public_oidc_secret" "\$KIWI_PUBLIC_OIDC_ISSUER" '
+                         r'--required-claim-name kiwi_roles --required-claim-value public \\\n +--group-claim-name kiwi_roles --restricted-group public\n')
+        n["node"]["git"]["public_accounts_open"] = True
+        self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
+
+    def test_a_new_shared_folder_is_never_open_to_the_public_accounts(self):
+        """Nextcloud makes external storage for everybody: with the public accounts connected it gets its group, then its path."""
+        for name, more, want in (("folders-public", {"public_accounts_client": "cloud-public", "public_accounts_secret": "S",
+                                                     "public_accounts_issuer": "https://id.example.org/oauth2/openid/cloud-public"},
+                                  ["create /nowhere", "applicable 7 --add-group=network", "datadir /srv/photos"]),
+                                 ("folders-own", {}, ["create /srv/photos", "datadir /srv/photos"])):
+            out = self.render(name, self.folders_data(shared_folders={"Photos": "/srv/photos"}, read_only_folders={}, **more))
+            log = os.path.join(out, "log")
+            fake = os.path.join(out, "podman")
+            with open(fake, "w") as f:
+                f.write("""#!/bin/bash
+case "$*" in
+*" status "*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+*external:list*|*group:list*) echo '{}' ;;
+*external:create*) echo "create ${*##*datadir=}" >> %s; echo "Storage created with id 7" ;;
+*external:applicable*) echo "applicable ${*##*applicable }" >> %s ;;
+*external:config*) echo "datadir ${*##*datadir }" >> %s ;;
+*" nc "*|*) : ;;
+esac
+""" % (log, log, log))
+            os.chmod(fake, 0o755)
+            sh = re.sub(r"(?m)^find .*$", "", read(out, "kiwi/cloud-folders.sh"))
+            r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, env=dict(os.environ, PATH=out + ":" + os.environ["PATH"]))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(read(out, "log").splitlines(), want)
 
     def test_the_networks_own_accounts_stay_inside(self):
         n = json.loads(json.dumps(SH3))
@@ -4192,7 +4225,8 @@ class TestFederation(unittest.TestCase):
         self.assertIn("accounts: id.example.org is for the VPN only, never for the Internet: give it a name under home",
                       said("inside-1", proxy=public, accounts_hostname="id.example.org"))
         self.assertIn("accounts-public app", said("inside-2", proxy=public, accounts_hostname="id.example.org"))
-        self.assertIn("never for Tor", said("inside-3", proxy=dict(proxy, onion={"id.sh3.home": "a" * 56 + ".onion"})))
+        self.assertIn("give it a name under home", said("inside-8", accounts_hostname="id.example.org"))      # whatever the proxy says
+        self.assertIn("never for Tor: take it out of the reverse proxy's onion services", said("inside-3", proxy=dict(proxy, onion={"id.sh3.home": "a" * 56 + ".onion"})))
         n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}                      # beside a public one: fine
         self.assertEqual(said("inside-4", ("accounts-public", "accounts"), public, accounts_hostname="login.home"), "")
         self.assertEqual(said("inside-5", ("accounts-public", "accounts"), public), "")
@@ -4294,7 +4328,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins4", "admins2"))
+            f.write(was.replace("admins5", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])

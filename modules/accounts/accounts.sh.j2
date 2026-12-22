@@ -45,12 +45,14 @@ k() { $rt run --rm --log-driver none --network host -e KANIDM_URL=$url -e KANIDM
 {% if internal %}
 # the network's admins (the group `admins`) are told to each service in its own words: kiwi_roles
 # [admin] (Forgejo's admin group, Nextcloud's group admin), immich_role admin (Immich's role). Everyone else is in
-# kiwi_not_admin, whose word is "user" in both: Nextcloud and Immich change a role only when they are told one
+# kiwi_not_admin, whose word is "user" in both, and each of them has the word "network" too (Nextcloud's group of the network's
+# own people, apart from the public accounts): Nextcloud and Immich change a role only when they are told one
 # (not one word for everybody: Kanidm joins the words of all of a person's groups)
 admins_claims() {
     for g in admins kiwi_not_admin; do k group get $g 2>&1 | grep -q "name: $g" || k group create $g >/dev/null 2>&1; done
     k system oauth2 update-claim-map "$1" kiwi_roles admins admin >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" kiwi_roles kiwi_not_admin user >/dev/null 2>&1 || true
+    k system oauth2 update-claim-map "$1" kiwi_roles idm_all_persons network >/dev/null 2>&1 || true
     k system oauth2 update-claim-map-join "$1" kiwi_roles array >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" immich_role admins admin >/dev/null 2>&1 || true
     k system oauth2 update-claim-map "$1" immich_role kiwi_not_admin user >/dev/null 2>&1 || true
@@ -80,7 +82,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 {% endif %}
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 {{ 'admins4 computers1 tech1 roles1 ' if internal else '' }}{{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 {{ 'admins5 computers1 tech1 roles1 ' if internal else '' }}{{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-{{ part }}/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -316,9 +318,12 @@ case "${1:-}" in
             k system oauth2 update-scope-map "$c" idm_all_persons openid email profile groups >/dev/null 2>&1
         fi
 {% else %}
-        # who they are, and nothing else: no group and no role of people from outside reaches a service
+        # who they are, and that they are from outside ("public"): no group and no role of theirs reaches a service
         [ -z "$group" ] || { echo "accounts: the public accounts have no groups" >&2; exit 2; }
         k system oauth2 update-scope-map "$c" idm_all_persons openid email profile >/dev/null 2>&1
+        k system oauth2 update-claim-map "$c" kiwi_roles idm_all_persons public >/dev/null 2>&1 &&
+            k system oauth2 update-claim-map-join "$c" kiwi_roles array >/dev/null 2>&1 ||
+            { echo "accounts: Kanidm did not take the mark of the public accounts for $c" >&2; exit 1; }
 {% endif %}
         k system oauth2 prefer-short-username "$c" >/dev/null 2>&1 || true
 {% if internal %}

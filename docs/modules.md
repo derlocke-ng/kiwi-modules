@@ -112,7 +112,16 @@ node:
 - Forgejo and Nextcloud take both, each as a way to sign in. A person from outside never
   becomes someone else by choosing their name: Nextcloud gives them a user ID of its own,
   and Forgejo asks for the password of a user who has the name already.
-- The public accounts give no rights: no admins, no groups, no desktop login.
+- The public accounts give no rights: no admins, no desktop login. In Nextcloud people from
+  outside are in the group `public`, the network's own people in the group `network`. What
+  was for everyone there (`shared_folders`, `read_only_folders`, other external storage,
+  Talk) is for `network` once the public accounts are connected. To open a folder to people
+  from outside, name the group `public` for it in Nextcloud's external storage settings. A
+  user made by hand in Nextcloud joins `network` with the next restart.
+- In Forgejo a person from outside sees only the repositories they were added to. With
+  `git.public_accounts_open: true` they see what every signed-in person sees: public
+  repositories and profiles, also with `private` on, and those with the visibility
+  *limited*.
 
 ## A hub
 

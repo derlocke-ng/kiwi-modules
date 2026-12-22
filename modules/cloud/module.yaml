@@ -181,7 +181,7 @@ settings:
   - key: shared_folders
     type: map
     label: Shared folders
-    help: "Name=path on the machine, e.g. Photos=/mnt/data/shared/Photos: a folder in every user's Nextcloud, which other apps on this machine can use as well. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
+    help: "Name=path on the machine, e.g. Photos=/mnt/data/shared/Photos: a folder for everyone in this Nextcloud, which other apps on this machine can use as well. With the public accounts connected it is for the group network, the network's own people. It becomes the property of Nextcloud's user (uid 33). An entry taken out again stays in Nextcloud until an admin removes it under Administration, External storage."
     default: {}
     key_pattern: '[A-Za-z0-9_-]+'
     pattern: '/[A-Za-z0-9._/-]+'

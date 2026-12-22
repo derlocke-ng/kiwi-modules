@@ -42,15 +42,45 @@ occ_set config:system:set allow_local_remote_servers --type=boolean --value=true
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
-    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^admin$/' >/dev/null
-# the network's admins (the accounts' group admins) are in Nextcloud's group admin; only that group is
-# kept in step with the accounts, every other group stays Nextcloud's own
+    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^(admin|network)$/' >/dev/null
+# the network's admins (the accounts' group admins) are in Nextcloud's group admin, all of its people in the group network; only
+# those two are kept in step with the accounts, every other group stays Nextcloud's own
 {% endif %}
 {% if public_accounts_client %}
 # the public accounts, a second provider: people from the Internet. Their user ID here is made of the provider and Kanidm's own
-# ID of the person, never of the name they chose: "anna" from outside and "anna" of the network are two users. No groups
+# ID of the person, never of the name they chose: "anna" from outside and "anna" of the network are two users. Their
+# only group is public. First, before the first of them can sign in: what is for everybody in Nextcloud becomes the group network's
+# (external storage, Talk), and nobody is offered the names of people outside their own groups. An admin who wants people from
+# outside in a folder names the group public there: a folder that names somebody stays as it is
+{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || { echo "kiwi: the public accounts are not connected: Nextcloud's folders could not be closed to them" >&2; exit 1; }
+<?php
+require "/var/www/html/lib/base.php";
+\OC_App::loadApps();
+$get = fn(string $c) => \OCP\Server::get($c);
+$groups = $get(\OCP\IGroupManager::class);
+$network = $groups->createGroup("network");
+$groups->createGroup("public");
+// who is here before them is the network's; afterwards only who signs in with a password of Nextcloud's own (the rest say it at sign-in)
+$first = true;
+foreach ($get(\OCA\UserOIDC\Db\ProviderMapper::class)->getProviders() as $p) if ($p->getIdentifier() === "public-accounts") $first = false;
+$get(\OCP\IUserManager::class)->callForAllUsers(function ($u) use ($network, $first) {
+    if (($first || $u->getBackendClassName() === "Database") && !$network->inGroup($u)) $network->addUser($u);
+});
+if ($get(\OCP\App\IAppManager::class)->isEnabledForAnyone("files_external")) {
+    $mounts = $get(\OCA\Files_External\Service\GlobalStoragesService::class);
+    foreach ($mounts->getAllStorages() as $m) if (!$m->getApplicableUsers() && !$m->getApplicableGroups()) {
+        $m->setApplicableGroups(["network"]);
+        $mounts->updateStorage($m);
+        echo "kiwi: the folder ", $m->getMountPoint(), " is for the group network now, not for the public accounts\n";
+    }
+}
+$c = $get(\OCP\IConfig::class);
+if (!json_decode($c->getAppValue("spreed", "allowed_groups", "[]"), true)) $c->setAppValue("spreed", "allowed_groups", '["network"]');
+$c->setAppValue("core", "shareapi_restrict_user_enumeration_to_group", "yes");
+PHP
 KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --clientid={{ public_accounts_client }} \
     --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
-    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=1 --group-provisioning=0 >/dev/null
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=1 \
+    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
 {% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"

@@ -65,9 +65,12 @@ provider() { # NAME CLIENT SECRET ISSUER [OPTION...]
 }
 accounts() {
     # the network's accounts (the accounts module), its admins (their group admins) among them; and the public ones (the
-    # accounts-public module), whose word on who is an admin is not asked for
+    # accounts-public module), whose word on who is an admin is not asked for.
+    # Who comes from there is a restricted user: they see what they were added to, not what every signed-in person sees.
+    # Without the mark of the public accounts nobody gets in
     provider accounts "$KIWI_OIDC_CLIENT" "$oidc_secret" "$KIWI_OIDC_ISSUER" --group-claim-name kiwi_roles --admin-group admin
-    provider public-accounts "$KIWI_PUBLIC_OIDC_CLIENT" "$public_oidc_secret" "$KIWI_PUBLIC_OIDC_ISSUER"
+    provider public-accounts "$KIWI_PUBLIC_OIDC_CLIENT" "$public_oidc_secret" "$KIWI_PUBLIC_OIDC_ISSUER" --required-claim-name kiwi_roles --required-claim-value public \
+        --group-claim-name kiwi_roles --restricted-group {{ 'nobody' if public_accounts_open else 'public' }}
 }
 
 # in the background, so that Forgejo runs whatever happens there

@@ -1125,13 +1125,14 @@ class Renderer:
 
     @staticmethod
     def stays_inside(spec, s):
-        """A site whose nginx block says `internal: true` (the network's own accounts) gets no public name and no onion service."""
+        """A site whose nginx block says `internal: true` (the network's own accounts) gets no name outside the network's domain and no onion service."""
         onions = (spec.module_config.get("reverse-proxy") or {}).get("onion") or {}
-        if s["internal"] and (s["public"] or s["server_name"] in onions):
+        outside = not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+        if s["internal"] and (outside or s["server_name"] in onions):
             raise KiwiError("%s: %s: %s is for the VPN only, never for %s%s" % (
-                spec.hostname, s["module"], s["server_name"], "the Internet" if s["public"] else "Tor",
-                ": give it a name under %s. For people from outside there is the accounts-public app" % spec.domain
-                if s["module"] == "accounts" else ""))
+                spec.hostname, s["module"], s["server_name"], "the Internet: give it a name under %s" % spec.domain if outside
+                else "Tor: take it out of the reverse proxy's onion services",
+                ". For people from outside there is the accounts-public app" if s["module"] == "accounts" else ""))
 
     def cors_block(self, cors, ctx, what, number):
         """What the reverse proxy needs to answer browsers on other origins for one
