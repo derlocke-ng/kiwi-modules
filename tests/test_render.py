@@ -4168,7 +4168,7 @@ class TestFederation(unittest.TestCase):
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
         self.assertNotIn("user_oidc:provider accounts ", nc)
-        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=1 .*--group-whitelist-regex='/\^public\$/'")
+        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=0 .*--group-whitelist-regex='/\^public\$/'")
         # what is for everybody in Nextcloud is the network's own people's before the first of them can sign in
         self.assertLess(nc.index('setApplicableGroups(["network"])'), nc.index("user_oidc:provider public-accounts"))
         self.assertLess(nc.index('"spreed", "allowed_groups", \'["network"]\''), nc.index("user_oidc:provider public-accounts"))

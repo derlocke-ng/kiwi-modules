@@ -47,8 +47,8 @@ occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
 # those two are kept in step with the accounts, every other group stays Nextcloud's own
 {% endif %}
 {% if public_accounts_client %}
-# the public accounts, a second provider: people from the Internet. Their user ID here is made of the provider and Kanidm's own
-# ID of the person, never of the name they chose: "anna" from outside and "anna" of the network are two users. Their
+# the public accounts, a second provider: people from the Internet. Their user ID here is Kanidm's own ID of
+# the person (random, never the same in both), never the name they chose: "anna" from outside and "anna" of the network are two users. Their
 # only group is public. First, before the first of them can sign in: what is for everybody in Nextcloud becomes the group network's
 # (external storage, Talk), and nobody is offered the names of people outside their own groups. An admin who wants people from
 # outside in a folder names the group public there: a folder that names somebody stays as it is
@@ -80,7 +80,7 @@ $c->setAppValue("core", "shareapi_restrict_user_enumeration_to_group", "yes");
 PHP
 KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --clientid={{ public_accounts_client }} \
     --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
-    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=1 \
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
     --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
 {% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"
