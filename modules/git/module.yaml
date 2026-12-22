@@ -26,9 +26,12 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   start: start.sh.j2
+  people: people.sh.j2
 
 outputs:
   start: { path: "{{ container_prefix }}-git/start.sh", mode: 0755 }
+  # ends a person's access here, and an admin's rights (kiwi-server accounts)
+  people: { path: "kiwi/people/git.sh", mode: 0700, when: accounts_client }
 
 derived:
   git_host: "{{ git_hostname or 'git.' ~ hostname }}"

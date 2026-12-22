@@ -1,0 +1,36 @@
+#!/usr/bin/bash
+# {{ hostname }}'s Forgejo: what a person of the network's accounts may do here (docs/modules.md, "When a person leaves").
+#   git.sh end ID…       no access any more: no login, session, API token, Git over HTTPS or SSH; its API tokens are gone
+#   git.sh begin ID…     the login allowed again, with the SSH keys
+#   git.sh noadmin ID…   no admin any more, open sessions too
+set -euo pipefail
+[[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-git 2>/dev/null) == true ]] || { echo "Forgejo does not run" >&2; exit 75; }
+{{ runtime }} exec -i {{ container_prefix }}-git sh -s "$@" <<'SH'
+set -eu
+[ -n "${KIWI_ADMIN_PASSWORD:-}" ] || { echo "Forgejo's admin has no password in the settings (git.admin_password)" >&2; exit 1; }
+pw=$(printf '%s' "$KIWI_ADMIN_PASSWORD" | sed 's/[\\"]/\\&/g')
+# its API as its admin; the password reaches curl on its input
+api() { printf 'user = "%s:%s"\n' "$KIWI_ADMIN_USER" "$pw" | curl -fsS -m 30 -K - -H 'Content-Type: application/json' -X "$1" ${3:+-d "$3"} "http://127.0.0.1:3000/api/v1/$2"; }
+change() { api PATCH "admin/users/$login" "{\"login_name\": \"$id\", \"source_id\": $source, $1}" >/dev/null; echo "changed $id"; }
+op=$1; shift
+for id; do
+    got=$(api GET "admin/users?limit=50&login_name=$id" | sed 's/},{"id":/}\n{"id":/g' | grep "\"login_name\":\"$id\"" || true)
+    [ -n "$got" ] || continue
+    [ "$(printf '%s\n' "$got" | wc -l)" = 1 ] || { echo "several Forgejo users have the id $id" >&2; exit 1; }
+    login=$(printf '%s' "$got" | sed 's/.*"login":"\([^"]*\)".*/\1/'); source=$(printf '%s' "$got" | sed 's/.*"source_id":\([0-9]*\).*/\1/')
+    is() { case $got in *"\"$1\":true"*) return 0 ;; esac; return 1; }
+    case $op in
+    noadmin) ! is is_admin || change '"admin": false' ;;
+    begin) ! is prohibit_login || change '"prohibit_login": false' ;;
+    end)
+        if is prohibit_login; then echo "already $id"; else change '"prohibit_login": true'; fi
+        while :; do
+            t=$(api GET "users/$login/tokens?limit=50" | sed 's/},{/}\n{/g' | sed -n 's/^\[\{0,1\}{"id":\([0-9]*\),.*/\1/p')
+            [ -n "$t" ] || break
+            for n in $t; do api DELETE "users/$login/tokens/$n" >/dev/null; done
+        done ;;
+    *) exit 2 ;;
+    esac
+done
+echo "done"
+SH
