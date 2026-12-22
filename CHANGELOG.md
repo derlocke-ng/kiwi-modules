@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **VPN server, linked networks (vpn-server 1.9.0):** the two masters tell each other over the link what each needs to know of the other: its CA, the certificates it signed for the other network's machines, which CA of the other one it knows. A small server in the VPN server's network (`fed-link`, port 51824) answers on the link only, and tells each linked network its own part and no other. Nothing secret. kiwi-server fills it in (`link_info`) and reads the answers.
+
 ## 0.219.0 — Fewer questions to the masters
 
 - **Mesh, a master is asked whether it stops only when it does not answer a ping** (kiwi-stack 0.9.86). One question every 10 seconds went into its Pi-hole's log, which keeps 91 days: 48 MB for each machine.

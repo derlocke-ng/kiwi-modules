@@ -3472,6 +3472,25 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
 
+    def test_what_the_masters_of_linked_networks_tell_each_other(self):
+        """fed-link: each linked network is told its own part over the link (kiwi-server's link_info), and nobody else asks."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        same = dict(self.PARTNER, mesh="10.8.0.0/16", domain=m["domain"], dns="10.8.0.1", **{"from": []},
+                    seen_as={"mesh": "10.208.0.0/16", "domain": "kiwi3." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"})
+        m["master"].setdefault("vpn-server", {}).update(federation={"kiwi2": self.PARTNER, "kiwi3": same}, link_info={"kiwi2": {"ca": "PEM <2>"}})
+        out = self.render("gate-link", m)
+        with open(os.path.join(out, "km-vpn-server", "fed-link", "fed-link.json")) as f:
+            self.assertEqual(json.load(f), [
+                {"name": "kiwi2", "at": self.PARTNER["dns"], "nets": [self.PARTNER["mesh"]], "tell": {"ca": "PEM <2>"}},
+                {"name": "kiwi3", "at": "10.208.0.1", "nets": ["10.8.0.0/16", "10.208.0.0/16"], "tell": {}}])
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertIn("km-fed-link:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-link\n    network_mode: service:km-vpn-server", f.read())
+        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+            start = f.read()
+        rules = [x for x in start.splitlines() if x.startswith("iptables -I INPUT") and ("51824" in x or x.endswith("-i wg-fed -j DROP"))]
+        self.assertEqual(rules, ["iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT", "iptables -I INPUT 5 -i wg-fed -j DROP",
+                                 "iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP"])
+
     def test_a_shared_node_answers_the_name_a_partner_of_the_same_domain_gives_it(self):
         m = json.loads(json.dumps(SH3))
         m["node"]["reverse-proxy"] = dict(m["node"].get("reverse-proxy") or {}, federation={
@@ -6648,6 +6667,60 @@ class TestLanGroups(unittest.TestCase):
         with open(os.path.join(out, "stack.sh")) as f:
             self.assertIn("KS_STACK_VLANS=('20 192.168.20.5/24 eth0' '30 192.168.30.5/24')", f.read())
 
+class TestFedLink(unittest.TestCase):
+    """What the masters of two linked networks tell each other (vpn-server/fed-link.py.j2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        import jinja2
+        path = os.path.join(os.path.dirname(__file__), "..", "modules", "vpn-server", "fed-link.py.j2")
+        code = jinja2.Environment().from_string(open(path).read()).render()
+        spec = importlib.util.spec_from_loader("fedlink", loader=None)
+        cls.m = importlib.util.module_from_spec(spec)
+        exec(compile(code, path, "exec"), cls.m.__dict__)
+
+    def test_each_is_told_its_own_part(self):
+        import base64
+        import http.client
+        import socket
+        import threading
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "fed-link.json")
+
+        def rows(tell):
+            with open(path + ".new", "w") as f:
+                json.dump([{"name": "other", "at": "127.0.0.9", "nets": ["10.10.0.0/16"], "tell": {"ca": "not yours"}},
+                           {"name": "kiwi2", "at": "127.0.0.1", "nets": ["127.0.0.0/8"], "tell": tell}], f)
+            os.replace(path + ".new", path)
+        rows({"ca": "one"})
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
+
+        def asked(what="/link"):
+            for _ in range(50):
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    c.request("GET", what)
+                    r = c.getresponse()
+                    return r.status, r.read()
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+        self.assertEqual(asked(), (200, b'{"ca": "one"}'))
+        self.assertEqual(asked("/fed-link.json")[0], 404)
+        rows({"ca": "two"})                                             # another content: said without a restart
+        self.assertEqual(asked(), (200, b'{"ca": "two"}'))
+        got = self.m.ask(path, port)                                    # the one that does not answer is left out
+        self.assertEqual([(n, json.loads(base64.b64decode(b))) for n, b in got], [("kiwi2", {"ca": "two"})])
+        with socket.create_connection(("127.0.0.1", port)):             # one that says nothing holds up nobody else
+            self.assertEqual(asked()[0], 200)
+        with open(path, "w") as f:
+            json.dump([{"name": "other", "at": "127.0.0.9", "nets": ["10.10.0.0/16"], "tell": {"ca": "not yours"}}], f)
+        self.assertEqual(asked()[0], 403)                               # an address of no linked network
+
+
 class TestFedDns(unittest.TestCase):
     """The link's DNS for a partner seen under another domain or mesh (vpn-server/fed-dns.py.j2)."""
 
@@ -6751,7 +6824,7 @@ GO_BACK = {
     "vault": [],
     "vip": ["kn-vip"],
     "vpn-client": ["kn-vpn-client"],
-    "vpn-server": ["kn-vpn-server", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
+    "vpn-server": ["kn-vpn-server", "kn-fed-link", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
     "xmpp": [],
 }
 GO_BACK_LABEL = "kiwi.update.go-back"
