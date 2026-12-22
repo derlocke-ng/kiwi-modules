@@ -125,8 +125,8 @@ SVG
     ka system domain set-image /root/kiwi.svg svg >/dev/null 2>&1 || true
     printf '%s' "$policy" > "$mark"
 fi
-# Who may change their own user name at Kanidm: everyone, as it comes. Nextcloud knows people by that name (its user is
-# preferred_username): a person who took the name of one who had left opened that one's files (tried on 22 Dec 2026).
+# Who may change their own user name at Kanidm: everyone, as it comes. The apps know people by the
+# account's id, but Forgejo and Immich keep the name and address of the first sign-in: whoever takes that name later is refused.
 # Kanidm has one rule for the user name and the display name, and none can be made beside it (its admin may not, 1.12.4):
 # the display name has a page of its own, /display-name (the sign-up page's container), which people sign in to
 self_names() {      # looked at with every apply: a new version of Kanidm sets its own groups right again
