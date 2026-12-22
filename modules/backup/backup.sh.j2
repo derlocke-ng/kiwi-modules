@@ -478,6 +478,7 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
         [[ $verb == stop ]] || continue
         case $(systemctl is-active "$s.service" 2>/dev/null) in active|activating|reloading|deactivating) rc=1; echo "backup: $s still runs" >&2 ;; esac
 {% else %}
+        docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
         docker "$verb" "$s" >/dev/null
         [[ $verb == stop ]] || continue
         [[ $(docker inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$s" 2>/dev/null) != true ]] || { rc=1; echo "backup: $s still runs" >&2; }
