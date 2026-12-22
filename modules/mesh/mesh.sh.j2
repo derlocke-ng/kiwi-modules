@@ -457,7 +457,7 @@ table inet kiwi_mesh_way {
 N
     then
         for x in a b; do
-            while ip rule del pref "${WAY[$x]}" 2>/dev/null; do :; done
+            for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "${WAY[$x]}" 2>/dev/null || break; done      # (the ones from before)
             ip rule add pref "${WAY[$x]}" fwmark "${MARK[$x]}/$MARKS" lookup "${WAY[$x]}" 2>/dev/null || true
         done
     else

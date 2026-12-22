@@ -2943,6 +2943,8 @@ trap 'test_clean' EXIT
                      'iifname != "kiwi-mesh-*" ct mark and 0x00ff0000 == 0x00b10000 meta mark set meta mark and 4278255615 or 0x00b10000',
                      "type route hook output priority mangle"):
             self.assertIn(line, ways)
+        # (rules from a run before are taken away first, a bounded number of times: never a loop that cannot end)
+        self.assertIn('for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "${WAY[$x]}" 2>/dev/null || break; done', read(out, "kiwi/mesh.sh"))
         rules = [x for x in read(t, "ip").splitlines() if x.startswith("rule add")]
         self.assertEqual(rules, ["rule add pref 151 fwmark 0x00a10000/0x00ff0000 lookup 151",
                                  "rule add pref 152 fwmark 0x00b10000/0x00ff0000 lookup 152"])
