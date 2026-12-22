@@ -4,6 +4,14 @@
 
 - **Accounts 1.6.0, a name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People can change their own name only with `self_rename` on now; an admin changes display names.
 
+## 0.219.0 — Fewer questions to the masters
+
+- **Mesh, a master is asked whether it stops only when it does not answer a ping** (kiwi-stack 0.9.86). One question every 10 seconds went into its Pi-hole's log, which keeps 91 days: 48 MB for each machine.
+## 0.218.0 — back within a second after a restart, names while a master is away
+
+- **Mesh, one of two masters away:** while a master is about to stop (kiwi-stack 0.9.85 says so) or does not answer, this machine and its containers ask the other master for the network's names. The first name took 5 seconds before, and in a container every name took 3.
+- **Back within a second after a restart:** a container with a fixed address keeps its hardware address too. podman gave each new container another one, and the machine and the containers beside it went on sending to the old one for 25 to 45 seconds: every restart of the proxy, of a VPN server or of an app cost that. Measured on a test network: 0.14 s now. Every container restarts once with this release.
+
 ## 0.217.0 — netboot alarm, a new machine's first contact, TURN bandwidth
 
 - **Netboot, the second request:** said once an hour for each machine, and not after a transfer that broke off (its own installer asks again then).
