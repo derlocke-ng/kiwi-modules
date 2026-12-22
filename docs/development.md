@@ -65,12 +65,15 @@ seed. kiwi-server's command `rotate seed` uses it.
 | In `module.yaml` | Meaning |
 |---|---|
 | `rotate: restart` | The containers read the secret at every start and keep it nowhere else. New files and a restart are enough. |
-| `rotate: { in: <container>, run: <command> }` | The secret lives in a database or an account. The command runs in that container of the module before the restart, with the new value in `$NEW`, and sets it there. `name:` in place of `in:` names a container whose name does not start with the prefix. |
+| `rotate: { in: <container>, run: <command> }` | The secret lives in a database or an account. The command runs in that container of the module before the restart, with the new value in `$NEW` and the one before in `$OLD`, and sets it there. `name:` in place of `in:` names a container whose name does not start with the prefix. |
 | a list of such mappings | The steps run in order. All of them must work. |
 | nothing | The secret keeps its value when the seed is replaced. |
 
 A command must work whatever the value is at that moment, and it must be safe
-to run twice.
+to run twice. The admin password of an app is changed only while the account
+still has `$OLD`: a password a person gave it in the app stays theirs. A command
+that cannot tell ends with an error, and the secret keeps its value.
+`tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
 ## Images a script runs
 

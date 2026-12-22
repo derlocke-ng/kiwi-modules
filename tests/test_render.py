@@ -6355,17 +6355,39 @@ class TestRotateAttribute(unittest.TestCase):
                     {"in": "x", "name": "y", "run": "$NEW"}, [{"run": "$NEW"}], ["x"]):
             with self.assertRaisesRegex(KiwiError, "rotate needs"):
                 Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": bad})
+        # a program that reads it from its environment names it without the dollar sign
+        s = Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": {"in": "x", "run": "node -e 'process.env.NEW'"}})
+        self.assertEqual(s.rotate, "exec")
+
+    def test_an_admins_own_password_stays(self):
+        """An app's admin password is changed only while it is the generated one ($OLD), and a command that is not given that one
+        ends with an error before it changes anything (tried with the apps themselves: tests/apps/rotate-passwords.sh)."""
+        import subprocess
+        from kiwimodules import modules as modmod
+        ms, seen = modmod.discover(), []
+        for m in ms.modules.values():
+            for s in m.settings:
+                if s.rotate == "exec" and not s.key.startswith(("db_", "database_")):
+                    seen.append("%s.%s" % (m.name, s.key))
+                    for step in s.rotate_steps:
+                        self.assertTrue(step["run"].startswith(': "${OLD:?}"'), seen[-1])
+                        r = subprocess.run(["sh", "-c", step["run"]], env={"PATH": os.environ["PATH"], "NEW": "x"}, capture_output=True, text=True)
+                        self.assertNotEqual(r.returncode, 0, seen[-1])
+                        self.assertIn("OLD", r.stderr)
+        self.assertIn("cloud.admin_password", seen)
 
     def test_the_marked_ones(self):
         from kiwimodules import modules as modmod
         ms = modmod.discover()
         marked = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "restart")
         changed_in_place = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "exec")
-        self.assertEqual(changed_in_place, ["cloud.database_password", "immich.db_password", "paperless.db_password"])
+        self.assertEqual(changed_in_place, [
+            "btcpay.admin_password", "cloud.admin_password", "cloud.database_password", "cloud.signaling_secret", "cloud.turn_secret",
+            "firefox-sync.db_password", "immich.admin_password", "immich.db_password", "paperless.admin_password", "paperless.db_password"])
         self.assertEqual(marked, [
-            "ai.api_key", "backup.server_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret", "cloud.redis_password", "cloud.talk_internal_secret",
-            "cloud.whiteboard_secret", "dns.pihole_password", "downloader.transmission_password", "git.admin_password",
-            "paperless.secret_key", "sftp.sftp_password", "vpn-server.wg_password", "xmpp.admin_password"])
+            "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
+            "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
+            "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password", "vpn-server.wg_password", "xmpp.admin_password"])
 
 
 

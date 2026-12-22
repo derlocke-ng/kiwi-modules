@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The apps' passwords follow a new seed** (kiwi-server's *Rotate service secrets*): the admin's password in Nextcloud, Immich, Paperless and BTCPay, while it is still the generated one. A password a person gave the admin stays theirs. Also Talk's TURN, signaling and recording secrets, the password of Nextcloud's full text search, and Firefox Sync's database password and server secret. The keys that encrypt data keep their value (2FAuth, Forgejo, the backups), and so do the admin passwords of OpenCloud, Portainer and Unsloth Studio, which have no way to change them while they run.
+- **`rotate:` commands** get the value from before in `$OLD`.
+
 ## 0.219.0 — Fewer questions to the masters
 
 - **Mesh, a master is asked whether it stops only when it does not answer a ping** (kiwi-stack 0.9.86). One question every 10 seconds went into its Pi-hole's log, which keeps 91 days: 48 MB for each machine.

@@ -4,7 +4,7 @@ module:
   name: cloud
   title: Files (Nextcloud)
   summary: "Files, calendar and contacts (Nextcloud)"
-  version: 2.3.3
+  version: 2.4.0
   description: "Nextcloud from the AIO project's containers, without the AIO master container: no docker socket, runs on podman, secrets generated at render, updates and backups through kiwi-stack. Collabora, Talk, Imaginary, ClamAV, full-text search and the whiteboard are switches."
   category: productivity
   node_types: [node]
@@ -164,8 +164,19 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # Only while the user has the generated one: a password a person gave it stays. Not with files encrypted for each
+    # user (useMasterKey 0), which a new password would make unreadable.
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"
+        su-exec www-data php -r 'require "/var/www/html/lib/base.php";
+          if (\OCP\Server::get(\OCP\IConfig::class)->getAppValue("encryption", "useMasterKey", "1") === "0") exit(4);
+          exit(\OCP\Server::get(\OCP\IUserManager::class)->checkPassword("admin", getenv("OLD")) ? 0 : 3);'
+        case $? in 0) ;; 3) exit 0 ;; *) exit 1 ;; esac
+        OC_PASS="$NEW" su-exec www-data php /var/www/html/occ user:resetpassword --password-from-env admin >/dev/null
     label: Admin password
-    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed."
+    help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed. A password you gave admin in Nextcloud stays when the service secrets are rotated."
   - key: nextcloud_datadir
     label: Data directory
     help: "Where the files live, e.g. a big disk mounted at /mnt/data/nextcloud. Empty: <Compose project directory>/knnc-data. Do not change after the first start."
@@ -370,11 +381,24 @@ settings:
   - key: turn_secret
     type: secret
     generate: true
+    # Talk keeps it with the server's address. One that a person entered for a server of their own stays.
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"; occ() { su-exec www-data php /var/www/html/occ "$@"; }
+        v=$(occ config:app:get --default-value= spreed turn_servers) || exit 1
+        case $v in *"$OLD"*) occ config:app:set spreed turn_servers --value="$(printf '%s' "$v" | sed "s/$OLD/$NEW/g")" >/dev/null ;; esac
     group: Generated
     help: "Shared by Nextcloud and Talk's TURN server, which lets callers through with it. Empty: generated from the network's seed."
   - key: signaling_secret
     type: secret
     generate: true
+    rotate:
+      name: nextcloud-aio-nextcloud
+      run: |-
+        : "${OLD:?}"; occ() { su-exec www-data php /var/www/html/occ "$@"; }
+        v=$(occ config:app:get --default-value= spreed signaling_servers) || exit 1
+        case $v in *"$OLD"*) occ config:app:set spreed signaling_servers --value="$(printf '%s' "$v" | sed "s/$OLD/$NEW/g")" >/dev/null ;; esac
     group: Generated
     help: "Shared by Nextcloud and Talk's signaling server. Empty: generated from the network's seed."
   - key: talk_internal_secret
@@ -386,6 +410,7 @@ settings:
   - key: recording_secret
     type: secret
     generate: true
+    rotate: restart
     group: Generated
     help: "Shared by Nextcloud and Talk's recording server. Empty: generated from the network's seed."
   - key: onlyoffice_secret
@@ -403,6 +428,7 @@ settings:
   - key: fulltextsearch_password
     type: secret
     generate: true
+    rotate: restart
     group: Generated
     help: "The password of Elasticsearch's user elastic, which Nextcloud logs in with. Empty: generated from the network's seed."
   - key: whiteboard_secret

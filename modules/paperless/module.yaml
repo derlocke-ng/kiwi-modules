@@ -4,7 +4,7 @@ module:
   name: paperless
   title: Documents (Paperless)
   summary: "Scanned documents, searchable"
-  version: 1.2.2
+  version: 1.3.0
   description: "Paperless-ngx, scanned documents with OCR and full-text search, behind the reverse proxy at paperless.<hostname>"
   category: productivity
   node_types: [node]
@@ -103,6 +103,18 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # only while the user has the generated one: a password a person gave it stays
+    rotate:
+      in: paperless
+      run: |-
+        : "${OLD:?}"; cd /usr/src/paperless/src && python3 manage.py shell -c '
+        import os
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(username="admin").first()
+        if user and user.check_password(os.environ["OLD"]):
+            user.set_password(os.environ["NEW"])
+            user.save()
+        '
     label: Admin password
     help: "The password of the Paperless user `admin`, set on the first start. Empty: generated from the seed."
   - key: ocr_language

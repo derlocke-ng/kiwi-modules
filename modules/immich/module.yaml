@@ -4,7 +4,7 @@ module:
   name: immich
   title: Photos (Immich)
   summary: "Photos and videos from your phones"
-  version: 1.4.0
+  version: 1.5.0
   description: "Immich, photos and videos from your phone, behind the reverse proxy at immich.<hostname>"
   category: productivity
   node_types: [node]
@@ -125,6 +125,25 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # Only while the admin has the generated one: a password a person gave it stays. With password logins switched off
+    # nobody can tell, so it keeps its value.
+    rotate:
+      in: immich
+      run: |-
+        : "${OLD:?}"; node -e '
+        const {KIWI_ADMIN_EMAIL: email, OLD, NEW} = process.env, api = "http://127.0.0.1:2283/api";
+        const post = (path, body, token) => fetch(api + path, {method: "POST", body: JSON.stringify(body),
+          headers: {"Content-Type": "application/json", ...(token ? {Authorization: "Bearer " + token} : {})}});
+        (async () => {
+          if ((await (await fetch(api + "/server/features")).json()).passwordLogin !== true) throw "off";
+          const login = await post("/auth/login", {email, password: OLD});
+          if (login.status === 401) return;
+          if (!login.ok) throw login.status;
+          const token = (await login.json()).accessToken;
+          const change = await post("/auth/change-password", {password: OLD, newPassword: NEW}, token);
+          await post("/auth/logout", {}, token);
+          if (!change.ok) throw change.status;
+        })().catch(() => process.exit(1));'
     label: Admin password
     help: "The password of that first admin, set at the first start. Empty: generated from the network's seed."
   - key: db_password
