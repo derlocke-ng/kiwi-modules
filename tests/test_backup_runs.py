@@ -148,6 +148,7 @@ class BackupRuns(unittest.TestCase):
         test_render.TestRender.setUp(self)
         self.fake = os.path.join(self.tmp, "fake")
         os.makedirs(os.path.join(self.fake, "bin"))
+        self.fstab()
         for n in ("podman", "systemctl"):
             p = os.path.join(self.fake, "bin", n)
             with open(p, "w") as f:
@@ -170,7 +171,8 @@ class BackupRuns(unittest.TestCase):
             script = f.read()
         self.script = os.path.join(self.docker, "kiwi", "backup.sh")
         with open(self.script, "w") as f:
-            f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from.")))
+            f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from."))
+                    .replace("/etc/fstab", os.path.join(self.tmp, "fstab")))
         self.parts = {}
         for line in script.splitlines():
             for kind in ("FREEZE", "FROZEN", "BULK", "SERVICES"):
@@ -212,6 +214,15 @@ class BackupRuns(unittest.TestCase):
         r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=env, timeout=60, input=stdin)
         self.said = r.stdout + r.stderr
         return r.returncode
+
+    def fstab(self, *lines, mounted=()):
+        """The machine's /etc/fstab, and which of its mount points have their disk."""
+        with open(os.path.join(self.tmp, "fstab"), "w") as f:
+            f.write("".join(x + "\n" for x in lines))
+        p = os.path.join(self.fake, "bin", "mountpoint")
+        with open(p, "w") as f:
+            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]]\n" % " ".join(mounted))
+        os.chmod(p, 0o755)
 
     def service(self):
         """As systemd runs kn-backup.service: the condition in a process of its own, then the backup."""
@@ -363,6 +374,24 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("backup"), 0, self.said)
         self.assertFalse(self.mark("emptied/paperless"))
         self.assertEqual(self.run_it("backup"), 0, self.said)                           # the last backup has it empty now
+
+    def test_a_disk_that_is_not_mounted_fails_the_run_also_when_the_app_wrote_into_the_bare_folder(self):
+        self.machine().put("monday")
+        home = self.place(self.parts["BULK", "paperless"][0])
+        self.fstab("# a comment", "UUID=1 / xfs defaults 0 0", "/dev/mapper/data %s auto nofail 0 2" % self.tmp, mounted=[self.tmp])
+        self.assertEqual(self.service(), 0, self.said)
+        n = len(self.stored())
+        self.put("a new, empty app", "BULK")
+        for at in (self.tmp, home, home + "/photos"):                                   # above it, it, in it
+            self.fstab("/dev/mapper/data %s auto nofail 0 2" % at.replace(" ", "\\040"))
+            self.assertEqual(self.run_it("backup"), 1, self.said)
+            self.assertIn("the disk of %s is not mounted" % at, self.said)
+            self.assertEqual(self.run_it("emptied", "paperless"), 0)                    # not what "emptied" is for
+            self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertFalse([x for x in self.log() if x.startswith("stored paperless,bulk")][1:])
+        self.fstab("/dev/mapper/data %s auto noauto 0 2" % home, "/dev/x %s-other auto nofail 0 2" % home, "/dev/y none swap sw 0 0")
+        self.assertEqual(self.run_it("backup"), 0, self.said)                           # not meant to be there, or another's
+        self.assertGreater(len(self.stored()), n)
 
     def test_a_folder_that_never_was_is_only_said(self):
         self.machine().put("monday")
