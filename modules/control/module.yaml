@@ -4,7 +4,7 @@ module:
   name: control
   title: Control node (kiwi-server)
   summary: "The control page of your network"
-  version: 1.5.2
+  version: 1.6.0
   description: "The control node (design/control-plane.md in kiwi-server): kiwi-server with the control page at control.<hostname>, for the VPN only. It keeps the fleet file and the secrets in the secret store, which its password opens into RAM; then it runs a status check on every machine by itself, applies the role of RAM masters, and runs the applies started from a phone."
   category: system
   node_types: [node]
@@ -32,7 +32,7 @@ storage:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-control-public", type: dir, required: false }
 
 urls:
-  - "Control: https://{{ control_hostname or 'control.' ~ hostname }} (from the VPN)"
+  - "Control: https://{{ second_hostname or control_hostname or 'control.' ~ hostname }} (from the VPN)"
   - "{% if status_page %}Status: https://{{ status_hostname or 'status.' ~ hostname }} (no login){% endif %}"
   - "{% if play_page %}Game page: https://{{ play_hostname or 'play.' ~ hostname }} (the network's accounts, group {{ play_group }}){% endif %}"
 
@@ -54,6 +54,8 @@ nginx:
     name: control
     server: "{{ container_prefix }}-control:8740"
   server_name: "{{ control_hostname or 'control.' ~ hostname }}"
+  # the name that stays when the control node moves to another machine; the one above goes on answering
+  also: "{{ second_hostname }}"
   proxy_pass: "http://control"
   client_max_body_size: "65m"      # a network backup is 64 MB at most
   proxy_read_timeout: 300s
@@ -217,6 +219,12 @@ settings:
     label: Host name
     help: "Empty: control.<hostname>."
     default: ""
+  - key: second_hostname
+    group: Generated
+    label: Second host name
+    help: "Filled in by kiwi-server: control.<domain>, a second name of the control page that stays when the control node moves to another machine."
+    default: ""
+    pattern: '[a-z0-9.-]*'
   - key: status_page
     type: bool
     label: Status page

@@ -841,6 +841,7 @@ TEST_MISSED=$DIR/restore-test.missed
 TEST_PLACE=/var/tmp             # where the scratch folder is made
 TEST_LIMIT=20h                  # a test that takes longer has failed
 TEST_WAIT=$(( 6 * 3600 ))       # seconds a test waits for a backup or a restore that runs
+YIELD_WAIT=900                  # seconds a backup or a restore waits for another one that runs
 TEST_EVERY=$(( 13 * 43200 ))    # six and a half days: the daily timer makes that a week
 TEST_AGAIN=$(( 20 * 3600 ))     # a module that failed once: the next day
 TEST_WORK=''                    # the scratch folder, deleted when the script ends (test_clean)
@@ -1088,19 +1089,20 @@ test_run() { # [MODULE]: a restore test, holding lock 9 from start to end
 }
 
 # A backup or a restore comes before a restore test: a test the timer started is stopped (it runs again
-# the next day); one started by hand is not. Takes lock 9, or says why not.
+# the next day); one started by hand is not. That one, and a backup or a restore that runs, are waited
+# for (YIELD_WAIT). Takes lock 9, or says why not.
 test_yield() {
+    local what="a backup or a restore"
     flock -n 9 && return 0
     if [[ -f $DIR/test-running ]] && systemctl is-active -q kn-backup-test.service 2>/dev/null; then
         echo "backup: a restore test is running: it is stopped, the backup or the restore comes first"
         systemctl stop kn-backup-test.service
         flock -w 900 9 && return 0
     fi
-    if [[ -f $DIR/test-running ]]; then
-        echo "backup: a restore test is running on this machine: try again when it is done" >&2
-    else
-        echo "backup: a backup or a restore is running on this machine: try again when it is done" >&2
-    fi
+    [[ ! -f $DIR/test-running ]] || what="a restore test"
+    echo "backup: $what is running on this machine: waiting for it, at most $(( YIELD_WAIT / 60 )) minutes"
+    flock -w "$YIELD_WAIT" 9 && return 0
+    echo "backup: $what still runs on this machine: try again when it is done" >&2
     return 1
 }
 
