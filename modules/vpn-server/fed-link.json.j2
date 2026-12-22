@@ -1,0 +1,8 @@
+{# each linked network: where its master answers from here, the addresses it asks from, and what it is told (link_info) #}
+[
+{%- for pname, p in (federation or {}).items() if p.dns or p.seen_as %}
+  {"name": {{ pname | tojson }}, "at": {{ ((p.seen_as or {}).dns or p.dns) | tojson }},
+   "nets": {{ ([p.mesh] + ([p.seen_as.mesh] if p.seen_as and p.seen_as.mesh else [])) | tojson }},
+   "tell": {{ (link_info or {}).get(pname, {}) | tojson }}}{{ ',' if not loop.last }}
+{%- endfor %}
+]
