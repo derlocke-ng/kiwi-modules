@@ -864,6 +864,7 @@ class Renderer:
     def render_compose(self, spec, ordered, base, bundle, ready=()):
         services, volumes, networks = {}, {}, {}
         module_services = {}
+        owners = {}         # service -> its module
         for name in ordered:
             mod = self.ms.get(name)
             text = mod.template("compose")
@@ -880,8 +881,8 @@ class Renderer:
                 self.bind_ports(name, listen, doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
-                    raise KiwiError("service %s is defined by two modules" % svc)
-                services[svc] = body
+                    raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
+                services[svc], owners[svc] = body, name
                 if name in ready:               # made, not started: `up` leaves a service of a profile alone
                     body = services[svc] = dict(body or {}, profiles=[READY])
                     bundle.ready_services.append(svc)
