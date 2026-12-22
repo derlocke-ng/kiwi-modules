@@ -19,7 +19,8 @@ The format of `module.yaml` and `role.yaml` is described with kiwi-server:
 ## Run the tests
 
 ```bash
-python3 -m unittest discover -s tests
+python3 tests/run-parallel.py              # every test, one process per core
+python3 -m unittest discover -s tests -v   # one after the other, each test named
 ```
 
 The tests need PyYAML and Jinja2. They render every preset, compare one
