@@ -6674,7 +6674,11 @@ GO_BACK = {
     "btcpay": [],                                         # PostgreSQL, the chain, migrations; four images, one set
     "cache": ["kn-cache-*", "kn-cache-apt", "kn-cache-files"],          # caches
     "cloud": [],                                          # Nextcloud AIO: one set of images, PostgreSQL, migrations
-    "control": [],                                        # the network's data; the public page shares its image
+    # the control page and the public page (one image): an image that does not answer must not take a network's control
+    # page away. Their unit names an exact release whose image is built anew every week, and kiwi-server's own guard
+    # only looks when the control node updates itself (the owner's decision, 22 Dec 2026). The network's data is the
+    # fleet folder, which a release reads as the one before wrote it
+    "control": ["kn-control", "kn-control-public"],
     "dhcp-relay": ["kn-dhcphelper"],
     "dns": ["kn-dns-up"],                                 # not Pi-hole: it migrates gravity.db, its query log, its config
     "downloader": [],                                     # Transmission's and JDownloader's state
