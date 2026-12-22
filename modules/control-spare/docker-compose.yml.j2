@@ -26,6 +26,9 @@ services:
       - {{ docker_dir }}/{{ container_prefix }}-control:/fleet:Z
       - /dev/shm/{{ container_prefix }}-control:/store-ram:Z
     restart: unless-stopped
+    # as the control page: an update that leaves it without an answer goes back to the image it had (kiwi-stack)
+    labels:
+      kiwi.update.go-back: "true"
     # the page answers
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8740/healthz', timeout=5)"]
