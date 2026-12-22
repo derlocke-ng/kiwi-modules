@@ -5367,6 +5367,35 @@ esac
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertFalse([n for n in yaml.safe_load(f)["services"] if "game" in n])
 
+    def test_a_nextcloud_that_stops_lets_its_uploads_end(self):
+        """Stopped in the middle of a large overwrite, the file kept what had arrived (a VM, 22 Dec 2026): PHP's workers were
+        killed at once, the web server after dinit's 10 s."""
+        out = self.render("sh3-uploads", json.loads(json.dumps(SH3)))
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            web = yaml.safe_load(f)["services"]["nextcloud-aio-apache"]
+        self.assertEqual((web["command"], web["stop_grace_period"]), (["/bin/sh", "/kiwi-start.sh"], "135s"))
+        self.assertIn("/home/user/docker/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z", web["volumes"])
+        self.assertIn("TimeoutStopSec=150\n", read(out, "quadlets/nextcloud-aio-apache.container"))
+        # the script for real: the image's services, each with the time, and dinit with all of them
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for d in ("dinit.d", "bin"):
+            os.makedirs(os.path.join(tmp, d))
+        for s in ("apache", "caddy"):
+            with open(os.path.join(tmp, "dinit.d", s), "w") as f:
+                f.write("type = process\ncommand = %s" % s)
+        with open(os.path.join(tmp, "bin", "dinit"), "w") as f:
+            f.write("#!/bin/sh\necho \"$*\"\n")
+        os.chmod(os.path.join(tmp, "bin", "dinit"), 0o755)
+        script = read(out, "nextcloud-aio-apache/kiwi-start.sh").replace("/etc/dinit.d", tmp + "/dinit.d").replace("/tmp/kiwi-dinit", tmp + "/own")
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=tmp + "/bin:" + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "--system --container --services-dir %s/own apache caddy\n" % tmp, r.stderr)
+        self.assertEqual(read(tmp, "own/caddy"), "type = process\ncommand = caddy\nstop-timeout = 120\n")
+        # PHP: its workers get the time, and dinit waits longer than they do
+        before = read(out, "nextcloud-aio-nextcloud/kiwi-before.sh")
+        self.assertIn("process_control_timeout = 120", before)
+        self.assertIn("stop-timeout = 130", before)
+
     def test_nextclouds_database_gets_its_settings_back_after_a_power_cut(self):
         out = self.render("sh3-dbguard", json.loads(json.dumps(SH3)))
         with open(os.path.join(out, "docker-compose.yml")) as f:

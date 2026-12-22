@@ -156,6 +156,19 @@ the stack and writes only those that differ. Known gaps:
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).
 
+## Nextcloud and uploads that are cut off
+
+Nextcloud writes a new version of a file over the old one. If the upload is cut
+off in the middle, the file keeps what had arrived, and the sync clients take
+that over. The fault is Nextcloud's own (nextcloud/server, issue 62853), and no
+release has the fix yet.
+
+When Nextcloud stops for an update, an apply, a switchover or a restart, it
+takes no new requests and gives those that run up to two minutes to end. An
+upload that needs longer is cut off. So is one during a power cut or a crash.
+Two things help then: the file's versions in Nextcloud, and the backup, which
+keeps earlier versions of every file.
+
 ## Write your own module
 
 A module is a directory `modules/<name>/` with a `module.yaml` and its
