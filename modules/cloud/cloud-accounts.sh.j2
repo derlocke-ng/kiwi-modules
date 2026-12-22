@@ -21,7 +21,10 @@ occ_secret() { {{ runtime }} exec -e KIWI_SECRET --user "$WWW_DATA" nextcloud-ai
 
 for _ in {1..360}; do
     status=$(occ status --output=json 2>/dev/null || true)
-    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] && break
+    # ... and php-fpm answers: until then the image's own start script writes config.php with some hundred occ calls, and a
+    # setting made in between was lost again (after a machine's restart, 22 Dec 2026)
+    [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && break
     sleep 5
 done
 
@@ -34,7 +37,8 @@ occ config:app:set --value=1 user_oidc allow_multiple_user_backends >/dev/null
 occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=false >/dev/null
 # the accounts live on the network itself, at a private address and under a name like .home or .internal. Nextcloud asks no such
 # host unless it is told to: the sign-in ended at "Could not reach the OpenID Connect provider" (a managed desktop's first
-# sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts
+# sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts.
+# kiwi.config.php says it too, which nothing in Nextcloud writes: here for a Nextcloud that runs and has not read that file yet
 occ_set config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
