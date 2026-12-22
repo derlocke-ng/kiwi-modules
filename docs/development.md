@@ -19,7 +19,8 @@ The format of `module.yaml` and `role.yaml` is described with kiwi-server:
 ## Run the tests
 
 ```bash
-python3 -m unittest discover -s tests
+python3 tests/run-parallel.py              # every test, one process per core
+python3 -m unittest discover -s tests -v   # one after the other, each test named
 ```
 
 The tests need PyYAML and Jinja2. They render every preset, compare one
@@ -33,13 +34,15 @@ rendered files, the golden bundle has to be updated in both repositories.
 
 ## What CI checks
 
-On every push and pull request, on Ubuntu:
+For every pull request and every change of `main`, on Ubuntu:
 
 1. `shellcheck` on `bin/kiwi-modules` and `install.sh`,
 2. that every Python file compiles,
 3. the unit tests,
 4. an install into a temporary prefix and a render of `examples/sh3.yaml` and
    `examples/master.yaml`.
+
+A newer push to a pull request ends the run of the one before it.
 
 ## Release
 

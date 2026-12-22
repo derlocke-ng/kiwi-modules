@@ -2234,7 +2234,8 @@ trap 'test_clean' EXIT
         self.assertNotIn("test-running", out)
         self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
         # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
-        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
+        # (the stand-in for systemctl stops nothing, so the lock is free when its holder ends: after 3 s here, not 30)
+        rc, out, err, _l, d = self.restore_test(hold.replace("sleep 30", "sleep 3") + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
         self.assertIn("got-lock", out, err)
         self.assertIn("systemctl stop kn-backup-test.service", read(d, "log"))
         # one started by hand is not stopped: the backup waits for it, and says why it does not run when it does not end
@@ -2459,7 +2460,8 @@ trap 'test_clean' EXIT
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
+                    '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)
@@ -2509,11 +2511,12 @@ trap 'test_clean' EXIT
         self.assertNotIn(" sync ", calls)
         self.assertIn("/quince.home/**", calls)
         self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
-        # another repository under a name the copy has (a machine installed anew began an empty one): left out
+        # another repository under a name the copy has (a machine installed anew began an empty one): left out, and said
         with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
             f.write("new")
         r, calls = nightly()
-        self.assertIn("not brought to the copy: quince.home", r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NOT in the copy: the backups of quince.home", r.stdout)
         self.assertIn("/quince.home/**", calls)
         # while one comes back (the lock), tonight's copy waits
         import fcntl
@@ -3729,6 +3732,7 @@ class TestFederation(unittest.TestCase):
         self.assertIn("--no-cloudflare --disable-tools", cmd)            # no tunnel, no tools; no JupyterLab
         self.assertIn("unsloth-studio-run --stored", cmd)                # the initial password only once
         meta = yaml.safe_load(open(os.path.join(ROOT, "modules", "ai", "module.yaml")))
+        self.assertEqual(meta["module"]["title"], "Local AI")            # two engines: the title names neither
         self.assertEqual([(x.get("user", ""), x["password"], x["when"]) for x in meta["logins"]],
                          [("unsloth", "studio_password", "studio"), ("", "api_key", "lean")])
         nginx = "".join(open(os.path.join(r, f)).read() for r, _d, fs in os.walk(out) for f in fs if f == "nginx.conf")
@@ -5200,6 +5204,50 @@ esac
         os.makedirs(os.path.join(self.tmp, "empty"))
         with self.assertRaisesRegex(KiwiError, "module source e: no modules in"):
             modules.discover(extra=[("e", os.path.join(self.tmp, "empty"))])
+
+    def test_an_output_with_each_makes_one_file_per_entry(self):
+        """Backlog 260: a server with several exits, each exit's logins in a file that only its own container mounts."""
+        src = self.source()
+        mod = os.path.join(src, "hello")
+        with open(os.path.join(mod, "module.yaml")) as f:
+            meta = yaml.safe_load(f)
+        meta["settings"] += [{"key": "exits", "type": "map", "label": "Exits", "help": "x", "default": {}},
+                             {"key": "logins", "type": "map", "label": "Logins", "help": "x", "secret": True,
+                              "generate_each": "exits"}]
+        meta.setdefault("templates", {}).update(logins="logins.j2", watch="watch.service.j2")
+        meta.setdefault("outputs", {}).update(
+            logins={"each": "exits", "path": "{{ container_prefix }}-hello/{{ item }}.conf", "mode": 0o600},
+            watch={"each": "exits", "kind": "host_unit", "name": "kn-hello-{{ item }}.service"})
+        for name, text in (("logins.j2", "{{ item }} {{ exits[item] }} {{ logins[item] }}\n"),
+                           ("watch.service.j2", "[Service]\nExecStart=/bin/true {{ item }}\n")):
+            with open(os.path.join(mod, name), "w") as f:
+                f.write(text)
+
+        def render(name, exits):
+            with open(os.path.join(mod, "module.yaml"), "w") as f:
+                yaml.safe_dump(meta, f)
+            m = self.games_machine()
+            m["node"]["modules"] = ["vpn-client", "hello"]
+            m["node"].pop("games")
+            m["node"]["hello"] = {"exits": exits}
+            out, err = os.path.join(self.tmp, name + ".bundle"), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.main(["render", self.write(name, m), "-o", out, "--source", "community=" + src])
+            return out, rc, err.getvalue()
+        out, rc, err = render("each", {"berlin": "one", "oslo": "two"})
+        self.assertEqual(rc, 0, err)
+        berlin, oslo = read(out, "kn-hello/berlin.conf"), read(out, "kn-hello/oslo.conf")
+        self.assertRegex(berlin, r"^berlin one \w{16}\n$")
+        self.assertRegex(oslo, r"^oslo two \w{16}\n$")
+        self.assertNotEqual(berlin.split()[2], oslo.split()[2])
+        self.assertEqual(os.stat(os.path.join(out, "kn-hello/oslo.conf")).st_mode & 0o777, 0o600)
+        self.assertIn("/bin/true oslo", read(out, "host-units/kn-hello-oslo.service"))
+        out, rc, err = render("each-none", {})
+        self.assertEqual((rc, os.path.exists(os.path.join(out, "kn-hello"))), (0, False), err)
+        # a name that would leave its folder, and a path that is the same for all
+        self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
+        meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
+        self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
 
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules
