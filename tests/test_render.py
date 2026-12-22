@@ -3652,6 +3652,7 @@ class TestFederation(unittest.TestCase):
         self.assertIn("--no-cloudflare --disable-tools", cmd)            # no tunnel, no tools; no JupyterLab
         self.assertIn("unsloth-studio-run --stored", cmd)                # the initial password only once
         meta = yaml.safe_load(open(os.path.join(ROOT, "modules", "ai", "module.yaml")))
+        self.assertEqual(meta["module"]["title"], "Local AI")            # two engines: the title names neither
         self.assertEqual([(x.get("user", ""), x["password"], x["when"]) for x in meta["logins"]],
                          [("unsloth", "studio_password", "studio"), ("", "api_key", "lean")])
         nginx = "".join(open(os.path.join(r, f)).read() for r, _d, fs in os.walk(out) for f in fs if f == "nginx.conf")
