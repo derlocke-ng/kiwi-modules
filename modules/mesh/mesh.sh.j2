@@ -21,9 +21,58 @@ if [ "${1:-}" = watch ]; then
     # machine's next key renewal (up to 2 minutes, lab 7 Dec 2026). The ranges are read from the routes.
     # And an interface that should be there and is not (gone, down, without its address) is set up again after three looks:
     # nobody reaches a machine whose VPN is down to do that (a drill, 19 Dec 2026). Off on purpose: stop this service first
+    # And a master that says it stops in a moment (kiwi-stack 0.9.85) leaves the list of DNS servers here until it answers
+    # again: systemd-resolved stays with the one it asked last and waits 5 s for it before it asks the other (22 Dec 2026)
     sys=${KIWI_MESH_SYS:-/sys/class/net}
+    run=${KIWI_MESH_RUN:-/run}
+    names=${KIWI_MESH_NAMES:-/etc/systemd/resolved.conf.d/92-kiwi-names.conf}
+    aside=$run/systemd/resolved.conf.d/95-kiwi-leaving.conf         # (after kiwi-stack's 91 and 92: its DNS= counts)
+    out=''
+{% raw %}
+    asks() {        # ADDRESS NAME: how many answers its DNS server has for NAME; nothing said: it did not reply
+        local q='\113\127\001\000\000\001\000\000\000\000\000\000' l
+        for l in ${2//./ }; do q+=$(printf '\\%03o' "${#l}")$l; done
+        # shellcheck disable=SC2059
+        printf "$q"'\000\000\001\000\001' > "$run/kiwi-mesh-watch.q"       # (by way of a file: one write, one packet)
+        { exec 6<>"/dev/udp/$1/${KIWI_MESH_DNS_PORT:-53}"; } 2>/dev/null || return 0
+        cat "$run/kiwi-mesh-watch.q" >&6 2>/dev/null || true
+        timeout 2 head -c 8 <&6 2>/dev/null | od -An -tu1 | awk 'NF >= 8 {print $7 * 256 + $8}' || true
+    }
+{% endraw %}
+    names_back() {  # every DNS server again
+        [ -f "$aside" ] || return 0
+        rm -f "$aside"; out=''
+        systemctl reload-or-restart systemd-resolved 2>/dev/null || true
+    }
+    names_aside() { # MASTER...: without the one that is about to stop, while another one answers
+        local dom m o s list left=''
+        dom=$(awk -F '=~' '$1 == "Domains" {print $2; exit}' "$names" 2>/dev/null || true)
+        [ -n "$dom" ] || { names_back; return 0; }
+        if [ -n "$out" ]; then
+            case " $* " in *" $out "*) [ "$(asks "$out" "_kiwi-leaving.$dom")" = 0 ] || return 0 ;; esac
+            echo "mesh: the DNS server $out answers again"; names_back; return 0
+        fi
+        for m in "$@"; do
+            s=$(asks "$m" "_kiwi-leaving.$dom"); [ "${s:-0}" -gt 0 ] || continue
+            list=" $(resolvectl dns 2>/dev/null | sed -n 's/^Global:[[:space:]]*//p') "
+            case $list in *" $m "*) ;; *) continue ;; esac
+            for o in "$@"; do
+                case $list in *" $o "*) ;; *) continue ;; esac
+                [ "$o" != "$m" ] && [ "$(asks "$o" "_kiwi-leaving.$dom")" = 0 ] || continue
+                for s in $list; do [ "$s" = "$m" ] || left+=" $s"; done
+                mkdir -p "${aside%/*}"
+                printf '%s\n' "# mesh: $m said that it stops; asked again once it is back" '[Resolve]' 'DNS=' "DNS=${left# }" > "$aside"
+                out=$m; echo "mesh: the DNS server $m stops in a moment: names are asked at $o"
+                systemctl reload-or-restart systemd-resolved 2>/dev/null || true
+                return 0
+            done
+        done
+    }
+    names_back                      # (what a watch before this one left)
+    trap names_back EXIT; trap 'exit 0' TERM INT
     declare -A away=([a]=0 [b]=0)
     while :; do
+        masters=()
         for x in a b; do
             ifc=kiwi-mesh-$x
             [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
@@ -40,9 +89,11 @@ if [ "${1:-}" = watch ]; then
             r=$(ip -4 route show dev "$ifc" 2>/dev/null | awk '$1 ~ /\// {print $1; exit}')
             [ -n "$r" ] || continue
             n=${r%/*}; to=${n%.*}.$(( ${n##*.} + 1 ))       # the master: the range's first address
+            masters+=("$to")
             if command -v ping >/dev/null; then ping -c 1 -W 2 -I "$ifc" "$to" >/dev/null 2>&1 || true
             else (echo > "/dev/udp/$to/9") 2>/dev/null || true; fi
         done
+        [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
         sleep 10
     done
 fi
