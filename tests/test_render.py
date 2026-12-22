@@ -4341,6 +4341,41 @@ esac
         with open(os.path.join(out, "kiwi", "immich-accounts.env")) as f:
             self.assertIn("KIWI_SECRET=golden-oidc", f.read())
 
+    def test_immich_starts_again_when_a_new_database_version_left_its_index_out(self):
+        """PostgreSQL 14 to 19 (tried on a real one, 22 Dec 2026): the image takes the data along without Immich's search index,
+        which Immich makes at its own start only. The stand-in answers as the containers do."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "immich"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        out = self.render("immich-index", n)
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        self.assertTrue(services["kn-immich-db"]["image"].endswith("-upgrade"))       # it opens an older version's data, a backup's too
+        self.assertEqual(services["kn-immich-db"]["healthcheck"]["start_period"], "900s")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        log, env = os.path.join(base, "log"), os.path.join(base, "immich-admin.env")
+        shutil.copy(os.path.join(out, "kiwi", "immich-admin.env"), env)
+        with open(os.path.join(base, "podman"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> %s\ncase "$*" in *"immich node "*) cat >/dev/null; echo "$ANSWER" ;; *psql*) [ -n "$INDEX" ] || exit 2; echo "$INDEX" ;; esac\n' % log)
+        os.chmod(os.path.join(base, "podman"), 0o755)
+        script = re.sub(r"^set -a; \. \S+", "set -a; . " + env, read(out, "kiwi/immich-admin.sh"), flags=re.M)
+
+        def run(answer, index):
+            open(log, "w").close()
+            r = subprocess.run(["bash", "-c", script], env=dict(os.environ, PATH=base + ":" + os.environ["PATH"], ANSWER=answer, INDEX=index),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            with open(log) as f:
+                return r.stdout, f.read()
+        for answer in ("there", "made"):
+            said, did = run(answer, "0")
+            self.assertIn("restart kn-immich\n", did)
+            self.assertIn("search index anew", said)
+            for index in ("1", ""):                               # it is there, or the database does not say: nothing restarts
+                said, did = run(answer, index)
+                self.assertNotIn("restart", did)
+        self.assertRegex(did, r"exec kn-immich-db find /var/lib/postgresql/data -maxdepth 1 -name \[0-9\]\[0-9\]\.bak -mtime \+14 -exec rm -rf")
+        self.assertNotIn("golden", did)
+
     def test_vaultwarden_signs_people_in_with_the_networks_accounts(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "vault"]
@@ -5845,6 +5880,20 @@ class TestOnion(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             vols = yaml.safe_load(f)["services"]["kn-nginx"]["volumes"]
         self.assertTrue(any(v.endswith("/etc/nginx/onion-fullchain.pem:ro,z") for v in vols))
+
+    def test_a_page_at_a_hidden_service_asks_as_its_own_site(self):
+        """Immich 4 refuses a change whose Origin is not the name it hears (tried on a real one, 22 Dec 2026): the hidden address
+        becomes the usual name, another site's origin stays what it is."""
+        out, _compose = self.node("sh3-onion-origin")
+        conf = read(out, "kn-nginx/nginx.conf")
+        for name in ("vault", "cloud"):
+            at = conf.index("server_name %s;" % self.KEYS[name]["address"])
+            block = conf[at:conf.index("\n    }\n", at)]
+            self.assertIn("set $kiwi_origin $http_origin;", block)
+            for scheme in ("http", "https"):
+                self.assertIn('if ($http_origin = "%s://$host") { set $kiwi_origin https://%s.sh3.home; }' % (scheme, name), block)
+            self.assertEqual(block.count("proxy_set_header Origin $kiwi_origin;"), block.count("proxy_set_header Host %s.sh3.home;" % name))
+        self.assertNotIn("Origin", conf[:conf.index("server_name %s;" % self.KEYS["cloud"]["address"])].split("listen 8043;")[0])
 
     def test_the_authenticator_is_for_the_vpn_and_keeps_its_key(self):
         m = json.loads(json.dumps(SH3))

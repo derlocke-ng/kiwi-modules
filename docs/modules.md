@@ -156,6 +156,37 @@ the stack and writes only those that differ. Known gaps:
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).
 
+## From Immich 3 to 4
+
+Since `immich` 1.5.0 the module runs Immich 4 with PostgreSQL 19. The first start
+changes the database of an Immich 3: seconds for a few photos, minutes for a big
+library. Immich does not answer until that is done.
+
+**There is no way back.** Immich 3 refuses a database that Immich 4 has opened. Only
+a backup from before the update brings version 3 back, so make one first:
+
+```bash
+sudo kiwi-stack backup
+```
+
+What else changes:
+
+- A phone needs version 3 or newer of the Immich app.
+- Machine learning downloads new models when it is first used (about 900 MB).
+- The old database stays beside the new one for 14 days, as `14.bak` in the volume
+  `immich_db`. Until then it takes its space twice.
+- A backup of an Immich 3 can still be restored. The database is changed at the next start.
+
+To stay with Immich 3 for now, set its images in the machine's file before the update:
+
+```yaml
+node:
+  immich:
+    image: ghcr.io/immich-app/immich-server:v3
+    ml_image: ghcr.io/immich-app/immich-machine-learning:v3
+    db_image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+```
+
 ## Write your own module
 
 A module is a directory `modules/<name>/` with a `module.yaml` and its
