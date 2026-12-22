@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+
+- **Mesh, a master is asked whether it stops only when it does not answer a ping** (kiwi-stack 0.9.86). One question every 10 seconds went into its Pi-hole's log, which keeps 91 days: 48 MB for each machine.
 ## 0.218.0 — back within a second after a restart, names while a master is away
 
 - **Mesh, one of two masters away:** while a master is about to stop (kiwi-stack 0.9.85 says so) or does not answer, this machine and its containers ask the other master for the network's names. The first name took 5 seconds before, and in a container every name took 3.
