@@ -655,8 +655,7 @@ N
     # So what a TCP connection sends while nothing came back for a second or two (`silent`: it is sent again anyway) goes
     # through the other master as well. Whatever arrives is answered, and that answer sets the mark above.
     # Not for a phone with the plain WireGuard app: it is seen in the second master's range, and has one master only.
-    # (A copy goes to the master's address,
-    # which has its own route; WireGuard there sends it on to the packet's own destination.)
+    # (A copy goes to the master's address, which has a route of its own; the master sends it on to the packet's destination.)
     if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
         nft -f - <<N || echo "mesh: the rules for a silent connection were not set: one on which the other side only receives stops when that side changes the master" >&2
 table ip kiwi_mesh_try
