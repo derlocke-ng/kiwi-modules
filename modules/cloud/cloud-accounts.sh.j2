@@ -52,6 +52,7 @@ occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
 # only group is public. First, before the first of them can sign in: what is for everybody in Nextcloud becomes the group network's
 # (external storage, Talk), and nobody is offered the names of people outside their own groups. An admin who wants people from
 # outside in a folder names the group public there: a folder that names somebody stays as it is
+occ app:enable files_external >/dev/null        # (its table has to be there; as it comes, only admins add folders)
 {{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || { echo "kiwi: the public accounts are not connected: Nextcloud's folders could not be closed to them" >&2; exit 1; }
 <?php
 require "/var/www/html/lib/base.php";
@@ -66,13 +67,19 @@ foreach ($get(\OCA\UserOIDC\Db\ProviderMapper::class)->getProviders() as $p) if 
 $get(\OCP\IUserManager::class)->callForAllUsers(function ($u) use ($network, $first) {
     if (($first || $u->getBackendClassName() === "Database") && !$network->inGroup($u)) $network->addUser($u);
 });
-if ($get(\OCP\App\IAppManager::class)->isEnabledForAnyone("files_external")) {
-    $mounts = $get(\OCA\Files_External\Service\GlobalStoragesService::class);
-    foreach ($mounts->getAllStorages() as $m) if (!$m->getApplicableUsers() && !$m->getApplicableGroups()) {
-        $m->setApplicableGroups(["network"]);
-        $mounts->updateStorage($m);
-        echo "kiwi: the folder ", $m->getMountPoint(), " is for the group network now, not for the public accounts\n";
-    }
+// what an admin makes later, on the settings page or with occ: Nextcloud writes it down for everybody (type 1), and it is kept for
+// the group network (type 2). In the database, so that there is no moment in between; the backup has it with the rest
+$db = $get(\OCP\IDBConnection::class);
+$db->executeStatement("CREATE OR REPLACE FUNCTION kiwi_not_for_everybody() RETURNS trigger LANGUAGE plpgsql AS "
+    . "'BEGIN NEW.type := 2; NEW.value := ''network''; RETURN NEW; END'");
+$db->executeStatement("CREATE OR REPLACE TRIGGER kiwi_not_for_everybody BEFORE INSERT OR UPDATE ON *PREFIX*external_applicable "
+    . "FOR EACH ROW WHEN (NEW.type = 1) EXECUTE FUNCTION kiwi_not_for_everybody()");
+// and what is there already
+$mounts = $get(\OCA\Files_External\Service\GlobalStoragesService::class);
+foreach ($mounts->getAllStorages() as $m) if (!$m->getApplicableUsers() && !$m->getApplicableGroups()) {
+    $m->setApplicableGroups(["network"]);
+    $mounts->updateStorage($m);
+    echo "kiwi: the folder ", $m->getMountPoint(), " is for the group network now, not for the public accounts\n";
 }
 $c = $get(\OCP\IConfig::class);
 if (!json_decode($c->getAppValue("spreed", "allowed_groups", "[]"), true)) $c->setAppValue("spreed", "allowed_groups", '["network"]');
@@ -82,5 +89,12 @@ KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --
     --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
     --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
+{% else %}
+# no public accounts (any more): a new folder may be everybody's again. What the group network has stays its own
+{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || true
+<?php
+require "/var/www/html/lib/base.php";
+\OCP\Server::get(\OCP\IDBConnection::class)->executeStatement("DROP FUNCTION IF EXISTS kiwi_not_for_everybody() CASCADE");
+PHP
 {% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"

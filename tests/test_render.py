@@ -4209,6 +4209,7 @@ class TestFederation(unittest.TestCase):
         # what is for everybody in Nextcloud is the network's own people's before the first of them can sign in
         self.assertLess(nc.index('setApplicableGroups(["network"])'), nc.index("user_oidc:provider public-accounts"))
         self.assertLess(nc.index('"spreed", "allowed_groups", \'["network"]\''), nc.index("user_oidc:provider public-accounts"))
+        self.assertLess(nc.index("CREATE OR REPLACE TRIGGER kiwi_not_for_everybody"), nc.index('setApplicableGroups(["network"])'))   # and later ones
         self.assertIn("the public accounts are not connected", nc)
         self.assertNotIn("PUBLIC-SECRET", nc)
         env = services["kn-git"]["environment"]

@@ -116,7 +116,8 @@ node:
   outside are in the group `public`, the network's own people in the group `network`. What
   was for everyone there (`shared_folders`, `read_only_folders`, other external storage,
   Talk) is for `network` once the public accounts are connected. To open a folder to people
-  from outside, name the group `public` for it in Nextcloud's external storage settings. A
+  from outside, name the group `public` for it in Nextcloud's external storage settings: a folder
+  made there without a group is `network`'s too. A
   user made by hand in Nextcloud joins `network` with the next restart.
 - In Forgejo a person from outside sees only the repositories they were added to. With
   `git.public_accounts_open: true` they see what every signed-in person sees: public
