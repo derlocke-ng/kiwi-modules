@@ -6,7 +6,9 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -15,7 +17,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import test_render  # noqa: E402
 from test_render import SH3  # noqa: E402
 
-RCLONE = r'''#!/usr/bin/env python3
+RCLONE = r'''#!/usr/bin/env -S python3 -IS
 import os, re, shutil, sys
 F, a = os.environ["FAKE"], sys.argv[1:]
 if "obscure" in a: print("obscured"); sys.exit(0)
@@ -44,6 +46,7 @@ cmd = a[0]
 if cmd == "mkdir": os.makedirs(where(words[0]), exist_ok=True)
 elif cmd == "lsf":
     d = where(words[0])
+    if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/mute"): sys.exit(1)
     if words[0].endswith("/snapshots") and os.path.exists(F + "/silent"): sys.exit(1)
     if not os.path.isdir(d): sys.stderr.write("directory not found\n"); sys.exit(3)
     for n in sorted(os.listdir(d)):
@@ -53,19 +56,47 @@ elif cmd == "lsf":
 elif cmd == "size":
     d = where(words[0]); print('{"count":1,"bytes":%d}' % sum(os.path.getsize(d + r) for r in files(d)))
 elif cmd == "cat":
-    sys.stdout.write(open(where(words[0])).read())
+    s = open(where(words[0])).read(); sys.stdout.write(s); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
+elif cmd in ("move", "moveto"):
+    if os.path.exists(F + "/no-move"): sys.exit(1)
+    if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/cut-back"): os.rename(F + "/cut-back", F + "/cut")
+    src, dst = where(words[0]), where(words[1])
+    if not os.path.isdir(src): sys.exit(3)
+    if os.path.exists(F + "/one-step") and not os.path.exists(dst):     # a server that moves a folder as one: WebDAV, SFTP
+        os.makedirs(os.path.dirname(dst), exist_ok=True); os.rename(src, dst)
+        if os.path.exists(F + "/cut"): os.remove(F + "/cut"); os.kill(os.getppid(), 9)
+        sys.exit(1 if os.path.exists(F + "/late") else 0)               # (late: it answered when rclone had given up)
+    os.makedirs(dst, exist_ok=True)
+    for i, rel in enumerate(list(files(src))):          # file by file, as a server without a move of folders
+        os.makedirs(os.path.dirname(dst + rel), exist_ok=True)
+        if os.path.exists(F + "/cut") and i == 5:           # (the file it was at is cut short there, and whole here)
+            open(dst + rel, "w").close(); os.remove(F + "/cut"); os.kill(os.getppid(), 9); sys.exit(1)
+        shutil.move(src + rel, dst + rel)
+    if "--delete-empty-src-dirs" in a: shutil.rmtree(src); os.makedirs(src)
 elif cmd in ("copy", "sync"):
     src, dst = where(words[0]), where(words[1])
+    if not os.path.isdir(src): sys.stderr.write("directory not found\n"); sys.exit(3)
+    bad = 0
     for rel in list(files(src)):
+        if "--ignore-existing" in a and os.path.exists(dst + rel): continue
+        if words[0].startswith("kiwi:") and not os.path.getsize(src + rel): bad = 1; continue       # ("too short to be encrypted")
         os.makedirs(os.path.dirname(dst + rel), exist_ok=True); shutil.copy(src + rel, dst + rel)
     if cmd == "sync":
         for rel in list(files(dst)):
             if not os.path.exists(src + rel):
                 if backup: os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
                 else: os.remove(dst + rel)
+    sys.exit(bad)
 else: sys.exit("fake rclone: " + " ".join(a))
 '''
+
+
+# the power goes before the CUT-th command of the functions that put a repository away or end that (BASH_ENV)
+EVERY = 1 if os.environ.get("KIWI_EVERY_CUT") else 17     # (KIWI_EVERY_CUT=1: before each of them, half an hour)
+CUT = r"""cut_n=0; set -T
+trap '[[ $BASH_SUBSHELL != 0 || " ${FUNCNAME[*]-} " != *" "@(put_away|end_moves)" "* ]] || (( ++cut_n != CUT )) || kill -9 $$' DEBUG
+"""
 
 
 class OffsiteRuns(unittest.TestCase):
@@ -95,6 +126,9 @@ class OffsiteRuns(unittest.TestCase):
         os.makedirs(self.data)
         script = re.sub(r"^data=.*$", "data=" + self.data, script, flags=re.M)
         script = re.sub(r"^rt=.*$", "rt=" + rt, script, flags=re.M).replace("/run/kiwi-offsite.XXXXXX", os.path.join(self.tmp, "run.XXXXXX"))
+        self.cuts = os.path.join(self.tmp, "cut.sh")
+        with open(self.cuts, "w") as f:
+            f.write("shopt -s extglob\n" + CUT)
         self.script = os.path.join(self.tmp, "backup-offsite.sh")
         with open(self.script, "w") as f:
             f.write(script)
@@ -113,8 +147,9 @@ class OffsiteRuns(unittest.TestCase):
         with open(os.path.join(self.data, name, "config"), "w") as f:
             f.write("config of " + name)
 
-    def copy(self, *argv):
-        r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=dict(os.environ, FAKE=self.fake), timeout=60)
+    def copy(self, *argv, cut=0):
+        env = dict(os.environ, FAKE=self.fake, **({"BASH_ENV": self.cuts, "CUT": str(cut)} if cut else {}))
+        r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=env, timeout=60)
         self.said = r.stdout + r.stderr
         return r.returncode
 
@@ -177,6 +212,329 @@ class OffsiteRuns(unittest.TestCase):
             self.assertEqual(len([x for x in self.held("sh3.home") if x.startswith("old")]), 40)
         self.store("sh3.home", old + here)                      # brought back
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def another(self, name, snapshots):
+        """A repository of that name with another config: a new history."""
+        self.store(name, snapshots)
+        with open(os.path.join(self.data, name, "config"), "w") as f:
+            f.write("a new config of " + name)
+
+    def config(self, name, top=""):
+        with open(os.path.join(self.there, top, name, "config")) as f:
+            return f.read()
+
+    def test_a_new_history_that_is_not_in_the_copy_is_no_good_copy(self):
+        """The copy left it out, both ways, and said "up to date" every night: that machine had no backup at another place any
+        more, and nothing said so (22 Dec 2026, found with the move of a backup server)."""
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self.store("sh3.home", list("abcdefgh"))
+        self.store("m1.home", list("xyz"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        self.another("sh3.home", ["new1"])
+        self.store("m1.home", list("xyzw"))
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+            self.assertEqual((self.held("sh3.home"), self.held("m1.home")), (list("abcdefgh"), list("wxyz")))
+        # replaced on purpose, once: the copy's own stays whole for 30 days
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(os.path.join(self.fake, "no-move"), "w"):
+            pass
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)     # not put away: not written over
+        os.remove(os.path.join(self.fake, "no-move"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual((self.held("sh3.home"), self.config("sh3.home")), (["new1"], "a new config of sh3.home"))
+        gone = ".gone/%s" % today
+        (old,) = os.listdir(os.path.join(self.there, gone))
+        self.assertTrue(old.startswith("sh3.home."), old)
+        self.assertEqual((self.held(old, gone), self.config(old, gone)), (list("abcdefgh"), "config of sh3.home"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def test_replaced_once_also_while_another_repository_is_missing(self):
+        self.store("sh3.home", list("abcd"))
+        self.store("m1.home", list("xyz"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(os.path.join(self.data, "m1.home"))
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.assertEqual((self.copy(), self.held("sh3.home"), self.held("m1.home")), (0, ["new1"], list("xyz")), self.said)
+        self.store("sh3.home", ["new2"])                        # one more new history (another config): asked about again
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, ["new1"]), self.said)
+
+    def cut_off(self):
+        """The copy's repository of sh3.home on its way into .gone, with the power cut after five files."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(os.path.join(self.fake, "cut"), "w"):
+            pass
+        self.assertEqual(self.copy(), -9, self.said)
+        self.good()
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "cut")))
+        time.sleep(1.1)                                         # (its folder in .gone has the second in its name)
+
+    def put_away(self):
+        gone = os.path.join(self.there, ".gone")
+        return sorted(os.path.relpath(os.path.join(d, n), self.there) for d, _s, names in os.walk(gone) for n in names if n == "config")
+
+    def test_a_move_into_gone_that_was_cut_off_comes_to_its_end(self):
+        """A server that moves file by file, and the power went half way: the old repository lay in two folders of .gone after the
+        next copy, and restore found it in neither (a review, 22 Dec 2026)."""
+        self.cut_off()
+        with open(os.path.join(self.fake, "no-move"), "w"):     # not at the next one either: the new one waits
+            pass
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+        self.assertNotIn("new1", self.held("sh3.home"))
+        os.remove(os.path.join(self.fake, "no-move"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual((self.held("sh3.home"), self.config("sh3.home")), (["new1"], "a new config of sh3.home"))
+        (at,) = self.put_away()
+        old, back = os.path.dirname(at), os.path.join(self.tmp, "back")
+        self.assertEqual(self.copy("restore", old, back), 0, self.said)
+        self.assertEqual((sorted(os.listdir(back + "/snapshots")), len(os.listdir(back + "/data/ab"))), (list("abcdefgh"), 8))
+        self.store("sh3.home", ["new2"])                        # said once: one more new history is asked about again
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, ["new1"]), self.said)
+
+    def test_a_move_that_was_cut_off_goes_back_when_this_store_lost_its_own(self):
+        for run in (["bring-back", "sh3.home"], []):
+            with self.subTest(run):
+                self.cut_off()
+                shutil.rmtree(os.path.join(self.data, "sh3.home"))
+                self.copy(*run)
+                self.assertEqual((self.held("sh3.home"), self.config("sh3.home"), self.put_away()),
+                                 (list("abcdefgh"), "config of sh3.home", []), self.said)
+                if run:
+                    self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("abcdefgh"), self.said)
+                shutil.rmtree(self.there)
+                os.makedirs(self.there)
+
+    # ---- a move into .gone, and the power goes ----
+    def flag(self, name, on=True):
+        p = os.path.join(self.fake, name)
+        if on:
+            open(p, "w").close()
+        elif os.path.exists(p):
+            os.remove(p)
+
+    def asked(self, one_step):
+        """The copy has the old repository of sh3.home, this store a new one, and `fewer` was said."""
+        for d in (self.there, self.data):
+            shutil.rmtree(d)
+            os.makedirs(d)
+        for n in os.listdir(self.dir):
+            if n.startswith("offsite-") and n not in ("offsite-ca.pem", "offsite-known_hosts"):
+                os.remove(os.path.join(self.dir, n))
+        self.flag("one-step", one_step)
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.good()
+
+    def folders(self):
+        """{folder: (its config, its snapshots, its packs)} of the copy: sh3.home and each one in .gone. Whole files only."""
+        out = {}
+        for d, subs, _names in os.walk(self.there):
+            if {"snapshots", "data"} & set(subs):
+                lists = []
+                for sub in ("snapshots", "data/ab"):
+                    p = os.path.join(d, sub)
+                    whole = []
+                    for n in sorted(os.listdir(p)) if os.path.isdir(p) else []:
+                        with open(os.path.join(p, n)) as f:
+                            whole += [n] if f.read() == n else []
+                    lists.append(whole)
+                at = os.path.relpath(d, self.there)
+                out[at] = (self.config(at) if os.path.exists(os.path.join(d, "config")) else None, lists)
+        return out
+
+    OLD = ("config of sh3.home", [list("abcd"), ["pack-" + s for s in "abcd"]])
+    NEW = ("a new config of sh3.home", [["new1"], ["pack-new1"]])
+
+    def not_mixed(self, why):
+        """Whatever happened: every file of the old repository is there, whole, and no folder has files of both."""
+        seen = [set(), set()]
+        got = self.folders()
+        for at, (config, lists) in got.items():
+            new = [n for names in lists for n in names if "new" in n]
+            old = [n for names in lists for n in names if "new" not in n]
+            self.assertFalse(new and (old or config == self.OLD[0]) or old and config == self.NEW[0], (why, at, got, self.said))
+            seen[0].update(lists[0])
+            seen[1].update(lists[1])
+        self.assertIn(self.OLD[0], [config for config, _lists in got.values()], why)
+        for i in (0, 1):
+            self.assertLessEqual(set(self.OLD[1][i]), seen[i], (why, got, self.said))
+
+    def noted(self):
+        p = os.path.join(self.dir, "offsite-away")
+        if not os.path.exists(p):
+            return []
+        with open(p) as f:
+            return f.read().splitlines()
+
+    def ended(self, why, back=False):
+        """The old one is whole in one folder of .gone and the new one in the copy (`back`: the old one there, under its name
+        again), and no note is left."""
+        got = {at: x for at, x in self.folders().items() if x != (None, [[], []])}
+        self.assertEqual(got.pop("sh3.home", None), self.OLD if back else self.NEW, (why, self.said))
+        self.assertEqual(list(got.values()), [] if back else [self.OLD], (why, self.said))
+        self.assertEqual(self.noted(), [], why)
+
+    def cut_in(self, one_step):
+        """A copy whose power went after the move, or while it moved the sixth file: the note stands."""
+        self.asked(one_step)
+        self.flag("cut")
+        self.assertEqual(self.copy(), -9, self.said)
+        self.assertEqual(len(self.noted()), 1)
+        self.not_mixed("cut")
+
+    def cuts_of(self):
+        """The state as it is now, again and again, each with the number of the command before which the power goes."""
+        kept, state = os.path.join(self.tmp, "kept"), (self.there, self.data, self.dir)
+        shutil.rmtree(kept, ignore_errors=True)
+        for i, d in enumerate(state):
+            shutil.copytree(d, os.path.join(kept, str(i)))
+        for cut in range(1, 199, EVERY):
+            for i, d in enumerate(state):
+                shutil.rmtree(d)
+                shutil.copytree(os.path.join(kept, str(i)), d)
+            yield cut
+        self.fail("the power went at every step, and no run came to its end")
+
+    def test_a_move_in_one_step_that_was_not_noted_as_done(self):
+        """The source is gone then. The next run uploaded the new repository to its name with the note still there, and the one
+        after moved that over the old one: its config was overwritten, nobody could open the old history any more, and the run
+        said "up to date" (a review, 22 Dec 2026)."""
+        for flag in ("late", "cut"):                            # rclone had given up before the server answered; a power cut
+            with self.subTest(flag):
+                self.asked(True)
+                self.flag(flag)
+                self.copy()
+                self.not_mixed("the same night")
+                self.flag("late", False)
+                for night in range(3):
+                    self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+                    self.ended(night)
+
+    def test_nothing_goes_to_a_name_whose_move_has_not_ended(self):
+        """Also when the copy does not list that name any more: it was uploaded then, beside the note."""
+        self.cut_in(True)
+        self.flag("mute")                                       # the other place does not say what is in .gone
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertNotIn("sh3.home", self.folders())
+            self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+        self.flag("mute", False)
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.ended("after")
+
+    def test_the_power_goes_at_any_step_of_a_move_into_gone(self):
+        """Before the note, between the note and the move, after the move, while the note is taken away: the old history stays
+        whole, and the next copy ends it."""
+        for one_step in (True, False):
+            self.asked(one_step)
+            for cut in self.cuts_of():
+                why = ("one step" if one_step else "file by file", cut)
+                rc = self.copy(cut=cut)
+                self.not_mixed(why)
+                if rc != -9:
+                    break
+                self.assertEqual((self.copy(), self.good()), (0, True), (why, self.said))
+                self.ended(why)
+            self.assertGreater(cut, 17, why)
+            self.assertEqual(rc, 0, self.said)
+
+    def test_the_power_goes_again_while_a_move_comes_to_its_end(self):
+        for one_step in (True, False):
+            for lost in (False, True):                          # lost: this store has no sh3.home any more, the old one goes back
+                self.cut_in(one_step)
+                if lost:
+                    shutil.rmtree(os.path.join(self.data, "sh3.home"))
+                for cut in self.cuts_of():
+                    why = ("one step" if one_step else "file by file", "lost" if lost else "here", cut)
+                    rc = self.copy(cut=cut)
+                    self.not_mixed(why)
+                    if rc != -9:
+                        break
+                    self.copy()
+                    self.ended(why, back=lost)
+                self.ended(why, back=lost)
+                self.assertGreater(cut, 17, why)
+
+    def test_a_new_repository_begins_while_the_old_one_goes_back(self):
+        """The way back is cut off, and the machine has begun a new repository by the next copy: the old one is whole again
+        before anything else, and the new one is asked about."""
+        self.cut_in(False)
+        shutil.rmtree(os.path.join(self.data, "sh3.home"))
+        self.flag("no-move")
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)     # (it could not be put back)
+        self.assertIn("could not be put back now", self.said)
+        self.flag("no-move", False)
+        self.flag("cut-back")
+        self.assertEqual(self.copy(), -9, self.said)
+        self.assertTrue(self.noted()[0].startswith(".gone/"), self.noted())
+        self.not_mixed("on its way back")
+        self.another("sh3.home", ["new1"])
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.ended("back", back=True)
+            self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+
+    def test_an_old_repository_without_its_config_is_put_away_too(self):
+        """Its sum could not be taken: `fewer` changed nothing then, every night."""
+        for one_step in (True, False):
+            self.asked(one_step)
+            os.remove(os.path.join(self.there, "sh3.home", "config"))
+            self.flag("cut")
+            self.assertEqual(self.copy(), -9, self.said)
+            self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+            got = self.folders()
+            self.assertEqual(got.pop("sh3.home"), self.NEW)
+            self.assertEqual([x for x in got.values() if x != (None, [[], []])], [(None, self.OLD[1])], self.said)
+            self.assertEqual(self.noted(), [])
+
+    def test_restore_and_forget_know_of_a_move_that_was_cut_off(self):
+        """Restore fetched one half of it and said that it went well."""
+        for one_step in (True, False):
+            for at in range(2):
+                self.cut_in(one_step)
+                back = os.path.join(self.tmp, "back-%s-%d" % (one_step, at))
+                self.assertEqual(self.copy("restore", self.noted()[0].split()[at], back), 0, self.said)
+                self.assertEqual([sorted(os.listdir(back + x)) for x in ("/snapshots", "/data/ab")], self.OLD[1])
+                with open(back + "/config") as f:
+                    self.assertEqual(f.read(), self.OLD[0])
+                for n in os.listdir(back + "/data/ab"):
+                    with open(back + "/data/ab/" + n) as f:
+                        self.assertEqual(f.read(), n)           # (not the one that was cut short)
+            shutil.rmtree(os.path.join(self.data, "sh3.home"))
+            self.assertEqual(self.copy("forget", "sh3.home"), 0, self.said)
+            self.assertEqual((self.folders(), self.noted()), ({}, []))
+        self.assertEqual(self.copy("restore", "nobody.home", self.tmp + "/none"), 3, self.said)
+
+    def test_each_step_is_on_the_disk_before_the_next(self):
+        """The note before the move, and its end before anything of the new repository goes to that name: a power cut takes what
+        was not written out."""
+        bin_ = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_)
+        with open(bin_ + "/sync", "w") as f:
+            f.write('#!/bin/sh\necho "sync ${1##*/}" >> "$FAKE/log"\n')
+        os.chmod(bin_ + "/sync", 0o755)
+        self.asked(True)
+        os.remove(self.fake + "/log")
+        with unittest.mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
+            self.assertEqual(self.copy(), 0, self.said)
+        with open(self.fake + "/log") as f:
+            log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy "))]
+        written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] + ([["sync", "/data"]]), log)
+
+    def test_a_first_copy_that_was_cut_off_goes_on(self):
+        self.store("sh3.home", list("abc"))
+        os.makedirs(os.path.join(self.there, "sh3.home", "data", "ab"))         # some packs, neither its config nor a snapshot
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.held("sh3.home"), list("abc"))
 
     def test_what_the_copy_has_cannot_be_read(self):
         self.store("sh3.home", list("abcdefgh"))

@@ -148,6 +148,7 @@ class BackupRuns(unittest.TestCase):
         test_render.TestRender.setUp(self)
         self.fake = os.path.join(self.tmp, "fake")
         os.makedirs(os.path.join(self.fake, "bin"))
+        self.fstab()
         for n in ("podman", "systemctl"):
             p = os.path.join(self.fake, "bin", n)
             with open(p, "w") as f:
@@ -170,7 +171,8 @@ class BackupRuns(unittest.TestCase):
             script = f.read()
         self.script = os.path.join(self.docker, "kiwi", "backup.sh")
         with open(self.script, "w") as f:
-            f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from.")))
+            f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from."))
+                    .replace("/etc/fstab", os.path.join(self.tmp, "fstab")))
         self.parts = {}
         for line in script.splitlines():
             for kind in ("FREEZE", "FROZEN", "BULK", "SERVICES"):
@@ -213,6 +215,15 @@ class BackupRuns(unittest.TestCase):
         self.said = r.stdout + r.stderr
         return r.returncode
 
+    def fstab(self, *lines, mounted=()):
+        """The machine's /etc/fstab, and which of its mount points have their disk."""
+        with open(os.path.join(self.tmp, "fstab"), "w") as f:
+            f.write("".join(x + "\n" for x in lines))
+        p = os.path.join(self.fake, "bin", "mountpoint")
+        with open(p, "w") as f:
+            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]]\n" % " ".join(mounted))
+        os.chmod(p, 0o755)
+
     def service(self):
         """As systemd runs kn-backup.service: the condition in a process of its own, then the backup."""
         return self.run_it("backup") if self.run_it("due") == 0 else None
@@ -253,6 +264,24 @@ class BackupRuns(unittest.TestCase):
     def back(self, server="one.home"):
         shutil.rmtree(os.path.join(self.fake, "servers", server), ignore_errors=True)
         os.rename(os.path.join(self.tmp, server), os.path.join(self.fake, "servers", server))
+
+    def test_one_app_alone_before_its_new_version(self):
+        """kiwi-stack asks for it before an apply brings an app another image (Immich 3 to 4: its data goes one way)."""
+        self.machine().put("one")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        day = os.path.join(self.docker, "kiwi", "backup", "last-success")
+        os.utime(day, (1, 1))
+        self.put("two")
+        time.sleep(1.1)                                         # (a run is known by its second)
+        self.assertEqual(self.run_it("backup", "vault"), 0, self.said)
+        self.assertIn("backup: vault stored at one.home", self.said)
+        self.assertEqual(os.stat(day).st_mtime, 1)              # the day's run is still to come
+        self.put("three")
+        self.assertEqual(self.run_it("restore", "vault", "paperless"), 0, self.said)
+        self.assertEqual({(m, self.read(k, m)) for (k, m), v in self.parts.items() if k in ("FROZEN", "BULK") and v},
+                         {("vault", "two"), ("paperless", "one")})
+        self.assertNotEqual(self.run_it("backup", "vault", "chess"), 0)
+        self.assertIn("chess keeps nothing here", self.said)
 
     def test_a_rebuilt_machine_waits_for_its_backups_however_often_it_is_asked(self):
         """Its backup server was rebuilt too and has nothing yet: the unit's condition wrote down that it waits, and the backup
@@ -345,6 +374,24 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("backup"), 0, self.said)
         self.assertFalse(self.mark("emptied/paperless"))
         self.assertEqual(self.run_it("backup"), 0, self.said)                           # the last backup has it empty now
+
+    def test_a_disk_that_is_not_mounted_fails_the_run_also_when_the_app_wrote_into_the_bare_folder(self):
+        self.machine().put("monday")
+        home = self.place(self.parts["BULK", "paperless"][0])
+        self.fstab("# a comment", "UUID=1 / xfs defaults 0 0", "/dev/mapper/data %s auto nofail 0 2" % self.tmp, mounted=[self.tmp])
+        self.assertEqual(self.service(), 0, self.said)
+        n = len(self.stored())
+        self.put("a new, empty app", "BULK")
+        for at in (self.tmp, home, home + "/photos"):                                   # above it, it, in it
+            self.fstab("/dev/mapper/data %s auto nofail 0 2" % at.replace(" ", "\\040"))
+            self.assertEqual(self.run_it("backup"), 1, self.said)
+            self.assertIn("the disk of %s is not mounted" % at, self.said)
+            self.assertEqual(self.run_it("emptied", "paperless"), 0)                    # not what "emptied" is for
+            self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertFalse([x for x in self.log() if x.startswith("stored paperless,bulk")][1:])
+        self.fstab("/dev/mapper/data %s auto noauto 0 2" % home, "/dev/x %s-other auto nofail 0 2" % home, "/dev/y none swap sw 0 0")
+        self.assertEqual(self.run_it("backup"), 0, self.said)                           # not meant to be there, or another's
+        self.assertGreater(len(self.stored()), n)
 
     def test_a_folder_that_never_was_is_only_said(self):
         self.machine().put("monday")
@@ -535,6 +582,79 @@ class BackupRuns(unittest.TestCase):
         self.wrong("restore paperless,bulk")
         self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
         self.assertIn("Its data is still on m1.home", self.said)
+        source = os.path.join(self.docker, "kiwi", "backup", "not-back", ".paperless.from")
+        with open(source) as f:                                 # (kiwi-server's Restore again reads whose backups it takes)
+            self.assertEqual(f.read(), "m1.home\n")
+        self.wrong()
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 0, self.said)
+        self.assertEqual((self.read("BULK", "paperless"), os.path.exists(source)), ("a week later", False))
+
+    def test_a_rebuilt_machine_does_not_fill_it_with_the_older_copy(self):
+        """The nightly run of a machine that restores what it had: not the app that was moving here when it broke off."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.wrong()
+        self.assertEqual(self.service(), 1, self.said)                      # (nothing is backed up while it is not whole)
+        self.assertIn("paperless stays down: it was moving here, and its data is on m1.home", self.said)
+        self.assertNotEqual(self.read("BULK", "paperless"), "monday")
+        self.assertTrue(self.mark("not-back/paperless"))
+        self.assertEqual(self.read("FROZEN", "vault"), "monday")            # the others are back
+
+    def test_no_message_names_the_command_that_takes_the_older_copy(self):
+        """An app that was moving here: `kiwi-stack restore` would put this machine's own copy of it in, from before the move."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("paperless: its last restore broke off", self.said)
+        self.assertIn("its data is on m1.home", self.said)
+        self.assertNotIn("kiwi-stack restore paperless", self.said)
+        self.rebuilt()                                          # the same on a machine that is not whole yet
+        self.put("a fresh install")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.wrong()
+        self.assertEqual(self.service(), 1, self.said)
+        self.assertIn("not whole yet", self.said)
+        self.assertNotRegex(self.said, r"kiwi-stack restore [a-z -]*paperless")
+        with open(os.path.join(self.docker, "kiwi", "backup", "held")) as f:
+            self.assertIn("m1.home", f.read())
+
+    def test_a_power_cut_before_the_mark_holds_nothing_up(self):
+        """The machine it was moving from is written down first: without the mark nothing of the app was touched yet."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        self.rebuilt()
+        self.put("a fresh install")
+        os.makedirs(os.path.join(self.docker, "kiwi", "backup", "not-back"))
+        with open(os.path.join(self.docker, "kiwi", "backup", "not-back", ".paperless.from"), "w") as f:
+            f.write("m1.home\n")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual((self.read("BULK", "paperless"), self.read("FROZEN", "vault")), ("monday", "monday"), self.said)
+        self.assertFalse(self.mark("not-back/.paperless.from"))
+
+    def test_a_second_try_that_cannot_be_marked_leaves_the_mark_of_the_first(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.wrong()
+        os.makedirs(os.path.join(self.docker, "kiwi", "backup", "not-back", ".paperless.new"))          # (no file can be written: a full disk)
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.assertIn("could not be marked", self.said)
+        self.assertEqual((self.mark("not-back/paperless"), self.mark("not-back/.paperless.from")), (True, True))
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)                              # (nor by its own copy)
+        self.assertEqual((self.mark("not-back/paperless"), self.mark("not-back/.paperless.from")), (True, True))
 
     def test_who_starts_it_anyway_keeps_what_they_do_with_it(self):
         self.machine().put("monday")
