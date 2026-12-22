@@ -131,6 +131,14 @@ ip addr add {{ phones_ip }}/{{ (phones_subnet | string).split('/')[1] }} dev wg0
 iptables -t nat -A PREROUTING -i wg0 -d {{ phones_ip }} -j RETURN
 iptables -t nat -A PREROUTING -i wg0 -d {{ phones_subnet }} -j NETMAP --to {{ mesh_subnet }}
 iptables -t nat -A POSTROUTING -o wg0 -s {{ mesh_subnet }} -m conntrack --ctstate DNAT --ctorigdst {{ phones_subnet }} -j NETMAP --to {{ phones_subnet }}
+# What this master asks itself counts as asked at {{ server_ip }}: its host and its stack's containers ask its DNS at the
+# stack address, and what runs beside the VPN server at 127.0.0.1. Neither is in a range, so the DNS gave them both
+# addresses of a name in turn, and the one in {{ phones_subnet }} leads nowhere from here: it is translated for what
+# comes in on wg0 only. Every name this master looks up has its one address.
+for proto in udp tcp; do
+  iptables -t nat -A PREROUTING ! -i wg0 -p $proto --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination {{ server_ip }}
+  iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p $proto --dport 53 -j DNAT --to-destination {{ server_ip }}
+done
 
 {% endif %}
 {% if unlock_relay or local_rings %}

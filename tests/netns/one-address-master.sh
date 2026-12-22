@@ -191,6 +191,16 @@ is "$(at b ip -4 -o addr show dev wg0 | awk '{print $4}' | sort | tr '\n' ' ')" 
 is "$(at c dig +short +time=2 +tries=1 @10.8.0.2 x.home | tr '\n' ' ')" "10.8.0.5 " "a machine asks at 10.8.0.2"
 is "$(at pf dig +short +time=2 +tries=1 @10.9.0.2 x.home | tr '\n' ' ')" "10.9.0.5 " "a phone asks at 10.9.0.2"
 is "$(at pg dig +short +time=2 +tries=1 +tcp @10.9.0.2 y.home | tr '\n' ' ')" "10.9.0.6 " "and over TCP"
+# what the master asks itself: its host and its containers at its stack address, what runs beside the VPN server at
+# 127.0.0.1. Each time the one address, never the one in the range for phones, which leads nowhere from the master
+own=$(sed -n 's/.*--to-source \([0-9.]*\)$/\1/p' "$W/b/out/km-vpn-server/start.sh" | head -n 1)
+for i in 1 2 3 4; do
+    is "$(at hb dig +short +time=2 +tries=1 @"$own" x.home | tr '\n' ' ')" "10.8.0.5 " "the second master's host asks at the stack address ($i)"
+done
+for i in 1 2 3 4; do
+    is "$(at b dig +short +time=2 +tries=1 @127.0.0.1 x.home | tr '\n' ' ')" "10.8.0.5 " "beside its VPN server, at 127.0.0.1 ($i)"
+done
+is "$(at hb dig +short +time=2 +tries=1 +tcp @"$own" y.home | tr '\n' ' ')" "10.8.0.6 " "and over TCP"
 
 echo "== 5 NAME-boot: an address of its own on both masters, port 22, for who may unlock and while the machine waits"
 is "$(word c 10.8.240.5 22)" same "the control node reaches x-boot (10.8.240.5) through the first master"

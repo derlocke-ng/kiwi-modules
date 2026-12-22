@@ -5720,6 +5720,10 @@ class TestAccess(unittest.TestCase):
                  "iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.0/16 -j NETMAP --to 10.8.0.0/16",
                  "iptables -t nat -A POSTROUTING -o wg0 -s 10.8.0.0/16 -m conntrack --ctstate DNAT --ctorigdst 10.9.0.0/16 -j NETMAP --to 10.9.0.0/16"]
         self.assertIn("\n".join(lines) + "\n", start)
+        # what the master asks itself (its host and containers at the stack address, 127.0.0.1 beside the VPN server) counts as
+        # asked at its own address: one address for a name, never the one in the range for phones, which is dead from here
+        self.assertIn("  iptables -t nat -A PREROUTING ! -i wg0 -p $proto --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination 10.8.0.2\n"
+                      "  iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p $proto --dport 53 -j DNAT --to-destination 10.8.0.2\n", start)
         # a machine's boot name at its place in that range too, before the translation takes the packet
         boot = "iptables -t nat -A KIWI_BOOT -p tcp -d 10.9.240.5 -j DNAT --to-destination"
         self.assertIn(boot, start)
