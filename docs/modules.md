@@ -73,7 +73,8 @@ choose; nothing that keeps data does by default.
 | `dhcp-relay` | node | Passes the LAN's DHCP requests on to Pi-hole, so that Pi-hole can be the LAN's DHCP server. |
 | `netboot` | node | Installs the machines of its LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, once, then it starts from its disk again. UEFI machines start through their operating system's signed shim and GRUB (Secure Boot on or off), BIOS machines through iPXE; a machine's own file goes over HTTPS only, checked against the network's CA. Proxy DHCP: the router keeps handing out the addresses, and every other device on the LAN gets no answer from it. Where Pi-hole hands out the leases on the same machine, Pi-hole answers the network boot instead. |
 | `tang` | node, master | Tang servers, which let the encrypted machines of the network unlock their disks at boot without anyone typing a key. |
-| `control` | node | The control node: kiwi-server with web pages, reachable from the mesh; and a status page without a login at `status.<hostname>` (`status_page: false` switches it off). |
+| `control` | node | The control node: kiwi-server with web pages, at `control.<domain>`, reachable from the mesh; and a status page without a login at `status.<hostname>` (`status_page: false` switches it off). |
+| `control-spare` | node | A second machine that can become the control node: it receives the network data, encrypted, and waits. A person takes over on its page, `control-spare.<domain>`. |
 | `nostr-relay` | node, master | strfry, a nostr relay, behind the reverse proxy. A hub keeps its data on it. |
 | `hub` | node, master | A hub built on kiwi-framework (Armory or your own fork) as a container behind the reverse proxy. |
 | `turn` | master | coturn, a TURN server for the calls in a hub's chat when two people's networks allow no direct path. It passes the browsers' encrypted media on and keeps nothing. Each call gets a login that expires (`hub.ice_hours`, 12 by default). A hub on the same master finds it, kiwi-server names it to a hub on a node. |
@@ -156,6 +157,19 @@ the stack and writes only those that differ. Known gaps:
 - This is not legal advice. A tax advisor says whether a company's set-up
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).
+
+## Nextcloud and uploads that are cut off
+
+Nextcloud writes a new version of a file over the old one. If the upload is cut
+off in the middle, the file keeps what had arrived, and the sync clients take
+that over. The fault is Nextcloud's own (nextcloud/server, issue 62853), and no
+release has the fix yet.
+
+When Nextcloud stops for an update, an apply, a switchover or a restart, it
+takes no new requests and gives those that run up to two minutes to end. An
+upload that needs longer is cut off. So is one during a power cut or a crash.
+Two things help then: the file's versions in Nextcloud, and the backup, which
+keeps earlier versions of every file.
 
 ## From Immich 3 to 4
 
