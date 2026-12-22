@@ -4102,6 +4102,59 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
 
+    def test_the_control_pages_sign_in_takes_its_three_groups(self):
+        """kiwi-server's roles (admins, operators, viewers): its control page's sign-in lets the members of all three in,
+        and the two new groups are there to be picked. The stand-in answers for the groups it was told to have."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        sh = read(self.render("accounts-roles", n), "kiwi/accounts.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        fake, log = os.path.join(base, "podman"), os.path.join(base, "log")
+        with open(os.path.join(base, "groups"), "w") as f:
+            f.write("admins\ncomputers\ntech\nkiwi_not_admin\n")
+        with open(fake, "w") as f:
+            f.write('''#!/bin/bash
+B=%s
+case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
+s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
+case $a in
+    "group create "*) echo "${a##* }" >> $B/groups ;;
+    "group get "*) grep -qx "${a##* }" $B/groups && echo "name: ${a##* }" ;;
+    "system oauth2 show-basic-secret "*) echo secret ;;
+esac
+''' % base)
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+
+        def run(*words, rc=0):
+            open(log, "w").close()
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
+            self.assertEqual(r.returncode, rc, r.stderr)
+            return open(log).read().splitlines(), r
+        said, _r = run("list")                                  # the rules for everyone, once: the two groups are made
+        self.assertEqual([x for x in said if x.startswith("group create ")], ["group create operators", "group create viewers"])
+        self.assertEqual([x for x in run("list")[0] if x.startswith("group create ")], [])
+        page = ("oauth", "control-page-sh3", "Control page on sh3", "https://control.sh3.home", "https://control.sh3.home/login/back", "--pkce")
+        said, r = run(*page, "--group", "admins,operators,viewers")
+        maps = [x for x in said if "scope-map" in x]
+        self.assertEqual(maps, ["system oauth2 delete-scope-map control-page-sh3 idm_all_persons"] + [
+            "system oauth2 update-scope-map control-page-sh3 %s openid email profile groups" % g for g in ("admins", "operators", "viewers")])
+        self.assertIn('"client": "control-page-sh3"', r.stdout)
+        # one group, as the game page's; none: everyone
+        said, _r = run("oauth", "control-sh3", "Game page", "https://play.sh3.home", "https://play.sh3.home/back", "--group", "games")
+        self.assertEqual([x for x in said if "update-scope-map" in x], ["system oauth2 update-scope-map control-sh3 games openid email profile groups"])
+        self.assertIn("group create games", said)
+        said, _r = run("oauth", "git-sh3", "Forgejo", "https://git.sh3.home", "https://git.sh3.home/cb")
+        self.assertEqual([x for x in said if "update-scope-map" in x], ["system oauth2 update-scope-map git-sh3 idm_all_persons openid email profile groups"])
+        # a group that is no name, or none after --group: refused, and nobody is let in by it
+        for words in (("--group", "admins,Bad Name"), ("--group",), ("--group", "admins,idm admins")):
+            said, r = run(*page, *words, rc=2)
+            self.assertEqual([x for x in said if "scope-map" in x], [], words)
+
     def test_who_leaves_the_admins_is_told_so_to_immich(self):
         """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one. The stand-in answers as
         Kanidm 1.12.4 does (tried the same day: with its members in quotes every admin was taken for none)."""
