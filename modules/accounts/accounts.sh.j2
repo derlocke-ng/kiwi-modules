@@ -4,7 +4,8 @@
 #                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
-#   accounts.sh delete NAME                  its name stays noted: the sign-up page gives it to nobody else, and create says so
+#   accounts.sh delete NAME                  its name and id stay noted: the sign-up page gives the name to nobody else, and create says so
+#   accounts.sh earlier NAME                 the deleted accounts of that name, their ids and last days, as JSON
 #   accounts.sh forget NAME                  the note goes too: no app keeps anything of that person any more
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
@@ -147,18 +148,19 @@ token() {   # the link's token, out of what Kanidm prints
 name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
 # Kanidm's own groups (its admins, its rules): never through this script
 not_own() { case $1 in idm_*|system_*|domain_*) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
-# The names of deleted accounts, "NAME DAY" a line: Nextcloud knows people by their name, and whoever takes it opens the earlier
-# person's files (tried on 22 Dec 2026). Written here only; the sign-up page's container reads them
+# The names of deleted accounts, "NAME DAY ID" a line. The apps know people by the id, so the earlier person's data is found by it;
+# Forgejo and Immich keep the name and the address for them too, and refuse whoever has it next (tried on 22 Dec 2026).
+# Written here only; the sign-up page's container reads them
 used={{ docker_dir }}/{{ container_prefix }}-accounts/names/used-names
-used_until() { sed -n "s/^$1 //p" "$used" 2>/dev/null | tail -1; }
-note_name() {       # NAME [DAY]: its line, or none without a day. Whole or as it was after a cut, and one run at a time
+used_until() { sed -n "s/^$1 \([^ ]*\).*/\1/p" "$used" 2>/dev/null | tail -1; }
+note_name() {       # NAME [DAY ID]: a line for that id, or none of the name. Whole or as it was after a cut, and one run at a time
     mkdir -p "${used%/*}" && (
         umask 077; exec 9> "$used.lock" && flock -w 60 9 || exit 1
-        { [ ! -e "$used" ] || grep -v "^$1 " "$used" || [ $? = 1 ]; } > "$used.new" || exit 1
-        [ -z "${2:-}" ] || echo "$1 $2" >> "$used.new" || exit 1
+        { [ ! -e "$used" ] || grep -v "^$1 ${3:+.* $3$}" "$used" || [ $? = 1 ]; } > "$used.new" || exit 1
+        [ -z "${2:-}" ] || echo "$1 $2 $3" >> "$used.new" || exit 1
         sync "$used.new" && mv -T "$used.new" "$used" && sync "${used%/*}" )
 }
-is_person() { k person get "$1" 2>/dev/null | grep -Eq "^ *name: $1 *\$"; }
+is_person() { k person get "$1" > "$work/person" 2>/dev/null && grep -Eq "^ *name: $1 *\$" "$work/person"; }
 case "${1:-}" in
     create)
         name_ok "$2"
@@ -176,10 +178,16 @@ case "${1:-}" in
     delete)
         name_ok "$2"
         is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        id=$(sed -n 's/^ *uuid: *\([0-9a-f-]\{36\}\) *$/\1/p' "$work/person" | head -1)
+        [ -n "$id" ] || { echo "accounts: Kanidm did not say the id of $2: nothing is deleted" >&2; exit 4; }
         # noted first: cut off between the two, the name would be free without a note
-        note_name "$2" "$(date -u +%F)" || { echo "accounts: could not note the name $2 ($used): nothing is deleted" >&2; exit 4; }
+        note_name "$2" "$(date -u +%F)" "$id" || { echo "accounts: could not note the name $2 ($used): nothing is deleted" >&2; exit 4; }
         k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: Kanidm did not delete $2" >&2; exit 4; }
         printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+    earlier)
+        name_ok "$2"
+        [ ! -e "$used" ] || [ -r "$used" ] || { echo "accounts: could not read $used" >&2; exit 4; }
+        printf '{"name": "%s", "earlier": [%s]}\n' "$2" "$(sed -n "s/^$2 \([^ ]*\) \([0-9a-f-]*\)$/{\"until\": \"\1\", \"id\": \"\2\"}/p" "$used" 2>/dev/null | paste -sd, -)" ;;
     forget)
         name_ok "$2"; note_name "$2" || { echo "accounts: could not change $used" >&2; exit 4; }
         printf '{"name": "%s", "forgotten": true}\n' "$2" ;;

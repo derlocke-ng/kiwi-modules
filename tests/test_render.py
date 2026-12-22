@@ -1712,6 +1712,8 @@ esac
         for script in ("cloud-accounts.sh", "cloud-retention.sh"):
             self.assertIn("occ_set() { flock -w 600 /run/kn-cloud-config.lock ", read(out, "kiwi/" + script), script)
         self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
+        # a person is their account's id there: a name can change, or be somebody else's next
+        self.assertIn("--mapping-uid=sub --mapping-display-name=name", read(out, "kiwi/cloud-accounts.sh"))
         self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
     def test_without_shared_folders_there_is_no_unit(self):
@@ -4314,12 +4316,12 @@ esac
 people=%s/people; log=%s/log
 case "$*" in
     *recover-account*) echo '{"new_password": "x"}' ;;
-    *"person get "*) grep -qx "${*: -1}" "$people" && echo "name: ${*: -1}" ;;
+    *"person get "*) p=${*: -1}; grep -qx "$p" "$people" && { [ -s "$people.$p" ] || cat /proc/sys/kernel/random/uuid > "$people.$p"; echo "name: $p"; echo "uuid: $(cat "$people.$p")"; } ;;
     *"person delete "*)
         grep -qx "${*: -1}" "$people" || { echo "no such entry"; exit 1; }
         echo "delete ${*: -1} noted: $(grep -c "^${*: -1} " %s)" >> "$log"
         [ ! -e %s/cut ] || kill -9 0
-        sed -i "/^${*: -1}$/d" "$people"; echo "Successfully deleted" ;;
+        sed -i "/^${*: -1}$/d" "$people"; rm -f "$people.${*: -1}"; echo "Successfully deleted" ;;
     *"person create "*) grep -oP "person create \\K[^ ]+" <<< "$*" >> "$people" ;;
     *create-reset-token*) echo "token=abc-1" ;;
 esac
@@ -4338,16 +4340,21 @@ esac
 
         def notes():
             with open(noted) as f:
-                return f.read()
+                return re.sub(r" [0-9a-f-]{36}(?=\n)", "", f.read())        # (each line ends with the account's id)
         self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
         run("delete", "gone", code=3)                       # no such account: nothing is noted
         self.assertFalse(os.path.exists(noted))
         run("delete", "mira"); run("delete", "mira-b"); run("create", "mira", "Mira B"); run("delete", "mira")
         today = time.strftime("%Y-%m-%d", time.gmtime())
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        # both who were called mira, by their ids: the apps' data of each is found by it
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
+        earlier = run("earlier", "mira")["earlier"]
+        self.assertEqual([x["until"] for x in earlier], [today, today])
+        self.assertEqual(len({x["id"] for x in earlier}), 2)
+        self.assertEqual(run("earlier", "mir"), {"name": "mir", "earlier": []})
         self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
         run("delete", "mira", code=3)                       # gone already: its note stays
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
         self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
         self.assertEqual(run("create", "mir")["used"], "")
         run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
@@ -4365,7 +4372,7 @@ esac
             run("forget", name)
         self.assertEqual(os.path.getsize(noted), 0)
         with open(os.path.join(base, "log")) as f:
-            self.assertEqual({line.split(": ")[1].strip() for line in f}, {"1"})
+            self.assertNotIn("0", {line.split(": ")[1].strip() for line in f})
         # the note cannot be written: the account stays
         os.remove(noted); os.mkdir(noted)
         run("delete", "mir", code=4)
