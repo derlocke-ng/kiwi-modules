@@ -22,9 +22,6 @@ PARTNER = {"kiwi2": {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJs
                      "domain": "internal", "dns": "10.10.0.1", "share": [], "from": [], "as": "10.8.255.1"}}
 NEEDS = {"ai": {"allow": ["10.8.0.0/16"]}, "backup": {"servers": ["https://backup.lychee.home"]},      # what an app cannot do without
          "downloader": {"download_dir": "/mnt/dl"}, "hub": {"relays": ["wss://nos.lol"]}}
-# coturn runs as nobody and has to read its file, and the hub gives this login to every visitor's browser: it goes with logins
-# that last minutes (the scan's TURN finding), not with a file mode
-OPEN = {("turn", "password")}
 NASTY = "q'u<o>t&e/d \\é"                      # 8 and more characters, none of which stays as it is in JSON or an address
 
 
@@ -87,8 +84,7 @@ class Guards(unittest.TestCase):
                 continue
             for part in m.modules:
                 cfg = m.module_settings.get(part) or {}
-                for value in {str(cfg[s.key]) for s in ms.get(part).settings if s.type == "secret" and cfg.get(s.key)
-                              and (part, s.key) not in OPEN}:
+                for value in {str(cfg[s.key]) for s in ms.get(part).settings if s.type == "secret" and cfg.get(s.key)}:
                     if len(value) < 6:
                         continue
                     seen += 1
