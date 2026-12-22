@@ -661,9 +661,10 @@ N
 table inet kiwi_mesh_try
 delete table inet kiwi_mesh_try
 table inet kiwi_mesh_try {
-    set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 3s; }
+    set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
     set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
+    set turned { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set tried { type ifname . ipv4_addr . inet_service . inet_service; flags dynamic,timeout; size 65535; timeout 3s; }
     chain refused {
         type filter hook prerouting priority raw; policy accept;
@@ -685,7 +686,8 @@ table inet kiwi_mesh_try {
         ct id @heard return
         ct id != @silent add @silent { ct id } add @asked { ct id } return
         ct id @asked return
-        numgen inc mod 2 0 return
+        ct id @turned delete @turned { ct id } return
+        add @turned { ct id }
         ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]} return
         meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
     }
