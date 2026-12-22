@@ -75,9 +75,9 @@ ifc=$2; nd=$KIWI_MESH_NETWORKD/50-$ifc.netdev; nw=$KIWI_MESH_NETWORKD/50-$ifc.ne
 [ -f "$nd" ] && [ -f "$nw" ] || { ip link delete "$ifc" 2>/dev/null; exit 0; }
 v() { sed -n "s/^$1=//p" "$2" | head -n 1; }
 ip link show "$ifc" >/dev/null 2>&1 || ip link add "$ifc" type wireguard || exit 1
-psk=$(v PresharedKeyFile "$nd")
+psk=$(v PresharedKeyFile "$nd"); ep=$(v Endpoint "$nd")
 wg set "$ifc" private-key "$(v PrivateKeyFile "$nd")" peer "$(v PublicKey "$nd")" ${psk:+preshared-key "$psk"} \
-    endpoint "$(v Endpoint "$nd")" allowed-ips "$(v AllowedIPs "$nd")" persistent-keepalive "$(v PersistentKeepalive "$nd")" || exit 1
+    ${ep:+endpoint "$ep"} allowed-ips "$(v AllowedIPs "$nd")" persistent-keepalive "$(v PersistentKeepalive "$nd")" || exit 1
 ip addr replace "$(v Address "$nw")" dev "$ifc"; ip link set "$ifc" mtu "$(v MTUBytes "$nw")" up
 awk 'function out() { if (d != "") print d, s, m, t }
      /^\[/ { out(); d = ""; s = m = t = "-"; r = ($0 == "[Route]"); next }
@@ -94,6 +94,7 @@ cat > "$W/bin/install" <<'S'
 a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
 exec /usr/bin/install "${a[@]}"
 S
+printf '#!/bin/bash\necho yes\n' > "$W/bin/timedatectl"        # (the clock is right)
 chmod 0755 "$W"/bin/*
 head -c 32 /dev/urandom | base64 > "$W/seed"
 
@@ -126,7 +127,8 @@ Y
 }
 run() {     # NAME COMMAND...: on that machine, as its units run mesh.sh
     local n=$1; shift
-    at "$n" env PATH="$W/bin:$PATH" KIWI_MESH_NETWORKD="$W/$n/network" KIWI_MESH_NEAR="$W/$n/peers" KIWI_MESH_STATE="$W/$n/state" "$@"
+    at "$n" env PATH="$W/bin:$PATH" KIWI_MESH_NETWORKD="$W/$n/network" KIWI_MESH_NEAR="$W/$n/peers" KIWI_MESH_STATE="$W/$n/state" \
+        KIWI_MESH_AT="$W/$n/standby" KIWI_MESH_CLOCK="$W/$n/clock" "$@"
 }
 boot() {    # NAME: systemd-networkd with the files it has, kn-mesh.service, then kn-mesh-watch.service
     run "$1" networkctl reload

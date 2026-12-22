@@ -4,7 +4,7 @@ module:
   name: mesh
   title: WireGuard interfaces
   summary: "One VPN address, through each master and directly at a site"
-  version: 0.4.0
+  version: 0.5.0
   description: "The machine's one VPN address by the kernel's WireGuard: an interface per master in use (systemd-networkd), the VPN subnet routed through the first master that answers, and the machines at the same site as direct peers at their LAN addresses (docs/design/one-address.md)."
   category: network
   node_types: [node]
@@ -58,6 +58,13 @@ settings:
     label: The second master's range for phones
     help: "What a phone with the plain WireGuard app reaches the network at through the second master, which translates it to the VPN subnet. Filled in by kiwi-server."
     default: ""
+  - key: standby_endpoints
+    type: list
+    group: Advanced
+    label: The master and its standby masters
+    help: "address:WireGuard port:SSH port of the first master, then of each standby master. Filled in by kiwi-server. The tunnel moves to the next one after three minutes without the master, and back once its machine has answered for ten."
+    default: []
+    pattern: '[A-Za-z0-9.-]+:[0-9]{1,5}:[0-9]{1,5}'
   - key: direct
     type: bool
     label: Direct connections
