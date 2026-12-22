@@ -4618,7 +4618,7 @@ esac
                 n["node"][mod] = dict({k: v for k, v in (n["node"].get(mod) or {}).items() if k not in (key, "onion")},
                                       **({key: word + end} if end else {}))
             n["node"]["paperless"]["onion"] = {"paperless": "a" * 56 + ".onion"}
-            n["node"]["reverse-proxy"]["public"] = case == "public"
+            n["node"]["reverse-proxy"]["public"] = case.startswith("public")
             out = self.render("near-" + case, n)
             blocks = {re.search(r"server_name ([^;]+);", b).group(1): b
                       for b in re.split(r"(?m)^    server \{$", read(out, "kn-nginx/nginx.conf")) if "server_name " in b}
@@ -4639,7 +4639,7 @@ esac
         # a VPN group's rule for the public name counts here too: refused at one, refused at the other
         n["node"]["reverse-proxy"]["access"] = {"names": {"paste.example.org": [], "pay.example.org": ["10.8.9.0/24"]},
                                                 "others": ["10.8.7.0/24"]}
-        blocks, _ = nginx_of("public", ".example.org")
+        blocks, _ = nginx_of("public-groups", ".example.org")
         refused = {b: re.findall(r"deny (10\.8\.[79]\.\S+);", blocks[b]) for b in blocks}
         for word, want in (("paste", []), ("pay", ["10.8.9.0/24"]), ("paperless", ["10.8.7.0/24"])):
             self.assertEqual((refused[word + "-public.sh3.home"], refused[word + ".example.org"]), (want, want), word)
