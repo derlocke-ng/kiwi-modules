@@ -4461,7 +4461,9 @@ esac
         # and so are a person's computer's, from any VPN group it is in (a pentest system's has no admin pages)
         # and so are a machine's requests for the pieces it should run (kiwi-server's engine): signed with its
         # key, the secrets among them sealed for it (the proxy answered 403, a lab, 7 Dec 2026)
-        for where in ("location = /api/client-report", "location ^~ /api/client/", "location ^~ /api/pieces/"):
+        # and a new machine's first contact, with its install media's own key (kiwi-server's machineagent.first_key)
+        for where in ("location = /api/client-report", "location ^~ /api/client/", "location ^~ /api/pieces/",
+                      "location = /api/agent/first-key"):
             client = site[site.index(where):]
             client = client[:client.index("}")]
             self.assertIn("allow all;", client)
