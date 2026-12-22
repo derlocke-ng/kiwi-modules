@@ -2216,12 +2216,17 @@ trap 'test_clean' EXIT
         rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
         self.assertIn("got-lock", out, err)
         self.assertIn("systemctl stop kn-backup-test.service", read(d, "log"))
-        # one started by hand is not stopped: the backup says why it does not run
+        # one started by hand is not stopped: the backup waits for it, and says why it does not run when it does not end
         os.remove(os.path.join(d, "log"))
-        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; test_yield || echo refused; kill $HOLDER', src)
+        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; YIELD_WAIT=1 test_yield || echo refused; kill $HOLDER', src)
         self.assertIn("refused", out)
-        self.assertIn("a restore test is running on this machine", err)
+        self.assertIn("a restore test is running on this machine: waiting for it", out)
+        self.assertIn("a restore test still runs on this machine", err)
         self.assertFalse(os.path.exists(os.path.join(d, "log")))
+        # a backup or a restore that runs: waited for, and then it goes on (kiwi-server, 18 Dec 2026: a move failed at it at once)
+        rc, out, err, _l, d = self.restore_test('rm -f "$DIR/test-running"; ' + hold.replace("sleep 30", "sleep 1") + "test_yield && echo got-lock", src)
+        self.assertIn("a backup or a restore is running on this machine: waiting for it, at most 15 minutes", out, err)
+        self.assertIn("got-lock", out, err)
 
     def test_a_commercial_exit_that_stays_unhealthy_is_started_anew(self):
         text, _ = quadlet.container_unit("km-vpn-client", {
