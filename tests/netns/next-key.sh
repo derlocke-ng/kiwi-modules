@@ -62,6 +62,9 @@ t yes "the machine back on its first key: it works" gets_in 12
 kill "$server"; wait "$server"; server
 t yes "the master started again: the first key works" gets_in 30
 machine next; t yes "forward once more" gets_in 12
+# both keys shake hands within one second: the one that sends has the address (by the handshakes alone: out for 2 minutes)
+races() { for _ in 1 2 3 4 5; do machine first; gets_in 8 || return 1; machine next; gets_in 8 || return 1; done; }
+t yes "one key right after the other, five times" races
 conf next other; sleep 4
 t yes "finished: the next key works" gets_in 5
 machine first; t no "finished: the first key is out" gets_in 6

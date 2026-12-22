@@ -2954,31 +2954,31 @@ trap 'test_clean' EXIT
 
     def test_a_machines_next_key_has_its_address_from_its_first_handshake_on(self):
         """run.sh of a master with plain WireGuard: a machine with a next key ("# Next = OLD NEW ADDRESS") has its address on
-        the key it shook hands with last; tests/netns/next-key.sh shows it with the kernel."""
+        the key that sent something last; tests/netns/next-key.sh shows it with the kernel."""
         text = read(ROOT, "modules/vpn-server/run.sh.j2")
-        fn = re.search(r"(?ms)^next\(\) \{.*?^\}$", text).group(0).replace("/run/kiwi-next", "$D/kiwi-next")
+        fn = re.search(r"(?ms)^declare -A seen=.*?^\}$", text).group(0).replace("/run/kiwi-next", "$D/kiwi-next")
         d = tempfile.mkdtemp(dir=self.tmp)
-        wg = ('wg() { case "$*" in *latest-handshakes) cat "$D/shook" ;; *allowed-ips\\ *) echo "$*" >> "$D/set" ;; '
-              '*allowed-ips) cat "$D/holds" ;; esac; }\n')
+        # a wg that keeps the address where `set` puts it; each LOOK: the bytes and the last handshake of either key
+        wg = ('wg() { case "$*" in *latest-handshakes) printf "OLD=\\t$SO\\nNEW=\\t$SN\\n" ;; *transfer) printf "OLD=\\t$RO\\t1\\n${RN:+NEW=\\t$RN\\t1\\n}" ;; '
+              '*allowed-ips\\ *) holder=$4 ;; *allowed-ips) for k in OLD= NEW=; do [ $k = $holder ] && printf "$k\\t10.8.0.5/32\\n" || printf "$k\\t(none)\\n"; done ;; esac; }\n')
 
-        def after(shook, holds, conf="# Next = OLD= NEW= 10.8.0.5/32\n"):
-            for name, body in (("shook", shook), ("holds", holds), ("conf", conf), ("set", "")):
-                with open(os.path.join(d, name), "w") as f:
-                    f.write(body)
-            r = subprocess.run(["bash", "-uc", "D=%s; conf=$D/conf\n%s%s\nnext" % (d, wg, fn)], capture_output=True, text=True)
+        def looks(*each, conf="# Next = OLD= NEW= 10.8.0.5/32\n", holder="OLD="):
+            with open(os.path.join(d, "conf"), "w") as f:
+                f.write(conf)
+            body = "D=%s; conf=$D/conf; holder=%s\n%s%s\n" % (d, holder, wg, fn)
+            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look for look in each)
+            r = subprocess.run(["bash", "-uc", body], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""))
-            return read(d, "set").strip(), read(d, "kiwi-next").strip()
-        old, new = "OLD= NEW= 10.8.0.5/32 old", "OLD= NEW= 10.8.0.5/32 new"
-        at_old, at_new = "OLD=\t10.8.0.5/32\nNEW=\t(none)\n", "OLD=\t(none)\nNEW=\t10.8.0.5/32\n"
-        self.assertEqual(after("OLD=\t0\nNEW=\t0\n", at_old), ("", old))            # nobody shook hands yet: the first key's
-        self.assertEqual(after("OLD=\t100\nNEW=\t0\n", at_old), ("", old))
-        self.assertEqual(after("OLD=\t100\nNEW=\t101\n", at_old), ("set wg0 peer NEW= allowed-ips 10.8.0.5/32", new))
-        self.assertEqual(after("OLD=\t100\nNEW=\t101\n", at_new), ("", new))
-        self.assertEqual(after("OLD=\t101\nNEW=\t101\n", at_new), ("", new))       # the same second: it stays where it is
-        self.assertEqual(after("OLD=\t102\nNEW=\t101\n", at_new), ("set wg0 peer OLD= allowed-ips 10.8.0.5/32", old))   # it went back
-        self.assertEqual(after("OLD=\t5\nNEW=\t0\n", "OLD=\t(none)\nNEW=\t(none)\n"), ("set wg0 peer OLD= allowed-ips 10.8.0.5/32", old))
-        self.assertEqual(after("OLD=\t100\n", at_old), ("", ""))                    # the next key is not on wg0: said to nobody
-        self.assertEqual(after("OLD=\t1\nNEW=\t2\n", at_old, conf="[Peer]\n"), ("", ""))
+            return [x.strip().rpartition(" ")[2] for x in r.stdout.split("-\n")[:-1]]
+        # bytes from the first key, from the next one: the last handshake of each
+        self.assertEqual(looks((0, 0, 0, 0), (50, 0, 100, 0)), ["old", "old"])
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), (50, 20, 100, 101)), ["old", "new", "new", "new"])
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
+        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
+        self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
+        self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
+        self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
+        self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
 
     def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
         """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""

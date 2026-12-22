@@ -5,7 +5,7 @@
 #
 # A machine that gets a new WireGuard key (kiwi-server rotate NETWORK machine-key) stands in wg0.conf twice meanwhile: the
 # peer with the key it has, and one with its next key ("# Next = OLD NEW ADDRESS/32" above it), which has no address there.
-# WireGuard gives an address to one peer only, so it goes to the one of the two that shook hands last: the key the machine
+# WireGuard gives an address to one peer only, so it goes to the one of the two that sent something last: the key the machine
 # has works until its first handshake with the next one, and works again when it goes back. /run/kiwi-next says who has it
 set -u
 conf=/etc/wireguard/wg0.conf
@@ -17,17 +17,24 @@ if [ ! -s "$conf" ]; then
   exit 1
 fi
 wg-quick up "$conf" || exit 1
-next() {        # each machine with a next key: its address to the key it shook hands with last
-  local shook holds old new addr so sn to said=''
+declare -A seen=()      # KEY: the bytes it had sent at the last look
+next() {        # each machine with a next key: its address to the key that sent something since the last look
+  local shook holds got old new addr so sn ro rn to said=''
   if grep -q '^# Next = ' "$conf"; then
-    shook=$(wg show wg0 latest-handshakes); holds=$(wg show wg0 allowed-ips)
+    shook=$(wg show wg0 latest-handshakes); holds=$(wg show wg0 allowed-ips); got=$(wg show wg0 transfer)
     while read -r _ _ _ old new addr; do
       [ -n "$addr" ] || continue
-      so=$(awk -v k="$old" '$1 == k {print $2}' <<< "$shook"); sn=$(awk -v k="$new" '$1 == k {print $2}' <<< "$shook")
-      [ -n "$so" ] && [ -n "$sn" ] || continue          # (not both on wg0: a conf that did not load)
+      ro=$(awk -v k="$old" '$1 == k {print $2}' <<< "$got"); rn=$(awk -v k="$new" '$1 == k {print $2}' <<< "$got")
+      [ -n "$ro" ] && [ -n "$rn" ] || continue          # (not both on wg0: a conf that did not load)
       to=$old
-      if [ "$sn" -gt "$so" ]; then to=$new
-      elif [ "$sn" = "$so" ] && awk -v k="$new" -v a="$addr" '$1 == k && $2 == a {f = 1} END {exit !f}' <<< "$holds"; then to=$new; fi
+      if awk -v k="$new" -v a="$addr" '$1 == k && $2 == a {f = 1} END {exit !f}' <<< "$holds"; then to=$new; fi
+      # (not by the handshakes alone: they count in seconds, and two in the same one left the machine out until its next, 2 minutes)
+      if [ "$ro" != "${seen[$old]:-0}" ] && [ "$rn" != "${seen[$new]:-0}" ]; then
+        so=$(awk -v k="$old" '$1 == k {print $2}' <<< "$shook"); sn=$(awk -v k="$new" '$1 == k {print $2}' <<< "$shook")
+        if [ "${sn:-0}" -gt "${so:-0}" ]; then to=$new; elif [ "${sn:-0}" -lt "${so:-0}" ]; then to=$old; fi
+      elif [ "$ro" != "${seen[$old]:-0}" ]; then to=$old
+      elif [ "$rn" != "${seen[$new]:-0}" ]; then to=$new; fi
+      seen[$old]=$ro; seen[$new]=$rn
       if ! awk -v k="$to" -v a="$addr" '$1 == k && $2 == a {f = 1} END {exit !f}' <<< "$holds"; then
         wg set wg0 peer "$to" allowed-ips "$addr" || continue
         echo "vpn-server: $addr answers through its $([ "$to" = "$new" ] && echo next || echo first) WireGuard key now"
