@@ -1084,6 +1084,12 @@ class Renderer:
                 except (KeyError, TypeError, AttributeError) as err:
                     raise KiwiError("%s: malformed server block for %s (%s)" % (what, e.get("server_name"), err))
                 servers.append(s)
+                # the same page at more names (the control page at control.<domain>, whichever machine it runs on): a
+                # block of its own for each, so that the records, the certificate and the access rules know it as a name
+                for more in dict.fromkeys(self.expand(str(e.get("also") or ""), ctx, what).split()):
+                    if more != s["server_name"]:
+                        servers.append(dict(s, server_name=more, alias="",
+                                            cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
 
     def cors_block(self, cors, ctx, what, number):

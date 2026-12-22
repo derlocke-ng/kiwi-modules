@@ -4589,6 +4589,39 @@ esac
         with open(os.path.join(self.render("sh3-nossh", m), "kn-vpn-client", "post-rules.txt")) as f:
             self.assertNotIn("--dport 22 ", f.read())
 
+    def test_the_control_page_answers_at_a_name_without_its_machine(self):
+        """control.<domain> beside control.<machine>.<domain> (kiwi-server names it: second_hostname): the same site with the
+        same rules, so an address that is kept somewhere survives the control node's move to another machine."""
+        m = json.loads(json.dumps(SH3))
+        m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
+        m["node"].pop("preset", None)
+        for k in ("cloud", "vault"):
+            m["node"].pop(k, None)
+        conf = read(self.render("one-name", m), "kn-nginx/nginx.conf")
+        self.assertEqual(conf.count("# Kiwi control\n"), 1)            # not named: as it was
+        m["node"]["control"] = {"second_hostname": "control.home"}
+        conf = read(self.render("two-names", m), "kn-nginx/nginx.conf")
+
+        def site(name):
+            return conf.split("server_name %s;" % name, 1)[1].split("\n    server {", 1)[0]
+        self.assertIn("deny all;", site("control.home"))
+        self.assertIn("location = /api/report", site("control.home"))
+        self.assertEqual(site("control.home").split("# Kiwi status page")[0].rstrip(),
+                         site("control.sh3.home").split("# Kiwi control")[0].rstrip())
+        # every list of the machine's names has it: its records, its admin pages (closed to the groups without them)
+        from unittest import mock
+        seen = []
+        real = modules.Renderer.render
+        with mock.patch.object(modules.Renderer, "render", lambda r, spec, *a, **k: (seen.append((r, spec)), real(r, spec, *a, **k))[1]):
+            self.render("two-names-again", m)
+        renderer, spec = seen[0]
+        self.assertIn("control.home", renderer.service_names(spec))
+        self.assertIn("control.home", renderer.admin_names(spec))
+        # the machine's own name for it is the same word (a machine called control does not get here): one block
+        m["node"]["control"] = {"control_hostname": "control.home", "second_hostname": "control.home"}
+        conf = read(self.render("same-name", m), "kn-nginx/nginx.conf")
+        self.assertEqual(conf.count("server_name control.home;"), 1)
+
     def test_the_status_page_is_one_path_without_a_login(self):
         m = json.loads(json.dumps(SH3))
         m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
