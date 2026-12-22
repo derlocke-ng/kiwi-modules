@@ -168,6 +168,7 @@ places:
 - in the address and the user name for WebDAV by hand:
   `https://cloud.<hostname>/remote.php/dav/files/<id>/`. Nextcloud takes no other user name
   there. Everyone finds their address in Files, under *Files settings*, *WebDAV*.
+  The password is an app password, made in *Personal settings*, *Security*.
 
 The Nextcloud apps for desktops and phones sign in on the web page and need no id.
 

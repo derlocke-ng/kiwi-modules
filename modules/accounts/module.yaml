@@ -115,7 +115,7 @@ settings:
   - key: self_rename
     type: bool
     label: People change their user name
-    help: "On: everyone can change their user name on their account page. Nextcloud knows people by it: a new name starts with an empty Nextcloud, and whoever takes the name of a person who left opens that person's files. Off by default: people change their display name only, at https://<name>/display-name."
+    help: "On: everyone can change their user name on their account page. The apps know them by the account's id and keep their data; Forgejo and Immich keep the name and address of the first sign-in and refuse whoever takes that name later. Off by default: people change their display name only, at https://<name>/display-name."
     default: false
   - key: signup
     type: bool
