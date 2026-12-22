@@ -1119,6 +1119,13 @@ class Renderer:
                     if more != s["server_name"]:
                         servers.append(dict(s, server_name=more, alias="",
                                             cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+                # a service with a public name answers at this one on the VPN as well: the public name leads through the master for
+                # everyone, at home too. For apps that take several addresses; one with a single address keeps `alias`
+                near = str(e.get("vpn_name") or "")
+                if near and not (s["server_name"] + ".").endswith(".%s." % spec.domain):
+                    servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False,
+                                        comment=s["comment"] + ", on the VPN without the way through the master",
+                                        cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
 
     def cors_block(self, cors, ctx, what, number):
