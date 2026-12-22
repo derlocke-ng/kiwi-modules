@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Back within a second after a restart:** a container with a fixed address keeps its hardware address too. podman gave each new container another one, and the machine and the containers beside it went on sending to the old one for 25 to 45 seconds: every restart of the proxy, of a VPN server or of an app cost that. Measured on a test network: 0.14 s now. Every container restarts once with this release.
+
 ## 0.217.0 — netboot alarm, a new machine's first contact, TURN bandwidth
 
 - **Netboot, the second request:** said once an hour for each machine, and not after a transfer that broke off (its own installer asks again then).
