@@ -26,6 +26,12 @@ phones="{{ mesh_b if mesh_b and mesh_b != mesh_a else '' }}"
 declare -A MASTER=([a]="{{ master_ip }}" [b]="{{ master_b }}") METRIC=([a]=10 [b]=20)
 # the tables the VPN subnet's route is in: the machine's own{{ ", and the gateway's for its LAN (128)" if gateway else "" }}
 TABLES="main{{ ' 128' if gateway else '' }}"
+# A question is answered through the master it came through: the other one has never seen that connection, and may not
+# reach who asked at all. Each packet that comes in through a master marks its connection with that master (a part of
+# the connection's mark of its own); what this machine and its containers send on a marked connection looks first in
+# that master's table, which holds the VPN subnet while that master answers, and the neighbours' direct routes.
+declare -A WAY=([a]=151 [b]=152) MARK=([a]=0x00a10000 [b]=0x00b10000)
+MARKS=0x00ff0000
 SITE=kiwi-mesh-site
 SITE_PORT={{ site_port | int }}
 DIRECT={{ '1' if direct else '' }}
@@ -133,12 +139,12 @@ N
     wait_for=1; if ping -c 1 -W 0.7 127.0.0.1 >/dev/null 2>&1; then wait_for=0.7; fi
     # ---- the VPN subnet's route: through each master that answers, the first one first -----------------------------------
     declare -A away=([a]=0 [b]=0) miss=([a]=0 [b]=0) good=([a]=3 [b]=3) up=([a]=1 [b]=1) routed=([a]=on [b]=on)
-    route_to() {    # LETTER on|off
+    route_to() {    # LETTER on|off: in the machine's tables, and in the master's own (what came through it is answered there)
         local t
-        for t in $TABLES; do
+        for t in $TABLES ${WAY[$1]}; do
             if [ "$2" = off ]; then ip route del table "$t" "$subnet" dev "kiwi-mesh-$1" 2>/dev/null || true
-            elif [ "$t" = main ]; then ip route replace "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true
-            else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true; fi
+            elif [ "$t" = 128 ]; then ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true
+            else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true; fi
         done
     }
     # ---- the neighbours (kiwi-server's machine agent keeps the file; the control node signs what is in it) ---------------
@@ -163,12 +169,14 @@ N
         ip link delete "$SITE" 2>/dev/null || true
         return 1
     }
-    way() {         # NAME direct|master: the neighbour's VPN address through kiwi-mesh-site, or as the VPN subnet goes
+    way() {         # NAME direct|master: the neighbour's VPN address through kiwi-mesh-site, or as the VPN subnet goes.
+        # In the masters' own tables too: a connection that went through a master meanwhile is direct again with the rest
         local t
-        for t in $TABLES; do
+        for t in $TABLES ${WAY[a]} ${WAY[b]}; do
             if [ "$2" = master ]; then ip route del table "$t" "${n_vpn[$1]}/32" dev "$SITE" 2>/dev/null || true
-            elif [ "$t" = main ]; then ip route replace "${n_vpn[$1]}/32" dev "$SITE" proto static src "$own" 2>/dev/null || return 1
-            else ip route replace table "$t" "${n_vpn[$1]}/32" dev "$SITE" proto static 2>/dev/null || true; fi
+            elif [ "$t" = main ]; then ip route replace table main "${n_vpn[$1]}/32" dev "$SITE" proto static src "$own" 2>/dev/null || return 1
+            elif [ "$t" = 128 ]; then ip route replace table "$t" "${n_vpn[$1]}/32" dev "$SITE" proto static 2>/dev/null || true
+            else ip route replace table "$t" "${n_vpn[$1]}/32" dev "$SITE" proto static src "$own" 2>/dev/null || true; fi
         done
     }
     gone() {        # NAME: no peer any more
@@ -340,6 +348,8 @@ one() {     # LETTER
     if [ "$1" = b ] && [ -n "$phones" ]; then
         allowed+=",$phones"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$phones" "$own")
     fi
+    # its own table: where the answers to what came through this master look first
+    routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s\nTable=%s' "$subnet" "$own" "${WAY[$1]}")
 {% if gateway %}
     # the LAN's routes in the gateway's table: the VPN subnet as in the machine's own, and on the exit (the first master)
     # the Internet
@@ -402,5 +412,36 @@ table inet kiwi_mesh {
     }
 }
 N
+fi
+# A question is answered through the master it came through (above). A table of its own: where this nft does not take
+# the marks, the rule above stays. On kiwi-mesh-site the mark goes: a neighbour is answered as the routes say.
+if command -v nft >/dev/null 2>&1 && [ -n "$subnet" ]; then
+    if nft -f - <<N
+table inet kiwi_mesh_way
+delete table inet kiwi_mesh_way
+table inet kiwi_mesh_way {
+    chain came {
+        type filter hook prerouting priority mangle; policy accept;
+        iifname "kiwi-mesh-a" ct mark set ct mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        iifname "kiwi-mesh-b" ct mark set ct mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+        iifname "$SITE" ct mark set ct mark and $(( ~MARKS & 0xffffffff ))
+        iifname != "kiwi-mesh-*" ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        iifname != "kiwi-mesh-*" ct mark and $MARKS == ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+    }
+    chain goes {
+        type route hook output priority mangle; policy accept;
+        ct mark and $MARKS == ${MARK[a]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[a]}
+        ct mark and $MARKS == ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[b]}
+    }
+}
+N
+    then
+        for x in a b; do
+            while ip rule del pref "${WAY[$x]}" 2>/dev/null; do :; done
+            ip rule add pref "${WAY[$x]}" fwmark "${MARK[$x]}/$MARKS" lookup "${WAY[$x]}" 2>/dev/null || true
+        done
+    else
+        echo "mesh: the marks for answers through the master a question came through were not set: answers go as the routes say" >&2
+    fi
 fi
 echo "mesh: $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^kiwi-mesh-/ {printf "%s %s  ", $2, $4}')"

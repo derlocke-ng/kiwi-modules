@@ -8,8 +8,8 @@ Before=kiwi-stack.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh
-# (a machine that leaves the mesh app: its rule for the VPN's addresses on other cards goes with it)
-ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh 2>/dev/null; true'
+# (a machine that leaves the mesh app: its rules for the VPN's addresses on other cards and for the answers go with it)
+ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh 2>/dev/null; nft delete table inet kiwi_mesh_way 2>/dev/null; ip rule del pref 151 2>/dev/null; ip rule del pref 152 2>/dev/null; true'
 
 [Install]
 WantedBy=multi-user.target

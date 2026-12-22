@@ -2820,13 +2820,15 @@ trap 'test_clean' EXIT
             return f.read(), r.stdout
 
     def _run_mesh(self, out, t, **env):
-        """mesh.sh with stand-ins for systemd-networkd and nft: its .netdev and .network files land in T/network (which
-        is returned), what it gives nft in T/nft, what it says in self.said."""
+        """mesh.sh with stand-ins for systemd-networkd, ip and nft: its .netdev and .network files land in T/network
+        (which is returned), what it gives nft in T/nft.1 and T/nft.2, what it asks of ip in T/ip, what it says in
+        self.said."""
         net = os.path.join(t, "network")
         for d in (net, os.path.join(t, "bin")):
             os.makedirs(d, exist_ok=True)
         stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
-                 "systemctl": "exit 0", "networkctl": "exit 0", "ip": "exit 1", "nft": 'cat > "$T/nft"'}
+                 "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
+                 "nft": 'n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
         for name, body in stubs.items():
             with open(os.path.join(t, "bin", name), "w") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
@@ -2901,14 +2903,28 @@ trap 'test_clean' EXIT
         self.assertIn("AllowedIPs=10.8.0.0/16,10.9.0.0/16\n", read(net, "50-kiwi-mesh-b.netdev"))
         self.assertTrue(read(net, "50-kiwi-mesh-a.network").endswith(
             "[Network]\nAddress=10.8.0.7/32\n[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nMetric=10\n"
-            "[Route]\nDestination=10.8.0.1/32\nPreferredSource=10.8.0.7\n"))
+            "[Route]\nDestination=10.8.0.1/32\nPreferredSource=10.8.0.7\n"
+            "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nTable=151\n"))
         self.assertTrue(read(net, "50-kiwi-mesh-b.network").endswith(
             "[Network]\nAddress=10.8.0.7/32\n[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nMetric=20\n"
             "[Route]\nDestination=10.8.0.2/32\nPreferredSource=10.8.0.7\n"
-            "[Route]\nDestination=10.9.0.0/16\nPreferredSource=10.8.0.7\n"))
+            "[Route]\nDestination=10.9.0.0/16\nPreferredSource=10.8.0.7\n"
+            "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nTable=152\n"))
         # whoever sends as an address of the VPN on another card is dropped before anything looks at the packet
-        self.assertIn('iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop', read(t, "nft"))
+        self.assertIn('iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop', read(t, "nft.1"))
         self.assertIn("ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh", read(out, "host-units/kn-mesh.service"))
+        # a question is answered through the master it came through: each packet from a master marks its connection, what is
+        # sent on it looks in that master's table first; on the direct connection the mark goes
+        ways = read(t, "nft.2")
+        for line in ('iifname "kiwi-mesh-a" ct mark set ct mark and 4278255615 or 0x00a10000',
+                     'iifname "kiwi-mesh-b" ct mark set ct mark and 4278255615 or 0x00b10000',
+                     'iifname "kiwi-mesh-site" ct mark set ct mark and 4278255615',
+                     'iifname != "kiwi-mesh-*" ct mark and 0x00ff0000 == 0x00b10000 meta mark set meta mark and 4278255615 or 0x00b10000',
+                     "type route hook output priority mangle"):
+            self.assertIn(line, ways)
+        rules = [x for x in read(t, "ip").splitlines() if x.startswith("rule add")]
+        self.assertEqual(rules, ["rule add pref 151 fwmark 0x00a10000/0x00ff0000 lookup 151",
+                                 "rule add pref 152 fwmark 0x00b10000/0x00ff0000 lookup 152"])
         # the masters it asks: each at its own address in the one VPN subnet
         from kiwimodules import machine as machmod, profiles
         mm = machmod.load(self.write("one-m", data))
@@ -2936,13 +2952,13 @@ trap 'test_clean' EXIT
             for ip, states in (("10.8.0.1", a), ("10.8.0.2", b)):
                 with open(os.path.join(t, "plan." + ip), "w") as f:
                     f.write("".join(x + "\n" for x in states))
-        on = {x: "ip route replace 10.8.0.0/16 dev kiwi-mesh-%s proto static src 10.8.0.7 metric %d" % (x, m) for x, m in (("a", 10), ("b", 20))}
-        off_a = "ip route del table main 10.8.0.0/16 dev kiwi-mesh-a"
+        on = {x: ["ip route replace table %s 10.8.0.0/16 dev kiwi-mesh-%s proto static src 10.8.0.7 metric %d" % (t_, x, m)
+                  for t_ in ("main", own)] for x, m, own in (("a", 10, "151"), ("b", 20, "152"))}
+        off_a = ["ip route del table %s 10.8.0.0/16 dev kiwi-mesh-a" % t_ for t_ in ("main", "151")]
         plan(["here", "gone", "gone", "gone", "here", "here", "here"], ["here"])
         did, said = self._watch(out, t, 8, {}, KIWI_MESH_EVERY="100")
         routes = [x for x in did if x == "look" or " route " in x]
-        self.assertEqual(routes, [on["a"], on["b"], "look", "look", off_a, "look", off_a, "look", off_a, "look", off_a, "look",
-                                  on["a"], "look", "look"], said)
+        self.assertEqual(routes, on["a"] + on["b"] + ["look", "look"] + (off_a + ["look"]) * 4 + on["a"] + ["look", "look"], said)
         self.assertIn("the master 10.8.0.1 did not answer twice: the VPN goes through 10.8.0.2", said)
         self.assertIn("the master 10.8.0.1 answers again: the VPN goes through it", said)
         self.assertIn("ping -c 1", read(out, "kiwi/mesh.sh"))
@@ -2953,7 +2969,8 @@ trap 'test_clean' EXIT
         plan(["here"], ["here", "gone"])                # the second master away: nothing moves, the first carries it
         did, said = self._watch(out, t, 5, {}, KIWI_MESH_EVERY="100")
         self.assertIn("ip route del table main 10.8.0.0/16 dev kiwi-mesh-b", did)
-        self.assertNotIn(off_a, did)
+        self.assertIn("ip route del table 152 10.8.0.0/16 dev kiwi-mesh-b", did)     # (what came through it is answered as the rest)
+        self.assertNotIn(off_a[0], did)
 
     def test_the_machines_at_one_site_are_peers_as_the_file_says(self):
         """docs/design/one-address.md, direct connections: the peers of kiwi-mesh-site are the neighbours in the file
@@ -2983,17 +3000,17 @@ trap 'test_clean' EXIT
         did, said = self._watch(out, t, 6, {}, KIWI_MESH_EVERY="100")
         did = [x for x in did if "kiwi-mesh-site" in x or x == "look"]
         net = os.path.join(t, "network")
-        direct = "ip route replace 10.8.0.6/32 dev kiwi-mesh-site proto static src 10.8.0.7"
-        self.assertEqual(did[:10], [
+        direct = ["ip route replace table %s 10.8.0.6/32 dev kiwi-mesh-site proto static src 10.8.0.7" % t_ for t_ in ("main", "151", "152")]
+        gone = ["ip route del table %s 10.8.0.6/32 dev kiwi-mesh-site" % t_ for t_ in ("main", "151", "152")]
+        self.assertEqual(did[:14], [
             "ip link delete kiwi-mesh-site",                # (what a watch before this one left)
             "ip link show kiwi-mesh-site", "ip link add kiwi-mesh-site type wireguard",
             "wg set kiwi-mesh-site private-key %s/kiwi-mesh-a.key listen-port 51830" % net,
             "ip -6 addr add fe80::a08:7/64 dev kiwi-mesh-site nodad", "ip link set kiwi-mesh-site mtu 1380 up",
             "wg set kiwi-mesh-site peer %s preshared-key /dev/fd/63 allowed-ips 10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.21:51830" % key,
-            direct, direct, "look"], said)                  # (said again with each slow look, of which the first is one)
-        self.assertEqual(did[10:], ["look", "ip route del table main 10.8.0.6/32 dev kiwi-mesh-site", "look", direct, "look",
-                                   "ip link show kiwi-mesh-site", "ip link delete kiwi-mesh-site", "look", "look",
-                                   "ip link delete kiwi-mesh-site"], said)
+            ] + direct + direct + ["look"], said)           # (said again with each slow look, of which the first is one)
+        self.assertEqual(did[14:], ["look"] + gone + ["look"] + direct + ["look", "ip link show kiwi-mesh-site",
+                                   "ip link delete kiwi-mesh-site", "look", "look", "ip link delete kiwi-mesh-site"], said)
         for name in ("torn", "self", "gate", "odd", "far"):
             self.assertIn("is not a neighbour: left out (%s)" % name, said)
         self.assertIn("y is reached directly\n", said)
@@ -3013,7 +3030,7 @@ trap 'test_clean' EXIT
         peers = [x for x in did if x.startswith("wg set kiwi-mesh-site peer")]
         self.assertEqual([x.split(" allowed-ips ")[1] for x in peers],
                          ["10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.21:51830", "10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.77:51830"])
-        self.assertEqual(did.count(direct), 2)              # (it stayed direct while its address changed)
+        self.assertEqual(did.count(direct[0]), 2)           # (it stayed direct while its address changed)
         self.assertEqual(read(t, "state.seen"), "port 51830\ny direct\n")     # what kiwi-server's agent reports
         # direct connections off: the file is not read, the interface is never made
         off = self.render("site-off", self._mesh_node("site-off", direct=False))
@@ -3097,6 +3114,7 @@ trap 'test_clean' EXIT
         self.assertIn("[Network]\nAddress=10.8.0.7/32\n"
                       "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nMetric=10\n"
                       "[Route]\nDestination=10.8.0.1/32\nPreferredSource=10.8.0.7\n"
+                      "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nTable=151\n"
                       "[Route]\nDestination=10.8.0.0/16\nTable=128\nMetric=10\n"
                       "[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100\n", network_a)
         network_b = read(net, "50-kiwi-mesh-b.network")

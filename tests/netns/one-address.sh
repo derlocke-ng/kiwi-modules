@@ -261,7 +261,22 @@ is "$(cut -d' ' -f1 "$W/both")" same "x reads from y at its site while both mast
 is "$(at x ip route show 10.8.0.0/16 | grep -c kiwi-mesh)" 2 "with no master answering x keeps both routes (it never cuts itself off)"
 at a ip link set inet up; at b ip link set inet up; sleep 6
 
-echo "== 8 the watch ends, the machine restarts, the file is torn"
+echo "== 8 a question is answered through the master it came through"
+# d reaches the second master only (its line to the first one is cut both ways); x reaches both and prefers the first
+at d iptables-nft -A OUTPUT -d 203.0.113.1 -j DROP; at d iptables-nft -A INPUT -s 203.0.113.1 -j DROP
+is "$(until_dev d 10.8.0.5 kiwi-mesh-b 8 | grep -c never)" 0 "d, cut off from the first master, goes through the second within 8 s (0: yes)"
+is "$(dev_to x 10.8.0.9)" kiwi-mesh-a "x still prefers the first master"
+got=$(get d 10.8.0.5 8000 3)
+is "${got%% *}" same "d reads from x: x answers through the second master, where the question came from"
+at d iptables-nft -D OUTPUT -d 203.0.113.1 -j DROP; at d iptables-nft -D INPUT -s 203.0.113.1 -j DROP
+is "$(until_dev d 10.8.0.5 kiwi-mesh-a 10 | grep -c never)" 0 "d has the first master back (0: yes)"
+# a transfer that fell back to a master is direct again when the LAN passes it again: the masters forward nothing of it then
+get x 10.8.0.6 8000 13 > "$W/back" &
+sleep 2; lan_cut I; sleep 4; lan_cut D; sleep 4; was=$(forwarded); sleep 2; now=$(forwarded); wait $!
+is "$(cut -d' ' -f1 "$W/back")" same "x reads from y while the LAN stops passing the direct connection, and passes it again"
+under "$(( now - was ))" 6 "packets the masters forwarded in 2 s of that transfer, 4 s after the LAN passed it again"
+
+echo "== 9 the watch ends, the machine restarts, the file is torn"
 kill -9 "$(cat "$W/x/watch.pid")"; pkill -9 -f "$W/x/out/kiwi/mesh.sh watch" 2>/dev/null
 # (systemd runs the unit's ExecStopPost however it ended)
 eval "at x $(sed -n "s/^ExecStopPost=-//p" "$W/x/out/host-units/kn-mesh-watch.service")"
