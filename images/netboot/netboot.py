@@ -102,9 +102,10 @@ def waiting(now=None):
     return out
 
 
-def event(what, mac="", name="", detail="", pid=""):
+def event(what, mac="", name="", detail="", pid="", peer=""):
     os.makedirs(RUN, mode=0o700, exist_ok=True)
-    line = json.dumps({"t": int(time.time()), "what": what, "mac": mac, "name": name, "detail": detail, "id": pid})
+    line = json.dumps({"t": int(time.time()), "what": what, "mac": mac, "name": name, "detail": detail, "id": pid,
+                       "peer": peer})
     p = os.path.join(RUN, "events.jsonl")
     with _EVENTS:
         try:
@@ -509,12 +510,25 @@ def listing(now=None):
 
 
 def lines(now=None, days=2):
-    """For the machine agent's report: what waits here, and whose installer went lately."""
+    """For the machine agent's report: what waits here, whose installer went lately, and who asked for a machine's own
+    file that was not theirs or no longer there (again, refused: with the address that asked)."""
     now = time.time() if now is None else now
     out = ["kiwi-netboot waits %s %s %s" % (m, p.get("id") or "-", p.get("name") or "-") for m, p in waiting(now).items()]
+    lately = [e for e in events() if now - e.get("t", 0) < days * 86400]
     out += ["kiwi-netboot fetched %s %s %s %d" % (e.get("mac"), e.get("id") or "-", e.get("name") or "-", e.get("t", 0))
-            for e in events() if e.get("what") == "fetched" and now - e.get("t", 0) < days * 86400]
+            for e in lately if e.get("what") == "fetched"]
+    out += ["kiwi-netboot %s %s %s %s %d %s" % (e["what"], e.get("mac"), e.get("id") or "-", e.get("name") or "-",
+                                                e.get("t", 0), e.get("peer") or "-")
+            for e in lately if e.get("what") in ("again", "refused") and e.get("mac")]
     return out
+
+
+def went_lately(mac, now=None, days=1):
+    """The event of `mac`'s installer that went (fetched, or broken off) within `days`, newest; None."""
+    now = time.time() if now is None else now
+    went = [e for e in events() if e.get("mac") == mac and e.get("what") in ("fetched", "broken")
+            and now - e.get("t", 0) < days * 86400]
+    return went[-1] if went else None
 
 
 # ---- serve ---------------------------------------------------------------------------------
@@ -647,13 +661,21 @@ class SecretHandler(Handler):
         mac = r[1]
         piece = read_piece(mac)
         if piece is None:
+            went = None if self.head else went_lately(mac)
+            if went is not None:
+                # its installer went already: the machine whose MAC it is asks only once. A second one is somebody
+                # else, or the machine itself after somebody else took its file (the scan of 20 Dec 2026): said
+                peer = self.client_address[0]
+                event("again", mac, went.get("name", ""), "%s (MAC %s) asked for %s after it went" % (
+                    peer, neighbour_mac(peer) or "unknown", r[2]), went.get("id", ""), peer=peer)
+                return self.send_text("fetched already\n", 410)
             return self.send_text("nothing waits\n", 404)
         if r[2] not in (piece.get("secret") or []):
             return self.send_text("not here\n", 404)
         seen = neighbour_mac(self.client_address[0])
         if seen != mac:
             event("refused", mac, piece.get("name", ""), "%s asked, its MAC is %s" % (self.client_address[0], seen or "unknown"),
-                  piece.get("id", ""))
+                  piece.get("id", ""), peer=self.client_address[0])
             return self.send_text("not yours\n", 403)
         if self.head:               # a look takes nothing
             if claimed(mac, r[2]):
@@ -662,7 +684,7 @@ class SecretHandler(Handler):
         first, last = claim(mac, r[2], piece)
         if not first:               # once: a second request, also one at the same time, gets nothing
             event("again", mac, piece.get("name", ""), "%s asked for %s again: refused" % (self.client_address[0], r[2]),
-                  piece.get("id", ""))
+                  piece.get("id", ""), peer=self.client_address[0])
             return self.send_text("fetched already\n", 410)
         try:
             whole = self.send_file(os.path.join(piece_dir(mac), r[2]))
