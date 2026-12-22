@@ -845,6 +845,30 @@ class Renderer:
         return sources
 
     @staticmethod
+    def output_files(mod, ctx):
+        """The files a module's templates make: (key, template, its outputs: entry, what it is rendered with). `output` names the
+        file being made: one template may make several (two instances of a server). An entry with `each:` makes one per key of
+        a map setting or value of a list, {{ item }} in the template and in the file's path (or its unit's name)."""
+        for key, fname in mod.templates.items():
+            if key in ("compose", "env_example"):
+                continue
+            out = mod.outputs.get(key) or {}
+            if isinstance(out, str):
+                out = {"path": out}
+            if out.get("when") and not ctx.get(str(out["when"])):
+                continue
+            if not out.get("each"):
+                yield key, fname, out, dict(ctx, output=key)
+                continue
+            where, named = "modules/%s/module.yaml outputs.%s" % (mod.name, key), "name" if out.get("kind") == "host_unit" else "path"
+            if "item" not in str(out.get(named) or ""):
+                raise KiwiError("%s: each: its %s needs {{ item }}, or every file would be the same one" % (where, named))
+            for item in ctx.get(str(out["each"])) or []:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._@-]*", str(item)):
+                    raise KiwiError("%s: %s: %r cannot be part of a file's name" % (where, out["each"], item))
+                yield key, fname, out, dict(ctx, output=key, item=item)
+
+    @staticmethod
     def bind_ports(name, listen, doc):
         """A module's published ports at one address of the machine (its `listen`): "8080:80" becomes
         "<listen>:8080:80"; one that names its address already stays. A service on the host's own
@@ -1316,32 +1340,24 @@ class Renderer:
                 if hit:
                     raise KiwiError("%s: %s: %s" % (spec.hostname, name, self.render_text(c["error"], ctx, name)))
             # config templates (everything but compose)
-            for key, fname in mod.templates.items():
-                if key in ("compose", "env_example"):
-                    continue
-                out = mod.outputs.get(key) or {}
-                if isinstance(out, str):
-                    out = {"path": out}
-                if out.get("when") and not ctx.get(str(out["when"])):
-                    continue
-                # `output` names the file being made: one template may make several (two instances of a server)
-                text = self.render_text(mod.template(key), dict(ctx, output=key), "modules/%s/%s" % (name, fname))
+            for key, fname, out, fctx in self.output_files(mod, ctx):
+                text = self.render_text(mod.template(key), fctx, "modules/%s/%s" % (name, fname))
                 where = "modules/%s/module.yaml outputs.%s" % (name, key)
                 if out.get("kind") == "host_unit":
                     if name in ready:           # its timers and services come with the switch
                         continue
-                    unit = self.expand(out.get("name") or fname.replace(".j2", ""), ctx, where)
+                    unit = self.expand(out.get("name") or fname.replace(".j2", ""), fctx, where)
                     if unit in bundle.units:
                         raise KiwiError("two modules want to install the host unit %s" % unit)
                     bundle.units[unit] = text
                     bundle.module_units.setdefault(name, []).append(unit)
                     continue
-                rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), ctx, where)
+                rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), fctx, where)
                 bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
                 if name == "reverse-proxy" and key == "nginx" and ready_proxy:
-                    text = self.render_text(mod.template(key), dict(ctx, output=key, **ready_proxy),
+                    text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
                                             "modules/%s/%s" % (name, fname))
                     bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go
