@@ -608,6 +608,8 @@ class TestRender(unittest.TestCase):
                     modes.append("%s:%04o" % (rel, os.stat(p).st_mode & 0o777))
         with open(os.path.join(gdir, "meta.txt")) as f:
             self.assertEqual("modes: " + " ".join(sorted(modes)), f.readline().strip())
+            dirs = re.search(r"^KS_STACK_DIRS=\((.*)\)$", read(out, "stack.sh"), re.M).group(1)
+            self.assertEqual("dirs: " + " ".join(re.findall(r"'([^']*)'", dirs)), f.readline().strip())   # (kiwi-server's test reads it)
 
     def test_the_manifest_names_the_seed_this_one_replaced(self):
         from unittest import mock
@@ -1078,6 +1080,13 @@ class TestRender(unittest.TestCase):
         out, _conf = self.relay_files("hub13", register_pow=17)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("HUB_REGISTER_POW=17", f.read())
+
+    def test_a_hub_reads_unsigned_notes_unless_it_is_told_not_to(self):
+        for on in (False, True):
+            hub = dict(MACHINES["hub1"]["master"].get("hub") or {}, **({"require_signed": True} if on else {}))
+            m = dict(MACHINES["hub1"], master=dict(MACHINES["hub1"]["master"], hub=hub))
+            env = yaml.safe_load(read(self.render("signed-%s" % on, m), "docker-compose.yml"))["services"]["km-hub"]["environment"]
+            self.assertEqual([e for e in env if "SIGNED" in e], ["HUB_REQUIRE_SIGNED=true"] if on else [])
 
     def test_too_much_work_is_refused(self):
         master = dict(MACHINES["hub1"]["master"])
@@ -3983,6 +3992,43 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "host")
         self.assertIn("/var/log/kiwi:/var/log/kiwi:ro,z", svc["volumes"])
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-sshd-log.service")))
+        # A start of that unit keeps the log fail2ban reads. It emptied the file each time: every restart of the unit
+        # (kiwi-stack restarted it at every update, 22 Dec 2026) took the failed logins of the last hours from
+        # fail2ban's sight. Emptied only once it is big; what the unit's own lines do, run here on a file of the test's
+        with open(os.path.join(out, "host-units", "kn-sshd-log.service")) as f:
+            pre = [line.split("=", 1)[1] for line in f.read().splitlines() if line.startswith("ExecStartPre=/bin/sh -c ")]
+        self.assertTrue(pre)
+        log = os.path.join(self.tmp, "sshd.log")
+
+        def start():            # (as systemd runs them: $$ is a dollar, %% a percent sign)
+            for line in pre:
+                script = line[len("/bin/sh -c "):].strip()[1:-1].replace("$$", "$").replace("%%", "%").replace("/var/log/kiwi/sshd.log", log)
+                subprocess.run(["sh", "-c", script], check=True)
+        start()
+        self.assertEqual(os.path.getsize(log), 0)                           # none yet: made, for the first line
+        with open(log, "w") as f:
+            f.write("%s gate sshd[1]: Failed password for root from 203.0.113.9 port 4 ssh2\n"
+                    % time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(time.time() - 3600)))
+        start()
+        self.assertIn("203.0.113.9", open(log).read())                      # a start keeps what fail2ban reads
+        with open(log, "w") as f:
+            f.write("x" * (6 * 1024 * 1024))
+        ino = os.stat(log).st_ino
+        start()
+        self.assertEqual((os.path.getsize(log), os.stat(log).st_ino), (0, ino))    # grown big: emptied, in place
+        # and it names people and addresses: emptied once its first entry is older than logs_days, a day where that is not set
+        for days in (0, 7):
+            if days:
+                m["master"]["fail2ban"] = dict(m["master"].get("fail2ban") or {}, logs_days=days)
+                out = self.render("gate-f2b-%d" % days, m)
+                with open(os.path.join(out, "host-units", "kn-sshd-log.service")) as f:
+                    pre = [line.split("=", 1)[1] for line in f.read().splitlines() if line.startswith("ExecStartPre=/bin/sh -c ")]
+            for hours, stays in ((-1, True), (1, False)):
+                at = time.strftime("%Y-%m-%dT%H:%M:%S+0000", time.gmtime(time.time() - (days or 1) * 86400 - hours * 3600))
+                with open(log, "w") as f:           # (an older journalctl begins with a line of its own)
+                    f.write("-- Journal begins at Mon 2025-01-06 --\n%s gate sshd[1]: Accepted publickey for anna from 203.0.113.9 port 4 ssh2\n" % at)
+                start()
+                self.assertEqual("203.0.113.9" in open(log).read(), stays, (days, at))
 
     def test_fail2ban_watches_a_public_masters_sites_in_forward(self):
         m = TestRender.public_hub(self)
@@ -4202,10 +4248,18 @@ class TestFederation(unittest.TestCase):
         out = self.render("accounts-noldap", n)
         with open(os.path.join(out, "kn-accounts", "server.toml")) as f:
             self.assertNotIn("ldapbindaddress", f.read())
-        with open(os.path.join(out, "docker-compose.yml")) as f:
-            self.assertNotIn("kn-signup", yaml.safe_load(f)["services"])
+        # (its container stays, for the page where people change their display name: no way in there makes an account)
+        su = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertEqual(su["command"][su["command"].index("--ways") + 1], "none")
+        nginx = read(out, "kn-nginx/nginx.conf")
+        self.assertNotIn("/join", nginx)
+        self.assertIn("location /display-name {", nginx)
         with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
+        n["node"]["accounts"] = {"signup": False, "self_rename": True}
+        out = self.render("accounts-own", n)
+        self.assertNotIn("kn-signup", yaml.safe_load(read(out, "docker-compose.yml"))["services"])
+        self.assertNotIn("/display-name", read(out, "kn-nginx/nginx.conf"))
 
     def test_the_control_pages_sign_in_takes_its_three_groups(self):
         """kiwi-server's roles (admins, operators, viewers): its control page's sign-in lets the members of all three in,
@@ -4303,7 +4357,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins3", "admins2"))
+            f.write(was.replace("admins4", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
@@ -4317,6 +4371,146 @@ esac
         os.remove(os.path.join(base, "silent"))
         r = subprocess.run(["sh", script, "members", "admins"], capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), {"group": "admins", "members": ["anna", "mira"]})
+
+    def test_the_user_name_stays_and_the_display_name_is_the_persons(self):
+        """Backlog 265. Kanidm 1.12.4 has one rule for both names and takes no second one: everyone goes out of it, and the
+        display name has a page of ours, with a client of its own at Kanidm."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+
+        def setup_of(settings, group, stuck=False, down=False):
+            """What `accounts.sh setup` tells a Kanidm whose rule has these members."""
+            n["node"]["accounts"] = settings
+            base = tempfile.mkdtemp(dir=self.tmp)
+            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/accounts.sh")
+            os.makedirs(os.path.join(base, "kn-accounts", "data")); os.makedirs(os.path.join(base, "kn-accounts", "signup"))
+            with open(os.path.join(base, "kn-accounts", "signup", "token"), "w") as f:
+                f.write("t")
+            with open(os.path.join(base, "in"), "w") as f:
+                f.write(group)
+            with open(os.path.join(base, "podman"), "w") as f:
+                f.write('''#!/bin/bash
+B=%s
+case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
+s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
+case $a in
+    "group get idm_people_self_name_write") [ %d = 0 ] || exit 1; echo "name: idm_people_self_name_write"; [ ! -s $B/in ] || echo "member: $(cat $B/in)@id.sh3.home" ;;
+    "group add-members idm_people_self_name_write "*) [ %d = 1 ] || echo "${a##* }" > $B/in ;;
+    "group remove-members idm_people_self_name_write "*) [ %d = 1 ] || : > $B/in ;;
+    "group get "*) echo "name: ${a##* }" ;;
+esac
+''' % (base, down, stuck, stuck))
+            os.chmod(os.path.join(base, "podman"), 0o755)
+            with open(os.path.join(base, "accounts.sh"), "w") as f:
+                f.write(re.sub(r"(?m)^rt=.*$", "rt=" + os.path.join(base, "podman"), sh).replace("/home/user/docker", base))
+            runs = []
+            for _ in range(2):
+                r = subprocess.run(["sh", os.path.join(base, "accounts.sh"), "setup"], capture_output=True, text=True)
+                log = read(base, "log").splitlines(); os.remove(os.path.join(base, "log"))
+                runs.append((r.returncode, [x for x in log if "self_name_write" in x and " get " not in x], [x for x in log if "kiwi-display-name" in x]))
+            return runs + [read(base, "in").strip()]
+        first, again, members = setup_of({}, "idm_all_persons")
+        self.assertEqual(first[:2], (0, ["group remove-members idm_people_self_name_write idm_all_persons"]))
+        self.assertEqual((again[:2], members), ((0, []), ""))
+        self.assertIn("system oauth2 create-public kiwi-display-name Display name https://id.sh3.home/display-name", first[2])
+        self.assertIn("system oauth2 add-redirect-url kiwi-display-name https://id.sh3.home/display-name/back", first[2])
+        # Kanidm's own way back, which a new version of it may bring, does not last past the next apply; and one that does
+        # not take the change is no success
+        self.assertEqual(setup_of({}, "idm_all_persons", stuck=True)[0][0], 1)
+        # no answer is not "nobody may": it left the rule open, without a word (a review, 22 Dec 2026)
+        for settings in ({}, {"self_rename": True}):
+            self.assertEqual(setup_of(settings, "idm_all_persons", down=True)[0][0], 1, settings)
+        first, again, members = setup_of({"self_rename": True}, "")
+        self.assertEqual((first[:2], members), ((0, ["group add-members idm_people_self_name_write idm_all_persons"]), "idm_all_persons"))
+        self.assertFalse([x for x in first[2] if "create-public" in x])
+        su = yaml.safe_load(read(self.render("accounts-names-web", dict(n, node=dict(n["node"], accounts={}))), "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertIn("KIWI_NAME_CLIENT=kiwi-display-name", su["environment"])
+
+    def test_the_name_of_a_deleted_account_stays_noted(self):
+        """Nextcloud knows people by their name: whoever took the name of one who had left opened that one's files (22 Dec 2026)."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        out = self.render("accounts-used", n)
+        sh = read(out, "kiwi/accounts.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        noted = os.path.join(base, "kn-accounts", "names", "used-names")
+        fake = os.path.join(base, "podman")
+        with open(fake, "w") as f:
+            f.write('''#!/bin/bash
+people=%s/people; log=%s/log
+case "$*" in
+    *recover-account*) echo '{"new_password": "x"}' ;;
+    *"person get "*) grep -qx "${*: -1}" "$people" && echo "name: ${*: -1}" ;;
+    *"person delete "*)
+        grep -qx "${*: -1}" "$people" || { echo "no such entry"; exit 1; }
+        echo "delete ${*: -1} noted: $(grep -c "^${*: -1} " %s)" >> "$log"
+        [ ! -e %s/cut ] || kill -9 0
+        sed -i "/^${*: -1}$/d" "$people"; echo "Successfully deleted" ;;
+    *"person create "*) grep -oP "person create \\K[^ ]+" <<< "$*" >> "$people" ;;
+    *create-reset-token*) echo "token=abc-1" ;;
+esac
+''' % (base, base, noted, base))
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+        with open(os.path.join(base, "people"), "w") as f:
+            f.write("".join(p + "\n" for p in ["mira-b", "cut"] + ["p%d" % i for i in range(12)]))
+
+        def run(*words, code=0):
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True, start_new_session=True)
+            self.assertEqual(r.returncode, code, r.stderr)
+            return json.loads(r.stdout) if code == 0 else None
+
+        def notes():
+            with open(noted) as f:
+                return f.read()
+        self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
+        run("delete", "gone", code=3)                       # no such account: nothing is noted
+        self.assertFalse(os.path.exists(noted))
+        run("delete", "mira"); run("delete", "mira-b"); run("create", "mira", "Mira B"); run("delete", "mira")
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
+        run("delete", "mira", code=3)                       # gone already: its note stays
+        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
+        self.assertEqual(run("create", "mir")["used"], "")
+        run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
+        self.assertEqual(notes(), "mira-b %s\n" % today)
+        # noted before Kanidm deletes it: a run cut off at that moment leaves no free name without a note
+        open(os.path.join(base, "cut"), "w").close()
+        run("delete", "cut", code=-9)
+        os.remove(os.path.join(base, "cut"))
+        self.assertIn("cut %s\n" % today, notes())
+        # several at the same time (an offboarding, a directory's sync): none of the notes is lost
+        several = [subprocess.Popen(["sh", script, "delete", "p%d" % i], stdout=subprocess.DEVNULL) for i in range(12)]
+        self.assertEqual([p.wait() for p in several], [0] * 12)
+        self.assertEqual(sorted(notes().splitlines()), sorted("%s %s" % (p, today) for p in ["mira-b", "cut"] + ["p%d" % i for i in range(12)]))
+        for name in ["mira-b", "mira-b", "cut"] + ["p%d" % i for i in range(12)]:
+            run("forget", name)
+        self.assertEqual(os.path.getsize(noted), 0)
+        with open(os.path.join(base, "log")) as f:
+            self.assertEqual({line.split(": ")[1].strip() for line in f}, {"1"})
+        # the note cannot be written: the account stays
+        os.remove(noted); os.mkdir(noted)
+        run("delete", "mir", code=4)
+        with open(os.path.join(base, "people")) as f:
+            self.assertIn("mir\n", f.read())
+        # the sign-up page's container, which strangers reach, reads them only; they are in the backup
+        n["node"]["accounts"] = {"signup": True}
+        out = self.render("accounts-used-signup", n)
+        signup = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertIn("/home/user/docker/kn-accounts/names:/names:ro,z", signup["volumes"])
+        self.assertIn("KIWI_USED_NAMES=/names/used-names", signup["environment"])
+        n["node"]["modules"].append("backup")
+        n["node"]["backup"] = {"server": "https://backup.lychee.home", "server_password": "x" * 20, "repo_password": "y" * 20}
+        self.assertIn("/kn-accounts/names", read(self.render("accounts-used-backup", n), "kiwi/backup.sh"))
+        r = subprocess.run(["sh", script, "nothing"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1].split()[:2]), (2, ["accounts.sh", "setup"]))
 
     def test_accounts_oauth_makes_the_client_with_its_callbacks(self):
         """accounts.sh oauth, run for real against a stand-in for podman that writes down the
@@ -4359,6 +4553,11 @@ esac
             self.assertIn("system oauth2 update-claim-map %s immich_role admins admin" % c, cmds)
             self.assertIn("system oauth2 update-claim-map-join %s immich_role ssv" % c, cmds)
             self.assertIn("system oauth2 update-claim-map %s immich_role kiwi_not_admin user" % c, cmds)
+            # a claim that is only there for the admins says nothing of the others, and an app may leave them as they are:
+            # each one has a word for who is no admin (Nextcloud's user_oidc does nothing without it)
+            of = {g: {x.split()[4] for x in cmds if x.startswith("system oauth2 update-claim-map %s " % c) and x.split()[5] == g}
+                  for g in ("admins", "kiwi_not_admin")}
+            self.assertEqual(of["admins"], of["kiwi_not_admin"])
         self.assertIn("system oauth2 create immich-sh3 Immich on sh3 https://immich.sh3.home", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/auth/login", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/api/oauth/mobile-redirect", cmds)
@@ -4434,7 +4633,7 @@ esac
                 return r, f.read().splitlines()
         # an account SCIM makes gets no reset link: one nobody reads stays valid for a day
         r, cmds = run("create", "carla", "Carla", "", "--no-link")
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": ""}), r.stderr)
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": "", "used": ""}), r.stderr)
         self.assertFalse([c for c in cmds if "create-reset-token" in c])
         self.assertIn("person update carla --mail carla@id.sh3.home", cmds)
         r, cmds = run("create", "dora")                                       # the page's: with its link
@@ -5434,6 +5633,16 @@ esac
         self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
         meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
         self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
+        # a misspelt setting made no file and said nothing; so did one that is no list or map
+        for where, part in (("outputs", meta["outputs"]["watch"]), ("storage.bind_mounts", {"host": "/srv/{{ item }}"}), ("backup", {})):
+            for name, said in (("exist", "there is no setting exist"), ("listen", "listen is no list or map setting")):
+                bad = dict(part, each=name)
+                old = dict(meta)
+                meta.update({"outputs": {"outputs": dict(meta["outputs"], watch=bad)}, "storage.bind_mounts": {"storage": {"bind_mounts": [bad]}},
+                             "backup": {"backup": {"paths": ["/srv", bad]}}}[where])
+                self.assertIn("modules/hello/module.yaml %s: each: %s" % (where, said), render("each-name", {})[2])
+                meta.clear()
+                meta.update(old)
 
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules

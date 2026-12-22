@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.221.0 — The offsite copy keeps its history through a power cut; user names stay with their person
+
+- **Accounts 1.7.0, a user name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People change it themselves only with `self_rename` on now. Their display name stays theirs: Kanidm has one rule for both, so it has a page of its own, `https://<accounts name>/display-name`, also in each person's list of apps. The sign-up page's container serves it (kiwi-server's control image) and runs without a sign-up page too.
+- **Accounts, the name of a deleted account stays noted:** `accounts.sh create` says until when a name was in use, for kiwi-server to warn; `accounts.sh forget NAME` takes the note out again, when no app keeps anything of that person. It is noted before the account goes, and the sign-up page only reads the notes.
+- **Offsite copy, a move that was cut off comes to its end:** a store put aside into `.gone` whose move finished without being noted (a power cut, or a server that ended it after rclone had given up) ended two nights later with the new store moved over the old one: the old history could not be opened any more, and the run said it went well. The note holds the sum of the old store's config now, and nothing goes to that name while it stands. Tried with the power cut before every command of the move.
+- **Backup 1.6.2, a restore that broke off:** the nightly messages name the machine the app's data is on, not a command that brings the older copy. A backup run fails while the disk of an app's folder is not mounted (1.6.1).
+- **Hub, `require_signed`** (off): notes from people who sign are read only when they are signed. The hub runs kiwi-framework 0.37.1.
+- **TURN, expiring logins:** the login a hub gives out is made from the `turn` app's secret and ends after 12 hours; before, it was a fixed name and password. `turn.username` and `turn.password` are gone; a hub on another machine gets the secret from kiwi-server 2.416.0 or newer.
+
+## 0.220.0 — A backup before a new version; Immich 4 with a way back; a spare control node's app
 
 - **VPN server, a machine that is getting a new WireGuard key stays reachable (vpn-server 1.8.1):** every change of `wg0.conf` put its address back on the first key until the machine sent something, up to 27 seconds for a quiet one. The address stays with the key that has it.
 - **Control, an image that does not answer goes back:** the control page and the public page carry `kiwi.update.go-back`. Their unit names a kiwi-server release, and that release's image is built anew every Saturday; an update that brought one whose page does not answer went on with it, and the network's control page was away. kiwi-stack puts the image before back and leaves that one alone while the registry has it.
