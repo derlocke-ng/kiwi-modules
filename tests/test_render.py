@@ -3085,6 +3085,20 @@ trap 'test_clean' EXIT
         self.assertFalse([x for x in did if x.startswith("wg ") or "link add" in x], did)
         self.assertEqual(said.count("no direct connections: nothing keeps the VPN's addresses off this machine's other cards"), 1)
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
+        # the rule goes while a direct connection is up (kn-mesh.service stopped): the interface goes with it, at the next look
+        with open(os.path.join(t, "at.2"), "w") as fh:
+            fh.write('#!/bin/sh\n: > "$T/norule"\n')
+        os.chmod(os.path.join(t, "at.2"), 0o755)
+        did, said = self._watch(out, t, 4, {"nft": '[ ! -e "$T/norule" ]'})
+        made = did.index("ip link add kiwi-mesh-site type wireguard")
+        gone = [i for i, x in enumerate(did) if x == "ip link delete kiwi-mesh-site" and i > made]
+        self.assertTrue(gone, did)
+        self.assertGreaterEqual(did[:gone[0]].count("look"), 2)
+        self.assertNotIn("ip link add kiwi-mesh-site type wireguard", did[gone[0]:])       # and stays away without the rule
+        self.assertEqual(said.count("no direct connections: nothing keeps"), 1)
+        self.assertFalse(os.path.exists(os.path.join(t, "state")))
+        os.remove(os.path.join(t, "at.2"))
+        os.remove(os.path.join(t, "norule"))
 
     def test_a_gateway_on_the_mesh_app_sends_the_lan_through_each_master(self):
         """The gateway with the mesh app (two masters in use): no VPN client comes with it. The LAN goes through the

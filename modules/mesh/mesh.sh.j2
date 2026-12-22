@@ -204,11 +204,17 @@ N
         local -A seen=()
         sum=none
         if [ -n "$DIRECT" ] && [ -s "$near" ]; then sum=$(sha256sum < "$near" 2>/dev/null) || sum=none; fi
+        [ "$sum" = none ] || sum="$sum ${can:-0}"      # (looked at again when the rule below comes or goes)
         [ "$sum" != "$near_sum" ] || return 0
         near_sum=$sum
         if [ "$sum" = none ]; then
             if ip link show "$SITE" >/dev/null 2>&1; then echo "mesh: no neighbour at this site: $SITE goes"; fi
             site_down; return 0
+        fi
+        if [ -z "$can" ]; then      # the rule is not there, or went (kn-mesh.service stopped): nothing direct without it
+            if ip link show "$SITE" >/dev/null 2>&1; then site_down; fi
+            echo "mesh: no direct connections: nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?). Its neighbours are reached through a master"
+            return 0
         fi
         if ! site_up; then
             echo "mesh: no direct connections: $why. Its neighbours are reached through a master"
