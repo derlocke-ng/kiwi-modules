@@ -5541,6 +5541,16 @@ esac
         self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
         meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
         self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
+        # a misspelt setting made no file and said nothing; so did one that is no list or map
+        for where, part in (("outputs", meta["outputs"]["watch"]), ("storage.bind_mounts", {"host": "/srv/{{ item }}"}), ("backup", {})):
+            for name, said in (("exist", "there is no setting exist"), ("listen", "listen is no list or map setting")):
+                bad = dict(part, each=name)
+                old = dict(meta)
+                meta.update({"outputs": {"outputs": dict(meta["outputs"], watch=bad)}, "storage.bind_mounts": {"storage": {"bind_mounts": [bad]}},
+                             "backup": {"backup": {"paths": ["/srv", bad]}}}[where])
+                self.assertIn("modules/hello/module.yaml %s: each: %s" % (where, said), render("each-name", {})[2])
+                meta.clear()
+                meta.update(old)
 
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules
