@@ -1,5 +1,5 @@
 [Unit]
-Description=kiwi stack: the machine's place on each master (kernel WireGuard, systemd-networkd)
+Description=kiwi stack: the machine's place on the VPN (kernel WireGuard, systemd-networkd)
 Wants=network-online.target
 After=network-online.target systemd-networkd.service
 Before=kiwi-stack.service
@@ -8,6 +8,8 @@ Before=kiwi-stack.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh
+# (a machine that leaves the mesh app: its rule for the VPN's addresses on other cards goes with it)
+ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh 2>/dev/null; true'
 
 [Install]
 WantedBy=multi-user.target

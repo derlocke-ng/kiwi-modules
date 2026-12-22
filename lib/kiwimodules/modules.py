@@ -161,9 +161,11 @@ def _expression(env, text):
 
 
 def mesh_subnets(spec, ordered):
-    """The VPN subnets this machine is reached from: the network's, and with the mesh app the second master's in use
-    (docs/design/two-masters.md). An allow line that names the first names each (kiwi2, 18 Dec 2026: the control page
-    answered 403 to everyone who came through the second master)."""
+    """The ranges this machine is reached from over the VPN: the network's VPN subnet, and with the mesh app the second
+    master's range for phones with the plain WireGuard app (mesh.mesh_b): that master translates it to the VPN subnet,
+    and a phone that came through it has its address at the same place there (docs/design/one-address.md). An allow
+    line that names the first names each (kiwi2, 18 Dec 2026: the control page answered 403 to everyone who came
+    through the second master)."""
     first = str(spec.mesh_subnet or "").strip()
     out = [first] if first else []
     mesh = spec.module_config.get("mesh") or {}
@@ -201,22 +203,13 @@ def parallel(value, subnets):
 
 def master_ips(spec, ordered):
     """The VPN addresses of the masters this machine reaches, the network's first master first: master_ip, and with
-    the mesh app the second master's (docs/design/two-masters.md). kiwi-server puts a second master's VPN server at
-    the place in its own VPN subnet (mesh_b) that the first master's has in the first one's (mesh_a)."""
+    the mesh app the second master's (mesh.master_b, which kiwi-server fills in). Both lie in the network's one VPN
+    subnet (docs/design/one-address.md)."""
     first = str(spec.master_ip or "").strip()
     out = [first] if first else []
-    mesh = spec.module_config.get("mesh") or {}
-    if not first or "mesh" not in ordered or not mesh.get("mesh_b"):
-        return out
-    try:
-        a = ipaddress.IPv4Address(first)
-        frm = ipaddress.IPv4Network(str(mesh.get("mesh_a") or spec.mesh_subnet), strict=False)
-        to = ipaddress.IPv4Network(str(mesh["mesh_b"]), strict=False)
-    except ValueError:
-        return out
-    second = to.network_address + (int(a) - int(frm.network_address)) if a in frm else to.network_address + 1
-    if second in to and str(second) != first:
-        out.append(str(second))
+    second = str((spec.module_config.get("mesh") or {}).get("master_b") or "").strip()
+    if first and "mesh" in ordered and second and second != first:
+        out.append(second)
     return out
 
 
