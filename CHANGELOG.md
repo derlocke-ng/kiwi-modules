@@ -2,9 +2,10 @@
 
 ## Unreleased
 
+- **Netboot, the second request:** said once an hour for each machine, and not after a transfer that broke off (its own installer asks again then).
 - **TURN, bandwidth:** a call session gets at most 3 Mbit/s each way (`session_kbps`), and all of them together a limit of your choice (`total_mbps`, off by default). Everybody who visits a hub has its TURN login, so one of them could take the master's uplink (kiwi-framework's security scan, December 2026).
 - **Control, a new machine's first contact:** `/api/agent/first-key` is reachable as a report is (kiwi-server: install media carry a key of their own, not the machine's).
-- **Netboot, a second request for a machine's install file is said:** also after the file went, which is when somebody else took it first (the security scan of 20 Dec 2026). The netboot node reports it, and a request for another machine's file that was refused, with the address that asked; the control node raises the alarm. The install file still goes only once. Image `netboot:1-kiwi2`.
+- **Netboot, a second request for a machine's install file is said:** also after the file went, which is when somebody else took it first (the security scan of 20 Dec 2026). The netboot node reports it, and a request for another machine's file that was refused, with the address that asked; the control node raises the alarm. The install file still goes only once. Image `netboot:1-kiwi3`.
 
 ## 0.216.1 — admins are admins in Immich
 

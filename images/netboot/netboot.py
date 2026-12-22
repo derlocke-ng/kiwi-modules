@@ -524,11 +524,17 @@ def lines(now=None, days=2):
 
 
 def went_lately(mac, now=None, days=1):
-    """The event of `mac`'s installer that went (fetched, or broken off) within `days`, newest; None."""
+    """The event of `mac`'s installer that went whole (fetched) within `days`, newest; None. (One that broke off went
+    to nobody whole: its own installer asking again is no sign of somebody else.)"""
     now = time.time() if now is None else now
-    went = [e for e in events() if e.get("mac") == mac and e.get("what") in ("fetched", "broken")
-            and now - e.get("t", 0) < days * 86400]
+    went = [e for e in events() if e.get("mac") == mac and e.get("what") == "fetched" and now - e.get("t", 0) < days * 86400]
     return went[-1] if went else None
+
+
+def said_lately(what, mac, now=None, seconds=3600):
+    """Was `what` said of `mac` within `seconds`? (A device that keeps asking is one event an hour, not one a request.)"""
+    now = time.time() if now is None else now
+    return any(e.get("mac") == mac and e.get("what") == what and now - e.get("t", 0) < seconds for e in events())
 
 
 # ---- serve ---------------------------------------------------------------------------------
@@ -666,8 +672,9 @@ class SecretHandler(Handler):
                 # its installer went already: the machine whose MAC it is asks only once. A second one is somebody
                 # else, or the machine itself after somebody else took its file (the scan of 20 Dec 2026): said
                 peer = self.client_address[0]
-                event("again", mac, went.get("name", ""), "%s (MAC %s) asked for %s after it went" % (
-                    peer, neighbour_mac(peer) or "unknown", r[2]), went.get("id", ""), peer=peer)
+                if not said_lately("again", mac):
+                    event("again", mac, went.get("name", ""), "%s (MAC %s) asked for %s after it went" % (
+                        peer, neighbour_mac(peer) or "unknown", r[2]), went.get("id", ""), peer=peer)
                 return self.send_text("fetched already\n", 410)
             return self.send_text("nothing waits\n", 404)
         if r[2] not in (piece.get("secret") or []):

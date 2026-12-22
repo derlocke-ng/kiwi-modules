@@ -406,6 +406,7 @@ class TestNetbootServer(unittest.TestCase):
         self.assertEqual(get("/m/%s/live.ign" % MAC, "HEAD", base=https)[0], 404)       # a look says nothing
         self.assertNotIn("again", [e["what"] for e in self.nb.events()])
         self.assertEqual(get("/m/%s/live.ign" % MAC, base=https)[0], 410)
+        self.assertEqual(get("/m/%s/live.ign" % MAC, base=https)[0], 410)                # (once an hour: one event)
         self.assertEqual(get("/m/52:54:00:81:00:99/live.ign", base=https)[0], 404)     # one that never waited: nothing to say
         self.assertIn(b"exit", get("/m/%s" % MAC)[1])
         whats = [(e["what"], e["name"]) for e in self.nb.events()]
