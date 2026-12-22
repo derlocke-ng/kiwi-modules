@@ -779,7 +779,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
         fi
         [[ $some == *'"short_id"'* ]] || continue
         if [[ -s $DIR/came-back && -s $DIR/held ]]; then cat "$DIR/held" >&2
-        else echo "backup: $(name "$t") holds snapshots of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
+        else echo "backup: $(name "$t") holds backups of $HOST and this machine made none of them: rebuilt? Restore first (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2; fi
         return 0
     done
     # none holds any, yet the network saw this machine's backups: its backup servers were rebuilt too and do not
@@ -788,7 +788,7 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
     # The same when it was held before: a server that had its snapshots then is only away
     if [[ $HAD_BACKUPS == yes || -f $DIR/held ]]; then
         WAITING=1           # (there is nothing to restore yet: restore_all would call that done, and the empty apps the newest backup)
-        echo "backup: no backup server has snapshots of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
+        echo "backup: no backup server has backups of $HOST, though it had backups: they are not back yet? Restore when they are (kiwi-stack restore MODULE...), or start a new history (kiwi-stack backup --new)" | tee "$DIR/held" >&2
         return 0
     fi
     return 1

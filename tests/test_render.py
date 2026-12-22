@@ -1893,10 +1893,10 @@ esac
         self.assertEqual(run("no", "empty")[0], "rc=1")
         out, err, kept = run("yes", "none")                              # it had backups and none is there: it waits
         self.assertEqual(out, "rc=0")
-        self.assertIn("no backup server has snapshots of hb2.home, though it had backups", err)
+        self.assertIn("no backup server has backups of hb2.home, though it had backups", err)
         self.assertIn("kiwi-stack backup --new", kept)                   # (the Backups page shows it: "Rebuilt: waiting")
         self.assertEqual(run("yes", "empty")[0], "rc=0")
-        self.assertIn("holds snapshots of hb2.home", run("yes", "some")[1])   # they are back: restore first, as before
+        self.assertIn("holds backups of hb2.home", run("yes", "some")[1])   # they are back: restore first, as before
         for mark in ("last-success", "restored", "new-history"):        # it backs up here already, or was told to start anew
             self.assertEqual(run("yes", "none", [mark])[0], "rc=1", mark)
 
