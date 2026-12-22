@@ -1112,8 +1112,14 @@ class TestRender(unittest.TestCase):
         self.assertEqual(services["km-turn"]["network_mode"], "host", "the host's address and ports, past the mesh's double hop")
         self.assertTrue(services["km-turn"]["image"].startswith("docker.io/coturn/coturn:"))
         conf = read(out, "km-turn/turnserver.conf")
-        password = re.search(r"^user=kiwi:(\S+)$", conf, re.M).group(1)
-        self.assertEqual(len(password), 32, "generated from the seed")
+        # no login of its own: the hub signs one for each call, with a secret nobody else on the machine may read
+        self.assertIn("\nuse-auth-secret\n", conf)
+        secret = re.search(r"^static-auth-secret=(\S+)$", conf, re.M).group(1)
+        self.assertEqual(len(secret), 32, "generated from the seed")
+        self.assertNotRegex(conf, r"(?m)^(user|lt-cred-mech)\b(?!-)")
+        self.assertEqual(services["km-turn"]["user"], "0:0")      # root reads the file, nobody serves
+        self.assertIn("\nproc-user=nobody\nproc-group=nogroup\n", conf)
+        self.assertIn("\nuser-quota=12\ntotal-quota=40\n", conf)
         self.assertIn("realm=vpn.example.org", conf, "the WireGuard server's public endpoint names it")
         self.assertIn("listening-port=3478", conf)
         self.assertIn("min-port=49160", conf)
@@ -1126,20 +1132,22 @@ class TestRender(unittest.TestCase):
         for r in ("10.0.0.0-10.255.255.255", "127.0.0.0-127.255.255.255", "172.16.0.0-172.31.255.255",
                   "192.168.0.0-192.168.255.255", "100.64.0.0-100.127.255.255", "172.64.0.0-172.64.0.255"):
             self.assertIn("denied-peer-ip=%s\n" % r, conf)
-        self.assertEqual(oct(os.stat(os.path.join(out, "km-turn", "turnserver.conf")).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(os.path.join(out, "km-turn", "turnserver.conf")).st_mode & 0o777), "0o600")
         stack = read(out, "stack.sh")
         for port in ("3478/udp", "3478/tcp", "49160-49200/udp"):
             self.assertIn("'%s'" % port, stack)
-        # the hub on the same host names it to its pages, the password kept out of the unit
+        # the hub on the same host names it to its pages, the secret kept out of the unit
         env = services["km-hub"]["environment"]
         self.assertIn("HUB_ICE=stun:vpn.example.org:3478 turn:vpn.example.org:3478?transport=udp turn:vpn.example.org:3478?transport=tcp", env)
-        self.assertIn("HUB_ICE_USERNAME=kiwi", env)
-        self.assertIn("HUB_ICE_CREDENTIAL=" + password, env)
-        self.assertNotIn(password, read(out, "quadlets/km-hub.container"))
-        self.assertIn("HUB_ICE_CREDENTIAL=" + password, read(out, "kiwi/env/km-hub.env"))
+        self.assertIn("HUB_ICE_SECRET=" + secret, env)
+        self.assertIn("HUB_ICE_TTL=43200", env)
+        self.assertFalse([e for e in env if e.startswith(("HUB_ICE_USERNAME", "HUB_ICE_CREDENTIAL"))])
+        self.assertNotIn(secret, read(out, "quadlets/km-hub.container"))
+        self.assertIn("HUB_ICE_SECRET=" + secret, read(out, "kiwi/env/km-hub.env"))
         # a name of its own, behind a router, other ports
         out = self.render("turn2", self.turn_hub(turn_domain="turn.example.org", external_ip="203.0.113.7", port=3479,
-                                                 relay_ports="50000-50100", username="calls", session_kbps=2000, total_mbps=50))
+                                                 relay_ports="50000-50100", secret="a-shared-secret-of-ours", session_kbps=2000, total_mbps=50,
+                                                 user_quota=6, total_quota=90, hub={"ice_hours": 3}))
         conf = read(out, "km-turn/turnserver.conf")
         self.assertIn("external-ip=203.0.113.7", conf)
         self.assertIn("realm=turn.example.org", conf)
@@ -1147,11 +1155,13 @@ class TestRender(unittest.TestCase):
         self.assertIn("bps-capacity=6250000\n", conf)
         self.assertIn("listening-port=3479", conf)
         self.assertIn("min-port=50000", conf)
-        self.assertRegex(conf, r"(?m)^user=calls:\S+$")
+        self.assertIn("\nstatic-auth-secret=a-shared-secret-of-ours\n", conf)
+        self.assertIn("\nuser-quota=6\ntotal-quota=90\n", conf)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             env = yaml.safe_load(f)["services"]["km-hub"]["environment"]
         self.assertIn("HUB_ICE=stun:turn.example.org:3479 turn:turn.example.org:3479?transport=udp turn:turn.example.org:3479?transport=tcp", env)
-        self.assertIn("HUB_ICE_USERNAME=calls", env)
+        self.assertIn("HUB_ICE_SECRET=a-shared-secret-of-ours", env)
+        self.assertIn("HUB_ICE_TTL=10800", env)
 
     def test_a_turn_server_takes_a_port_range_it_can_use(self):
         for turn in ({"relay_ports": "100-200"}, {"relay_ports": "50000-49000"}, {"relay_ports": "40000-50000"},
@@ -1173,14 +1183,25 @@ class TestRender(unittest.TestCase):
         self.assertIn("HUB_ICE=turn:turn.example.org:3478?transport=udp", env)
         self.assertIn("HUB_ICE_USERNAME=hub1", env)
         self.assertNotIn("a-turn-login-for-hub1", read(out, "quadlets/km-hub.container"))
+        self.assertFalse([e for e in env if e.startswith("HUB_ICE_SECRET")])
+        # a server elsewhere that takes logins which expire (the master's, for a hub on a node: kiwi-server names it)
+        shared = dict(MACHINES["hub1"], master=dict(master, hub=dict(MACHINES["hub1"]["master"]["hub"], ice=["turn:turn.example.org:3478"],
+                                                                     ice_secret="a-shared-secret-of-ours")))
+        out = self.render("ice4", shared)
+        env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-hub"]["environment"]
+        self.assertIn("HUB_ICE_SECRET=a-shared-secret-of-ours", env)
+        self.assertNotIn("a-shared-secret-of-ours", read(out, "quadlets/km-hub.container"))
         # nothing named and no turn module: nothing passed, the distribution's public STUN stands
         out = self.render("ice2", MACHINES["hub1"])
         with open(os.path.join(out, "docker-compose.yml")) as f:
             env = yaml.safe_load(f)["services"]["km-hub"]["environment"]
         self.assertFalse([e for e in env if e.startswith("HUB_ICE")])
         # what is no STUN or TURN address is refused
-        bad = dict(MACHINES["hub1"], master=dict(master, hub=dict(master["hub"], ice=["https://turn.example.org"])))
-        self.assertNotEqual(cli.main(["render", self.write("ice3", bad), "-o", os.path.join(self.tmp, "ice3.bundle")]), 0)
+        # (nor two kinds of login at once, a secret the hub's container would leave out, or a login for more than a day)
+        for hub in ({"ice": ["https://turn.example.org"]}, {"ice_secret": "a-shared-secret-of-ours"},
+                    {"ice_credential": "", "ice_secret": 'a"secret'}, {"ice_hours": 0}, {"ice_hours": 25}):
+            bad = dict(MACHINES["hub1"], master=dict(master, hub=dict(master["hub"], **hub)))
+            self.assertNotEqual(cli.main(["render", self.write("ice3", bad), "-o", os.path.join(self.tmp, "ice3.bundle")]), 0, hub)
 
     def test_the_hub_forwards_the_calendar_to_the_mesh_only(self):
         out = self.render("cal1", self.hub_with("cal1", caldav="https://cloud.sh3.home"))
@@ -6365,7 +6386,7 @@ class TestRotateAttribute(unittest.TestCase):
         self.assertEqual(marked, [
             "ai.api_key", "backup.server_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret", "cloud.redis_password", "cloud.talk_internal_secret",
             "cloud.whiteboard_secret", "dns.pihole_password", "downloader.transmission_password", "git.admin_password",
-            "paperless.secret_key", "sftp.sftp_password", "vpn-server.wg_password", "xmpp.admin_password"])
+            "paperless.secret_key", "sftp.sftp_password", "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
 
 
 
