@@ -2987,7 +2987,8 @@ trap 'test_clean' EXIT
             with open(os.path.join(d, "conf"), "w") as f:
                 f.write(conf)
             body = "D=%s; conf=$D/conf; holder=%s\n%s%s\n" % (d, holder, wg, fn)
-            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look for look in each)
+            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look if look != "conf" else "holder=OLD=\n"
+                            for look in each)
             r = subprocess.run(["bash", "-uc", body], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             return [x.strip().rpartition(" ")[2] for x in r.stdout.split("-\n")[:-1]]
@@ -2997,6 +2998,9 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
         self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
         self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
+        # a changed wg0.conf (wg syncconf) puts the address back on the first key: the machine keeps the one it had, also a quiet one
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), "conf", (50, 9, 100, 101)), ["old", "new", "new", "new"])
+        self.assertEqual(looks((50, 9, 100, 101), "conf", (60, 9, 102, 101), "conf", (60, 9, 102, 101)), ["new", "old", "old"])
         self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
         self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
         self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
