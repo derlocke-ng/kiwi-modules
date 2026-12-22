@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **Accounts 1.6.0, a name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People can change their own name only with `self_rename` on now; an admin changes display names.
-- **Accounts, the name of a deleted account stays noted:** `accounts.sh create` says until when a name was in use, for kiwi-server to warn; `accounts.sh forget NAME` takes the note out again, when no app keeps anything of that person.
+- **Accounts 1.6.0, a user name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People change it themselves only with `self_rename` on now. Their display name stays theirs: Kanidm has one rule for both, so it has a page of its own, `https://<accounts name>/display-name`, also in each person's list of apps. The sign-up page's container serves it (kiwi-server's control image) and runs without a sign-up page too.
+- **Accounts, the name of a deleted account stays noted:** `accounts.sh create` says until when a name was in use, for kiwi-server to warn; `accounts.sh forget NAME` takes the note out again, when no app keeps anything of that person. It is noted before the account goes, and the sign-up page only reads the notes.
 
 ## 0.219.0 — Fewer questions to the masters
 

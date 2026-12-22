@@ -44,6 +44,8 @@ outputs:
 
 derived:
   id_host: "{{ accounts_hostname or 'id.' ~ hostname }}"
+  # people change their display name on a page of ours: Kanidm's own would take the user name along (accounts.sh)
+  name_page: "{{ '' if self_rename else 'yes' }}"
 
 storage:
   bind_mounts:
@@ -78,6 +80,15 @@ nginx:
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto https;
+    - path: "/display-name"
+      when: name_page
+      config: >-
+        set $signup http://{{ container_prefix }}-signup:8080;
+        proxy_pass $signup;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
   comment: Accounts (Kanidm)
 
 backup:
@@ -103,8 +114,8 @@ settings:
     default: false
   - key: self_rename
     type: bool
-    label: People change their own name
-    help: "On: everyone can change their user name and display name on their account page. Nextcloud knows people by their user name: a new name starts with an empty Nextcloud, and whoever takes the name of a person who left opens that person's files. Off by default: an admin changes display names (Accounts)."
+    label: People change their user name
+    help: "On: everyone can change their user name on their account page. Nextcloud knows people by it: a new name starts with an empty Nextcloud, and whoever takes the name of a person who left opens that person's files. Off by default: people change their display name only, at https://<name>/display-name."
     default: false
   - key: signup
     type: bool

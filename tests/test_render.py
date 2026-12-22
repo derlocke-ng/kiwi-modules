@@ -4006,10 +4006,18 @@ class TestFederation(unittest.TestCase):
         out = self.render("accounts-noldap", n)
         with open(os.path.join(out, "kn-accounts", "server.toml")) as f:
             self.assertNotIn("ldapbindaddress", f.read())
-        with open(os.path.join(out, "docker-compose.yml")) as f:
-            self.assertNotIn("kn-signup", yaml.safe_load(f)["services"])
+        # (its container stays, for the page where people change their display name: no way in there makes an account)
+        su = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertEqual(su["command"][su["command"].index("--ways") + 1], "none")
+        nginx = read(out, "kn-nginx/nginx.conf")
+        self.assertNotIn("/join", nginx)
+        self.assertIn("location /display-name {", nginx)
         with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
+        n["node"]["accounts"] = {"signup": False, "self_rename": True}
+        out = self.render("accounts-own", n)
+        self.assertNotIn("kn-signup", yaml.safe_load(read(out, "docker-compose.yml"))["services"])
+        self.assertNotIn("/display-name", read(out, "kn-nginx/nginx.conf"))
 
     def test_who_leaves_the_admins_is_told_so_to_immich(self):
         """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one. The stand-in answers as
@@ -4049,8 +4057,6 @@ esac
             self.assertEqual(r.returncode, 0, r.stderr)
             return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and ("set-members" in x or "purge-members" in x)]
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])            # once, for those who left before this
-        with open(log) as f:        # nobody changes their own name: Nextcloud gives whoever has it that name's files
-            self.assertEqual([x for x in f.read().splitlines() if "self_name_write" in x], ["group remove-members idm_people_self_name_write idm_all_persons"])
         self.assertEqual(run("list"), [])
         mark = os.path.join(base, "kn-accounts", "data", ".kiwi-policy")
         with open(mark) as f:
@@ -4070,6 +4076,58 @@ esac
         os.remove(os.path.join(base, "silent"))
         r = subprocess.run(["sh", script, "members", "admins"], capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), {"group": "admins", "members": ["anna", "mira"]})
+
+    def test_the_user_name_stays_and_the_display_name_is_the_persons(self):
+        """Backlog 265. Kanidm 1.12.4 has one rule for both names and takes no second one: everyone goes out of it, and the
+        display name has a page of ours, with a client of its own at Kanidm."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+
+        def setup_of(settings, group, stuck=False):
+            """What `accounts.sh setup` tells a Kanidm whose rule has these members."""
+            n["node"]["accounts"] = settings
+            base = tempfile.mkdtemp(dir=self.tmp)
+            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/accounts.sh")
+            os.makedirs(os.path.join(base, "kn-accounts", "data")); os.makedirs(os.path.join(base, "kn-accounts", "signup"))
+            with open(os.path.join(base, "kn-accounts", "signup", "token"), "w") as f:
+                f.write("t")
+            with open(os.path.join(base, "in"), "w") as f:
+                f.write(group)
+            with open(os.path.join(base, "podman"), "w") as f:
+                f.write('''#!/bin/bash
+B=%s
+case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
+s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
+case $a in
+    "group get idm_people_self_name_write") echo "name: idm_people_self_name_write"; [ ! -s $B/in ] || echo "member: $(cat $B/in)@id.sh3.home" ;;
+    "group add-members idm_people_self_name_write "*) [ %d = 1 ] || echo "${a##* }" > $B/in ;;
+    "group remove-members idm_people_self_name_write "*) [ %d = 1 ] || : > $B/in ;;
+    "group get "*) echo "name: ${a##* }" ;;
+esac
+''' % (base, stuck, stuck))
+            os.chmod(os.path.join(base, "podman"), 0o755)
+            with open(os.path.join(base, "accounts.sh"), "w") as f:
+                f.write(re.sub(r"(?m)^rt=.*$", "rt=" + os.path.join(base, "podman"), sh).replace("/home/user/docker", base))
+            runs = []
+            for _ in range(2):
+                r = subprocess.run(["sh", os.path.join(base, "accounts.sh"), "setup"], capture_output=True, text=True)
+                log = read(base, "log").splitlines(); os.remove(os.path.join(base, "log"))
+                runs.append((r.returncode, [x for x in log if "self_name_write" in x and " get " not in x], [x for x in log if "kiwi-display-name" in x]))
+            return runs + [read(base, "in").strip()]
+        first, again, members = setup_of({}, "idm_all_persons")
+        self.assertEqual(first[:2], (0, ["group remove-members idm_people_self_name_write idm_all_persons"]))
+        self.assertEqual((again[:2], members), ((0, []), ""))
+        self.assertIn("system oauth2 create-public kiwi-display-name Display name https://id.sh3.home/display-name", first[2])
+        self.assertIn("system oauth2 add-redirect-url kiwi-display-name https://id.sh3.home/display-name/back", first[2])
+        # Kanidm's own way back, which a new version of it may bring, does not last past the next apply; and one that does
+        # not take the change is no success
+        self.assertEqual(setup_of({}, "idm_all_persons", stuck=True)[0][0], 1)
+        first, again, members = setup_of({"self_rename": True}, "")
+        self.assertEqual((first[:2], members), ((0, ["group add-members idm_people_self_name_write idm_all_persons"]), "idm_all_persons"))
+        self.assertFalse([x for x in first[2] if "create-public" in x])
+        su = yaml.safe_load(read(self.render("accounts-names-web", dict(n, node=dict(n["node"], accounts={}))), "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertIn("KIWI_NAME_CLIENT=kiwi-display-name", su["environment"])
 
     def test_the_name_of_a_deleted_account_stays_noted(self):
         """Nextcloud knows people by their name: whoever took the name of one who had left opened that one's files (22 Dec 2026)."""

@@ -70,7 +70,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} {{ 'rename' if self_rename else 'names' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -83,9 +83,6 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable jabber >/dev/null 2>&1 || true
     k group account-policy allow-primary-cred-fallback jabber true >/dev/null 2>&1
 {% endif %}
-    # who may change their own name: Kanidm lets everyone, once, when it is new. Nextcloud knows people by that name (its user is
-    # preferred_username): a person who took the name of one who had left opened that one's files (tried on 22 Dec 2026)
-    k group {{ 'add-members' if self_rename else 'remove-members' }} idm_people_self_name_write idm_all_persons >/dev/null 2>&1 || true
     # the network's managed computers (kiwi-server's client agent, kanidm-unixd): `computers` may log in
     # there, `tech` gets a terminal and KVM there, `admins` gets sudo there. All need Unix attributes; a login
     # there takes the person's password (a passkey does not reach a login screen)
@@ -112,6 +109,26 @@ SVG
     ka system domain set-image /root/kiwi.svg svg >/dev/null 2>&1 || true
     printf '%s' "$policy" > "$mark"
 fi
+# Who may change their own user name at Kanidm: everyone, as it comes. Nextcloud knows people by that name (its user is
+# preferred_username): a person who took the name of one who had left opened that one's files (tried on 22 Dec 2026).
+# Kanidm has one rule for the user name and the display name, and none can be made beside it (its admin may not, 1.12.4):
+# the display name has a page of its own, /display-name (the sign-up page's container), which people sign in to
+self_names() {      # looked at with every apply: a new version of Kanidm sets its own groups right again
+    is() { k group get idm_people_self_name_write 2>/dev/null | grep -q "^member: idm_all_persons@" && echo everyone || echo nobody; }
+    [ "$(is)" = {{ 'everyone' if self_rename else 'nobody' }} ] ||
+        k group {{ 'add-members' if self_rename else 'remove-members' }} idm_people_self_name_write idm_all_persons >/dev/null 2>&1 || true
+    [ "$(is)" = {{ 'everyone' if self_rename else 'nobody' }} ] || { echo "accounts: Kanidm did not change who may change their own user name" >&2; exit 1; }
+{% if self_rename %}
+    ! k system oauth2 get kiwi-display-name 2>&1 | grep -q "^name: kiwi-display-name" || k system oauth2 delete kiwi-display-name >/dev/null 2>&1 || true
+{% else %}
+    k system oauth2 get kiwi-display-name 2>&1 | grep -q "^name: kiwi-display-name" ||
+        k system oauth2 create-public kiwi-display-name "Display name" "https://{{ id_host }}/display-name" >/dev/null 2>&1 || true
+    k system oauth2 set-landing-url kiwi-display-name "https://{{ id_host }}/display-name" >/dev/null 2>&1 || true
+    k system oauth2 add-redirect-url kiwi-display-name "https://{{ id_host }}/display-name/back" >/dev/null 2>&1 || true
+    k system oauth2 update-scope-map kiwi-display-name idm_all_persons openid profile >/dev/null 2>&1 || true
+    k system oauth2 prefer-short-username kiwi-display-name >/dev/null 2>&1 || true
+{% endif %}
+}
 token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2
 }
@@ -264,7 +281,8 @@ case "${1:-}" in
         [ -n "$s" ] || { echo "accounts: Kanidm gave no secret for $c" >&2; exit 1; }
         printf '{"client": "%s", "secret": "%s", "issuer": "https://{{ id_host }}/oauth2/openid/%s"}\n' "$c" "$s" "$c" ;;
     setup)
-        # the sign-up page's own service account: it may make people and their links, nothing else
+        self_names
+        # the sign-up page's own service account: it makes people and their links, and sets display names
         tok={{ docker_dir }}/{{ container_prefix }}-accounts/signup/token
         if [ ! -s "$tok" ]; then
             k service-account get kiwi-signup 2>&1 | grep -q "name: kiwi-signup" ||
