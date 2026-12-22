@@ -2959,81 +2959,78 @@ trap 'test_clean' EXIT
         with open(log) as f:
             self.assertNotIn("networkctl", f.read())
 
-    def test_a_master_that_stops_leaves_the_dns_servers_until_it_is_back(self):
-        """systemd-resolved stays with the server it asked last: with the master gone the first name took 5 s (kiwi2, 22 Dec
-        2026). The watch asks each master whether it stops, and takes it off the list while the other one answers."""
+    def test_the_names_are_asked_at_the_other_master_while_one_is_away(self):
+        """The first name took 5 s on the machine and every name 3.4 s in a container while a master was down (kiwi2, 22 Dec
+        2026). The watch asks each master whether it stops, and sends what is asked of it to the other one meanwhile."""
         import socket
         import threading
         out = self.render("gw2-leave", self._mesh_gateway())
         t = os.path.join(self.tmp, "gw2-leave-run")
-        for d in ("network", "sys/kiwi-mesh-a", "sys/kiwi-mesh-b", "bin", "run"):
+        for d in ("network", "sys/kiwi-mesh-a", "sys/kiwi-mesh-b", "bin"):
             os.makedirs(os.path.join(t, d))
+        A, B = "127.10.0.1", "127.11.0.1"
 
         def write(path, text):
             with open(os.path.join(t, path), "w") as f:
                 f.write(text)
-        state, asked, socks = {"127.10.0.1": "leaves", "127.11.0.1": "here"}, [], []
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind(("127.10.0.1", 0))
-        port = s.getsockname()[1]
-        socks.append(s)
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.bind(("127.11.0.1", port))
-        socks.append(s)
+        asked, socks = [], [socket.create_server((A, 0))]
+        port = socks[0].getsockname()[1]
+        socks.append(socket.create_server((B, port)))
 
         def serve(sock):
             me = sock.getsockname()[0]
             while True:
                 try:
-                    q, who = sock.recvfrom(512)
+                    conn, _who = sock.accept()
                 except OSError:
                     return
-                asked.append(q[12:])
-                with contextlib.suppress(OSError):
-                    if os.path.exists(os.path.join(t, "back")):
-                        state["127.10.0.1"] = "here"
-                    if state[me] != "gone":
-                        sock.sendto(q[:2] + b"\x81\x80\0\1" + (b"\0\1" if state[me] == "leaves" else b"\0\0") + b"\0\0\0\0" + q[12:], who)
+                with conn, contextlib.suppress(OSError):
+                    q = conn.recv(512)
+                    asked.append(q)
+                    looks = read(t, "log").count("look") if os.path.exists(os.path.join(t, "log")) else 0
+                    state = plan[me][min(looks, len(plan[me]) - 1)]
+                    if state != "gone":
+                        r = q[2:4] + b"\x81\x80\0\1" + (b"\0\1" if state == "leaves" else b"\0\0") + b"\0\0\0\0" + q[14:]
+                        conn.sendall(len(r).to_bytes(2, "big") + r)
         for s in socks:
             threading.Thread(target=serve, args=(s,), daemon=True).start()
             self.addCleanup(s.close)
-        write("names.conf", "[Resolve]\nDNS=127.10.0.1 127.11.0.1\nDomains=~example.internal\n")
-        conf = os.path.join(t, "run/systemd/resolved.conf.d/95-kiwi-leaving.conf")
+        write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
         for name, body in {
                 "ip": 'case "$*" in *route*mesh-a) echo "127.10.0.0/16 scope link" ;; *route*mesh-b) echo "127.11.0.0/16 scope link" ;; esac',
-                "ping": "exit 0", "networkctl": "exit 0", "resolvectl": 'echo "Global: 127.10.0.1 127.11.0.1 192.0.2.53"',
-                "systemctl": 'echo "$* $(grep -c . "$C" 2>/dev/null)" >> "$T/log"',
-                # after each look: the file as it is; the master is back after the third, and the watch ends after the fifth
-                "sleep": '{ echo "look"; grep "^DNS=." "$C" 2>/dev/null; } >> "$T/log"; n=$(grep -c look "$T/log"); '
-                         '[ "$n" != 3 ] || touch "$T/back"; [ "$n" -lt 5 ] || kill $PPID'}.items():
+                "ping": "exit 0", "networkctl": "exit 0",
+                "nft": 'case $1 in -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; *) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"',
+                "sleep": 'echo look >> "$T/log"; [ "$(grep -c look "$T/log")" -lt "$LOOKS" ] || kill $PPID'}.items():
             write("bin/" + name, "#!/bin/bash\n" + body + "\n")
             os.chmod(os.path.join(t, "bin", name), 0o755)
 
-        def watch():
+        def watch(looks):
+            if os.path.exists(os.path.join(t, "log")):
+                os.remove(os.path.join(t, "log"))
             r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
-                               env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, C=conf,
+                               env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, LOOKS=str(looks),
                                         KIWI_MESH_NETWORKD=os.path.join(t, "network"), KIWI_MESH_SYS=os.path.join(t, "sys"),
-                                        KIWI_MESH_RUN=os.path.join(t, "run"), KIWI_MESH_NAMES=os.path.join(t, "names.conf"),
-                                        KIWI_MESH_DNS_PORT=str(port)))
-            return read(t, "log").splitlines(), r
-        did, r = watch()
-        without = "DNS=127.11.0.1 192.0.2.53"
-        self.assertEqual(did, ["reload-or-restart systemd-resolved 4", "look", without, "look", without, "look", without,
-                               "reload-or-restart systemd-resolved ", "look", "look"], r.stdout + r.stderr)
-        self.assertEqual(set(asked), {b"\x0d_kiwi-leaving\x07example\x08internal\0\0\1\0\1"})
-        self.assertFalse(os.path.exists(conf))
-        # the other one does not answer: the list stays as it is
-        os.remove(os.path.join(t, "back"))
-        os.remove(os.path.join(t, "log"))
-        state.update({"127.10.0.1": "leaves", "127.11.0.1": "gone"})
-        write("bin/sleep", '#!/bin/bash\necho look >> "$T/log"; kill $PPID\n')
-        self.assertEqual(watch()[0], ["look"])
-        # the watch ends while a master is away: every server is asked again
-        os.remove(os.path.join(t, "log"))
-        state["127.11.0.1"] = "here"
-        did, _r = watch()
-        self.assertEqual(did, ["reload-or-restart systemd-resolved 4", "look", "reload-or-restart systemd-resolved "])
-        self.assertFalse(os.path.exists(conf))
+                                        KIWI_MESH_NAMES=os.path.join(t, "names.conf"), KIWI_MESH_DNS_PORT=str(port)))
+            self.assertEqual(r.stderr, "")
+            return read(t, "log").splitlines(), r.stdout
+        to_b, to_a = ("ip daddr %s udp dport 53 dnat to %s;" % x for x in ((A, B), (B, A)))
+        plan = {A: ["leaves", "leaves", "gone", "gone", "here"], B: ["here"]}
+        did, said = watch(6)
+        self.assertEqual(did, [to_b, "look", "look", "look", "look", "back", "look", "look"], said)
+        self.assertIn("%s stops in a moment" % A, said)
+        want = b"\x0d_kiwi-leaving\x07example\x08internal\0\0\1\0\1"
+        self.assertEqual({(int.from_bytes(q[:2], "big"), q[14:]) for q in asked}, {(12 + len(want), want)})
+        # one that does not answer: at the second look, as one lost answer is none
+        plan = {A: ["here"], B: ["gone", "here", "gone", "gone"]}
+        did, said = watch(4)
+        self.assertEqual(did, ["look", "look", "look", to_a, "look", "back"], said)       # (the watch ends: as it was)
+        self.assertIn("%s does not answer" % B, said)
+        # neither answers, or a machine without the network's names: nothing is sent anywhere else
+        plan = {A: ["leaves"], B: ["gone"]}
+        self.assertEqual(watch(3)[0], ["look"] * 3)
+        os.remove(os.path.join(t, "names.conf"))
+        plan = {A: ["leaves"], B: ["here"]}
+        self.assertEqual(watch(2)[0], ["look"] * 2)
 
     def test_a_gateway_on_the_mesh_app_with_one_master_keeps_its_exit(self):
         out = self.render("gw2-one", self._mesh_gateway(two=False))
