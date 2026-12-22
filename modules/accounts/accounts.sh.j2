@@ -4,7 +4,8 @@
 #                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
-#   accounts.sh delete NAME
+#   accounts.sh delete NAME [--erased]       its name stays noted: the sign-up page gives it to nobody else, and create says so
+#                                            (--erased: no app keeps anything of theirs any more; the name goes too)
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
@@ -117,6 +118,11 @@ token() {   # the link's token, out of what Kanidm prints
 name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
 # Kanidm's own groups (its admins, its rules): never through this script
 not_own() { case $1 in idm_*|system_*|domain_*) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
+# The names of deleted accounts, "NAME DAY" a line, where the sign-up page reads them: Nextcloud knows people by their name, and
+# whoever takes it opens the earlier person's files (tried on 22 Dec 2026)
+used={{ docker_dir }}/{{ container_prefix }}-accounts/signup/used-names
+used_until() { sed -n "s/^$1 //p" "$used" 2>/dev/null | tail -1; }
+forget_name() { [ ! -s "$used" ] || { grep -v "^$1 " "$used" > "$work/used" || true; cat "$work/used" > "$used"; }; }
 is_person() { k person get "$1" 2>/dev/null | grep -Eq "^ *name: $1 *\$"; }
 case "${1:-}" in
     create)
@@ -124,8 +130,8 @@ case "${1:-}" in
         k person create "$2" "${3:-$2}" >/dev/null 2>&1 || { echo "accounts: $2 exists already" >&2; exit 3; }
         # an address nobody reads: apps like Forgejo want one, and the network sends no mail
         k person update "$2" --mail "${4:-$2@{{ id_host }}}" >/dev/null 2>&1 || true
-        if [ "${5:-}" = --no-link ]; then printf '{"name": "%s", "link": ""}\n' "$2"
-        else t=$(token "$2"); printf '{"name": "%s", "link": "%s%s"}\n' "$2" "$link" "$t"; fi ;;
+        t=""; [ "${5:-}" = --no-link ] || t=$link$(token "$2")
+        printf '{"name": "%s", "link": "%s", "used": "%s"}\n' "$2" "$t" "$(used_until "$2")" ;;       # (used: until that day)
     reset)
         name_ok "$2"; t=$(token "$2")
         [ -n "$t" ] || { echo "accounts: no account $2" >&2; exit 3; }
@@ -135,6 +141,8 @@ case "${1:-}" in
     delete)
         name_ok "$2"
         k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: no account $2" >&2; exit 3; }
+        forget_name "$2"
+        [ "${3:-}" = --erased ] || { mkdir -p "${used%/*}"; (umask 077; echo "$2 $(date -u +%F)" >> "$used"); }
         printf '{"name": "%s", "deleted": true}\n' "$2" ;;
     jabber)
         name_ok "$2"
@@ -259,5 +267,5 @@ case "${1:-}" in
         fi
         echo '{"setup": "done"}' ;;
     *)
-        sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+        sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

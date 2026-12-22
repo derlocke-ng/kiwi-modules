@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Accounts 1.6.0, a name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People can change their own name only with `self_rename` on now; an admin changes display names.
+- **Accounts, the name of a deleted account stays noted:** `accounts.sh create` says until when a name was in use, for kiwi-server to warn; `delete NAME --erased` forgets it, when no app keeps anything of that person.
 
 ## 0.219.0 — Fewer questions to the masters
 

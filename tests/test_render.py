@@ -4066,6 +4066,48 @@ esac
         r = subprocess.run(["sh", script, "members", "admins"], capture_output=True, text=True)
         self.assertEqual(json.loads(r.stdout), {"group": "admins", "members": ["anna", "mira"]})
 
+    def test_the_name_of_a_deleted_account_stays_noted(self):
+        """Nextcloud knows people by their name: whoever took the name of one who had left opened that one's files (22 Dec 2026)."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        sh = read(self.render("accounts-used", n), "kiwi/accounts.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        fake = os.path.join(base, "podman")
+        with open(fake, "w") as f:
+            f.write('''#!/bin/bash
+case "$*" in *recover-account*) echo '{"new_password": "x"}' ;; *"person delete gone"*) echo "no such entry" ;; *"person delete"*) echo "Successfully deleted" ;;
+    *create-reset-token*) echo "token=abc-1" ;; esac
+''')
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+        noted = os.path.join(base, "kn-accounts", "signup", "used-names")
+
+        def run(*words, code=0):
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
+            self.assertEqual(r.returncode, code, r.stderr)
+            return json.loads(r.stdout) if code == 0 else None
+        self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
+        run("delete", "gone", code=3)                       # no such account: nothing is noted
+        self.assertFalse(os.path.exists(noted))
+        run("delete", "mira"); run("delete", "mira-b"); run("delete", "mira")
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        with open(noted) as f:
+            self.assertEqual(f.read(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
+        self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
+        self.assertEqual(run("create", "mir")["used"], "")
+        run("delete", "mira", "--erased")                   # nothing of theirs is left anywhere: nor the name here
+        with open(noted) as f:
+            self.assertEqual(f.read(), "mira-b %s\n" % today)
+        run("delete", "mira-b", "--erased")
+        self.assertEqual(os.path.getsize(noted), 0)
+        r = subprocess.run(["sh", script, "nothing"], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.splitlines()[-1].split()[:2]), (2, ["accounts.sh", "setup"]))
+
     def test_accounts_oauth_makes_the_client_with_its_callbacks(self):
         """accounts.sh oauth, run for real against a stand-in for podman that writes down the
         kanidm commands it is given."""
