@@ -69,7 +69,7 @@ not_admins() {      # kiwi_not_admin: every person who is not in admins
 }
 # the rules for everyone, set again when the settings change: what a person needs to sign in,
 # how long a password is at least, and (Jabber) that LDAP takes the same password as the pages
-policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
+policy="{{ 'mfa' if second_factor else 'any' }} {{ password_min_length }} {{ 'jabber' if ldap else '' }} {{ 'rename' if self_rename else 'names' }} look2 admins3 computers1 tech1 {{ brand or 'Kiwi' }}"
 mark={{ docker_dir }}/{{ container_prefix }}-accounts/data/.kiwi-policy
 if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable idm_all_persons >/dev/null 2>&1 || true
@@ -82,6 +82,9 @@ if [ "$policy" != "$(cat "$mark" 2>/dev/null)" ]; then
     k group account-policy enable jabber >/dev/null 2>&1 || true
     k group account-policy allow-primary-cred-fallback jabber true >/dev/null 2>&1
 {% endif %}
+    # who may change their own name: Kanidm lets everyone, once, when it is new. Nextcloud knows people by that name (its user is
+    # preferred_username): a person who took the name of one who had left opened that one's files (tried on 22 Dec 2026)
+    k group {{ 'add-members' if self_rename else 'remove-members' }} idm_people_self_name_write idm_all_persons >/dev/null 2>&1 || true
     # the network's managed computers (kiwi-server's client agent, kanidm-unixd): `computers` may log in
     # there, `tech` gets a terminal and KVM there, `admins` gets sudo there. All need Unix attributes; a login
     # there takes the person's password (a passkey does not reach a login screen)

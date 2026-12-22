@@ -3941,6 +3941,8 @@ esac
             self.assertEqual(r.returncode, 0, r.stderr)
             return [x for x in open(log).read().splitlines() if "kiwi_not_admin" in x and ("set-members" in x or "purge-members" in x)]
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])            # once, for those who left before this
+        with open(log) as f:        # nobody changes their own name: Nextcloud gives whoever has it that name's files
+            self.assertEqual([x for x in f.read().splitlines() if "self_name_write" in x], ["group remove-members idm_people_self_name_write idm_all_persons"])
         self.assertEqual(run("list"), [])
         mark = os.path.join(base, "kn-accounts", "data", ".kiwi-policy")
         with open(mark) as f:

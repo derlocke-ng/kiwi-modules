@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Accounts 1.6.0, a name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People can change their own name only with `self_rename` on now; an admin changes display names.
+
 ## 0.217.0 — netboot alarm, a new machine's first contact, TURN bandwidth
 
 - **Netboot, the second request:** said once an hour for each machine, and not after a transfer that broke off (its own installer asks again then).
