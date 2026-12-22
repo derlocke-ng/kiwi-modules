@@ -55,6 +55,9 @@ elif cmd == "size":
 elif cmd == "cat":
     sys.stdout.write(open(where(words[0])).read())
 elif cmd == "purge": shutil.rmtree(where(words[0]))
+elif cmd == "moveto":
+    if os.path.exists(F + "/no-move"): sys.exit(1)
+    os.makedirs(os.path.dirname(where(words[1])), exist_ok=True); shutil.move(where(words[0]), where(words[1]))
 elif cmd in ("copy", "sync"):
     src, dst = where(words[0]), where(words[1])
     for rel in list(files(src)):
@@ -177,6 +180,61 @@ class OffsiteRuns(unittest.TestCase):
             self.assertEqual(len([x for x in self.held("sh3.home") if x.startswith("old")]), 40)
         self.store("sh3.home", old + here)                      # brought back
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def another(self, name, snapshots):
+        """A repository of that name with another config: a new history."""
+        self.store(name, snapshots)
+        with open(os.path.join(self.data, name, "config"), "w") as f:
+            f.write("a new config of " + name)
+
+    def config(self, name, top=""):
+        with open(os.path.join(self.there, top, name, "config")) as f:
+            return f.read()
+
+    def test_a_new_history_that_is_not_in_the_copy_is_no_good_copy(self):
+        """The copy left it out, both ways, and said "up to date" every night: that machine had no backup at another place any
+        more, and nothing said so (22 Dec 2026, found with the move of a backup server)."""
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self.store("sh3.home", list("abcdefgh"))
+        self.store("m1.home", list("xyz"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        self.another("sh3.home", ["new1"])
+        self.store("m1.home", list("xyzw"))
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+            self.assertEqual((self.held("sh3.home"), self.held("m1.home")), (list("abcdefgh"), list("wxyz")))
+        # replaced on purpose, once: the copy's own stays whole for 30 days
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(os.path.join(self.fake, "no-move"), "w"):
+            pass
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)     # not put away: not written over
+        os.remove(os.path.join(self.fake, "no-move"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual((self.held("sh3.home"), self.config("sh3.home")), (["new1"], "a new config of sh3.home"))
+        gone = ".gone/%s" % today
+        (old,) = os.listdir(os.path.join(self.there, gone))
+        self.assertTrue(old.startswith("sh3.home."), old)
+        self.assertEqual((self.held(old, gone), self.config(old, gone)), (list("abcdefgh"), "config of sh3.home"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def test_replaced_once_also_while_another_repository_is_missing(self):
+        self.store("sh3.home", list("abcd"))
+        self.store("m1.home", list("xyz"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(os.path.join(self.data, "m1.home"))
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.assertEqual((self.copy(), self.held("sh3.home"), self.held("m1.home")), (0, ["new1"], list("xyz")), self.said)
+        self.store("sh3.home", ["new2"])                        # one more new history (another config): asked about again
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, ["new1"]), self.said)
+
+    def test_a_first_copy_that_was_cut_off_goes_on(self):
+        self.store("sh3.home", list("abc"))
+        os.makedirs(os.path.join(self.there, "sh3.home", "data", "ab"))         # some packs, neither its config nor a snapshot
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.held("sh3.home"), list("abc"))
 
     def test_what_the_copy_has_cannot_be_read(self):
         self.store("sh3.home", list("abcdefgh"))
