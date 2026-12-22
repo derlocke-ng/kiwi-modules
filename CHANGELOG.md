@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- **fail2ban, a restart keeps sshd's log:** `kn-sshd-log.service` emptied the file fail2ban reads at each of its starts, so a restart of the unit took the failed logins of the last hours from fail2ban's sight (kiwi-stack restarted it at every update). It is emptied only once it has grown past 5 MB.
+- **fail2ban, a restart keeps sshd's log:** `kn-sshd-log.service` emptied the file fail2ban reads at each of its starts, so a restart of the unit took the failed logins of the last hours from fail2ban's sight (kiwi-stack restarted it at every update). It is emptied only once it has grown past 5 MB, or when its first entry is older than `fail2ban.logs_days` (a day where that is not set).
+- **VPN server, a machine that is getting a new WireGuard key stays reachable (vpn-server 1.8.1):** every change of `wg0.conf` put its address back on the first key until the machine sent something, up to 27 seconds for a quiet one. The address stays with the key that has it.
 - **Control, an image that does not answer goes back:** the control page and the public page carry `kiwi.update.go-back`. Their unit names a kiwi-server release, and that release's image is built anew every Saturday; an update that brought one whose page does not answer went on with it, and the network's control page was away. kiwi-stack puts the image before back and leaves that one alone while the registry has it.
 
 ## 0.219.0 — Fewer questions to the masters
