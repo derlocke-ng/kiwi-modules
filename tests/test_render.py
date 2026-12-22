@@ -2960,6 +2960,20 @@ trap 'test_clean' EXIT
         off = self.render("one-off", self._mesh_node("one-off", direct=False, site_port=51999))
         self.assertNotIn("51999", read(off, "stack.sh"))
         self.assertIn("ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site", read(out, "host-units/kn-mesh-watch.service"))
+        # a machine without nft: it says what it does not get, and goes on (only the tools the script needs in its PATH)
+        tools = os.path.join(t, "tools")
+        os.makedirs(tools)
+        for tool in ("awk", "cat", "cmp", "mktemp", "rm", "mkdir"):
+            os.symlink(shutil.which(tool), os.path.join(tools, tool))
+        os.remove(os.path.join(t, "bin", "nft"))
+        os.remove(os.path.join(t, "nft.1"))
+        r = subprocess.run([shutil.which("bash"), os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                           env={"PATH": os.path.join(t, "bin") + ":" + tools, "T": t, "KIWI_MESH_NETWORKD": net,
+                                "KIWI_MESH_DIR": os.path.join(out, "kiwi", "mesh"), "KIWI_MESH_CONF4": os.path.join(t, "conf4")})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("no nft on this machine", r.stderr)
+        self.assertIn("no direct connections to the machines at its site", r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(t, "nft.1")))
 
     def test_the_vpn_goes_through_the_master_that_answers(self):
         """A master that did not answer twice loses the VPN subnet's route while the other one answers, and has it back
@@ -3023,14 +3037,16 @@ trap 'test_clean' EXIT
         net = os.path.join(t, "network")
         direct = ["ip route replace table %s 10.8.0.6/32 dev kiwi-mesh-site proto static src 10.8.0.7" % t_ for t_ in ("main", "151", "152")]
         gone = ["ip route del table %s 10.8.0.6/32 dev kiwi-mesh-site" % t_ for t_ in ("main", "151", "152")]
-        self.assertEqual(did[:14], [
+        self.assertEqual(did[:15], [
             "ip link delete kiwi-mesh-site",                # (what a watch before this one left)
             "ip link show kiwi-mesh-site", "ip link add kiwi-mesh-site type wireguard",
             "wg set kiwi-mesh-site private-key %s/kiwi-mesh-a.key listen-port 51830" % net,
+            # its VPN address there too: what a container or a LAN client sends through it masqueraded leaves from it
+            "ip addr add 10.8.0.7/32 dev kiwi-mesh-site",
             "ip -6 addr add fe80::a08:7/64 dev kiwi-mesh-site nodad", "ip link set kiwi-mesh-site mtu 1380 up",
             "wg set kiwi-mesh-site peer %s preshared-key /dev/fd/63 allowed-ips 10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.21:51830" % key,
             ] + direct + direct + ["look"], said)           # (said again with each slow look, of which the first is one)
-        self.assertEqual(did[14:], ["look"] + gone + ["look"] + direct + ["look", "ip link show kiwi-mesh-site",
+        self.assertEqual(did[15:], ["look"] + gone + ["look"] + direct + ["look", "ip link show kiwi-mesh-site",
                                    "ip link delete kiwi-mesh-site", "look", "look", "ip link delete kiwi-mesh-site"], said)
         for name in ("torn", "self", "gate", "odd", "far"):
             self.assertIn("is not a neighbour: left out (%s)" % name, said)
@@ -3053,10 +3069,20 @@ trap 'test_clean' EXIT
                          ["10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.21:51830", "10.8.0.6/32,fe80::a08:6/128 endpoint 192.168.1.77:51830"])
         self.assertEqual(did.count(direct[0]), 2)           # (it stayed direct while its address changed)
         self.assertEqual(read(t, "state.seen"), "port 51830\ny direct\n")     # what kiwi-server's agent reports
-        # direct connections off: the file is not read, the interface is never made
+        # the check is a packet as big as the tunnel carries: a small one passes a LAN that drops a transfer's
+        self.assertIn('-s "$(( site_mtu - 48 ))" -M do -I "$SITE"', read(out, "kiwi/mesh.sh"))
+        # direct connections off: the file is not read, the interface is never made, and no port is reported
+        os.remove(os.path.join(t, "at.2"))
         off = self.render("site-off", self._mesh_node("site-off", direct=False))
         did, said = self._watch(off, t, 3, {}, KIWI_MESH_EVERY="100")
         self.assertFalse([x for x in did if x.startswith("wg ") or "link add" in x], did)
+        self.assertFalse(os.path.exists(os.path.join(t, "state")))
+        # no nftables rule against the VPN's addresses on other cards (no nft, or it took no table): no direct connection
+        # either, said once, and nothing reported that would make the control node name this machine to others
+        did, said = self._watch(out, t, 3, {"nft": "exit 1"}, KIWI_MESH_EVERY="100")
+        self.assertFalse([x for x in did if x.startswith("wg ") or "link add" in x], did)
+        self.assertEqual(said.count("no direct connections: nothing keeps the VPN's addresses off this machine's other cards"), 1)
+        self.assertFalse(os.path.exists(os.path.join(t, "state")))
 
     def test_a_gateway_on_the_mesh_app_sends_the_lan_through_each_master(self):
         """The gateway with the mesh app (two masters in use): no VPN client comes with it. The LAN goes through the
@@ -3220,7 +3246,8 @@ trap 'test_clean' EXIT
             threading.Thread(target=serve, args=(s,), daemon=True).start()
             self.addCleanup(s.close)
         write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
-        nft = 'case $1 in -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; *) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"'
+        nft = ('case $1 in list) exit 0 ;; -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; '
+               '*) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"')
 
         def watch(looks):
             # (a master that is about to stop answers no ping, as one that is gone)

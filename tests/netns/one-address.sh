@@ -9,8 +9,10 @@
 # IMAGE has python3 with jinja2 and PyYAML, iproute, wireguard-tools, iptables-nft, nftables, iputils and tc.
 #
 # Two masters a and b, each with every machine as a peer at its one address. A site behind a router that masquerades,
-# with the machines x, y and z on its LAN and a stranger h there. A machine d elsewhere. 20 ms there and back on each line
-# to the Internet. The control node's part (who is whose neighbour) is written here as kiwi-server's agent writes it.
+# with the machines x, y and z on its LAN and a stranger h there. x has a container (cx) behind its stack network; z is
+# the site's gateway, with the gateway app's own script, and p a LAN client that sends everything to it. A machine d
+# elsewhere. 20 ms there and back on each line to the Internet. The control node's part (who is whose neighbour) is
+# written here as kiwi-server's agent writes it.
 set -u
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/one-address.XXXXXX)
@@ -23,7 +25,7 @@ at() {      # NAMESPACE COMMAND...: with that namespace's own /sys (ip netns exe
     local n=$1; shift
     nsenter --net="/run/netns/$n" unshare -m --propagation private bash -c 'mount -t sysfs none /sys 2>/dev/null; exec "$@"' _ "$@"
 }
-N="net a b r x y z d h"
+N="net a b r x y z d h cx p"
 for n in $N; do ip netns add "$n"; at "$n" ip link set lo up; done
 for s in inet lan; do at net ip link add "$s" type bridge; at net ip link set "$s" up; done
 plug() {    # NAMESPACE BRIDGE ADDRESS
@@ -32,8 +34,19 @@ plug() {    # NAMESPACE BRIDGE ADDRESS
 }
 plug a inet 203.0.113.1/24; plug b inet 203.0.113.2/24; plug d inet 203.0.113.50/24; plug r inet 203.0.113.9/24; plug r lan 192.168.1.1/24
 plug x lan 192.168.1.20/24; plug y lan 192.168.1.21/24; plug z lan 192.168.1.22/24; plug h lan 192.168.1.66/24
+plug p lan 192.168.1.50/24
 for n in a b d r; do at $n tc qdisc add dev inet root netem delay 10ms; done
 for n in x y z h; do at $n ip route add default via 192.168.1.1; done
+at p ip route add default via 192.168.1.22                         # the LAN client: everything to the site's gateway, z
+# a machine's stack network, as podman and docker make it: a bridge, and what leaves it for elsewhere is masqueraded
+stack() {   # MACHINE
+    at $1 ip link add kb0 type bridge; at $1 ip addr add 172.128.0.1/24 dev kb0; at $1 ip link set kb0 up
+    at $1 sysctl -qw net.ipv4.ip_forward=1
+    at $1 iptables-nft -t nat -A POSTROUTING -s 172.128.0.0/24 ! -o kb0 -j MASQUERADE
+}
+stack x; stack z
+ip link add vcx netns x type veth peer name eth0 netns cx
+at x ip link set vcx master kb0 up; at cx ip link set eth0 up; at cx ip addr add 172.128.0.10/24 dev eth0; at cx ip route add default via 172.128.0.1
 for n in a b r; do at $n sysctl -qw net.ipv4.ip_forward=1; done
 at r iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE
 SUBNET=10.8.0.0/16
@@ -74,7 +87,7 @@ while read -r dst src metric table; do
         $( [ "$table" = - ] || echo "table $table" )
 done
 S
-printf '#!/bin/bash\nexit 0\n' > "$W/bin/systemctl"
+printf '#!/bin/bash\ncase "$*" in *firewalld*) exit 1 ;; esac\nexit 0\n' > "$W/bin/systemctl"
 cat > "$W/bin/install" <<'S'
 #!/bin/bash
 a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
@@ -83,8 +96,9 @@ S
 chmod 0755 "$W"/bin/*
 head -c 32 /dev/urandom | base64 > "$W/seed"
 
-machine() { # NAME [GATEWAY]: its machine file, the configs both masters issued (one key, one address), its rendered mesh.sh
-    local n=$1 m
+machine() { # NAME [gateway]: its machine file, the configs both masters issued (one key, one address), its rendered mesh.sh
+    local n=$1 m mods=mesh
+    if [ "${2:-}" = gateway ]; then mods="mesh, gateway"; fi
     mkdir -p "$W/$n/secrets" "$W/$n/network"; cp "$W/seed" "$W/$n/secrets/seed"
     for m in a b; do
         printf '[Interface]\nPrivateKey = %s\nAddress = %s/24\nDNS = %s\n\n[Peer]\nPublicKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = %s:51820\n' \
@@ -97,8 +111,9 @@ role: node
 master_ip: ${AT[a]}
 seed: secrets/seed
 node:
-  modules: [mesh]
+  modules: [$mods]
   docker_dir: $W/$n/out
+  pub_iface: lan
   wg_mtu: 1380
   mesh:
     config_b: secrets/$n.home@b.conf
@@ -167,9 +182,10 @@ P
 serve() { at "$1" python3 "$W/serve.py" "$2" "$W/$1/seen.$2" & }
 get() { at "$1" python3 "$W/get.py" "$2" "$3" "$4"; }
 
-for n in x y z d; do machine $n; done
+for n in x y d; do machine $n; done; machine z gateway
 for n in x y z d; do boot $n; done
 sleep 4
+run z bash "$W/z/out/kiwi/gw.sh" start > "$W/z/gw.log" 2>&1 || no "z: the gateway app's script failed: $(tail -n 3 "$W/z/gw.log")"
 echo "== 1 one address, on both masters' interfaces"
 for n in x d; do
     is "$(at $n ip -4 -o addr show | awk '$2 ~ /^kiwi-mesh-[ab]$/ {print $2 "=" $4}' | tr '\n' ' ')" "kiwi-mesh-a=${VPN[$n]}/32 kiwi-mesh-b=${VPN[$n]}/32 " "$n"
@@ -193,6 +209,18 @@ is "$(sort "$W/x/state" | tr '\n' ' ')" "port 51830 y direct z direct " "what x 
 serve x 8000; serve y 8000; sleep 0.5
 get y 10.8.0.5 8000 1 >/dev/null
 is "$(tail -n 1 "$W/x/seen.8000")" 10.8.0.6 "x sees y come from its one address on the direct connection"
+
+echo "== 2b what a machine's container and a gateway's LAN send to a neighbour leaves from the machine's VPN address"
+is "$(at x ip -4 -o addr show dev kiwi-mesh-site | awk '{print $4}')" 10.8.0.5/32 "kiwi-mesh-site carries x's VPN address"
+is "$(get cx 10.8.0.6 8000 1 | cut -d' ' -f1)" same "a container on x reads from y, its neighbour"
+is "$(tail -n 1 "$W/y/seen.8000")" 10.8.0.5 "y sees x's VPN address"
+is "$(dev_to x 10.8.0.6)" kiwi-mesh-site "directly"
+is "$(get p 10.8.0.6 8000 1 | cut -d' ' -f1)" same "a LAN client behind the gateway z reads from y"
+is "$(tail -n 1 "$W/y/seen.8000")" 10.8.0.7 "y sees the gateway's VPN address"
+is "$(at z ip route show table 128 10.8.0.6 | grep -c kiwi-mesh-site)" 1 "the gateway's table for its LAN has y directly"
+serve d 8001; sleep 0.3
+is "$(get p 10.8.0.9 8001 1 | cut -d' ' -f1)" same "and a machine elsewhere, through a master"
+is "$(get cx 10.8.0.9 8001 1 | cut -d' ' -f1)" same "the container too"
 
 echo "== 3 the node's own rules hold on the direct connection, and nothing is direct without the control node's word"
 at x iptables-nft -A INPUT -s 10.8.0.7 -p tcp --dport 8000 -j REJECT
@@ -238,10 +266,18 @@ under "$(cat "$W/fell")" 3.0 "x's route to y is through a master after, s"
 under "${got##* }" 4.5 "the connection's longest silence (its next retransmission after the route moved), s"
 under 30 "$(rtt x 10.8.0.6)" "now through a master, ms more than"
 lan_cut D; back=$(until_dev x 10.8.0.6 kiwi-mesh-site 10)
-under "$back" 4 "directly again after, s"; under "$(rtt x 10.8.0.6)" 5 "ms"
+under "$back" 4 "directly again after, s"; sleep 1; under "$(rtt x 10.8.0.6)" 5 "ms"
+
+echo "== 6b the LAN carries small packets only (a stretch with a smaller MTU): the check is as big as a transfer's packets"
+big() { for n in x y; do at $n iptables-nft -$1 INPUT -p udp --dport 51830 -m length --length 1200:65535 -j DROP; done; }
+( sleep 2; big I; echo "$(until_dev x 10.8.0.6 kiwi-mesh-a 8)" > "$W/fell" ) &
+got=$(get x 10.8.0.6 8000 9); wait $!
+is "${got%% *}" same "the connection x reads from y"
+under "$(cat "$W/fell")" 3.0 "x's route to y is through a master after, s"
+is "$(at x ping -6 -c 1 -W 1 -I kiwi-mesh-site fe80::a08:6 >/dev/null 2>&1 && echo answers)" answers "a small packet still passes the LAN"
+big D; back=$(until_dev x 10.8.0.6 kiwi-mesh-site 10); under "$back" 4 "directly again after, s"
 
 echo "== 7 a transfer between two machines survives the loss of either master"
-serve d 8001; sleep 0.3
 ( sleep 3; at a ip link set inet down; echo "$(until_dev x 10.8.0.9 kiwi-mesh-b 8)" > "$W/moved" ) &
 got=$(get x 10.8.0.9 8001 12); wait $!
 is "${got%% *}" same "x reads from d while the first master goes away"

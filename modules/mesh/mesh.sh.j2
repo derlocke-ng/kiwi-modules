@@ -66,8 +66,9 @@ if [ "${1:-}" = watch ]; then
     # kn-mesh-watch.service. Every second a packet to each master and to each neighbour:
     # - A master that did not answer twice loses the VPN subnet's route while the other one answers, and has it back
     #   after three answers. An open connection goes on through the other master.
-    # - A neighbour is asked at its check address, which exists on the direct connection only. One that answers is
-    #   reached directly; after two misses through a master again. Asked at its VPN address, it would answer through
+    # - A neighbour is asked at its check address, which exists on the direct connection only, with a packet as big as
+    #   the tunnel carries (a small one passes a LAN stretch that drops the big ones of a transfer). One that answers
+    #   is reached directly; after two misses through a master again. Asked at its VPN address, it would answer through
     #   a master once both sides gave the direct connection up, and that connection never came back.
     # - WireGuard shakes hands anew when what it sent gets no answer within 15 s; keepalives alone do not count. A
     #   master whose VPN server started again knows no session and, for a machine behind a NAT, no address: without
@@ -154,18 +155,32 @@ N
     declare -A n_line=() n_pub=() n_vpn=() n_miss=() n_direct=()
     key_re='^[A-Za-z0-9+/]{43}=$'; near_sum=''
     site_down() { ip link delete "$SITE" 2>/dev/null || true; rm -f "$state"; n_line=(); n_pub=(); n_vpn=(); n_miss=(); n_direct=(); }
-    site_up() {     # the interface with this machine's WireGuard key and its check address. 1: not on this machine
-        local k='' x
+    able() {        # may this machine have direct connections at all? Only with the rule that keeps the VPN's addresses off
+        # its other cards (the main run's nftables table): without it a stranger on the LAN could send as a neighbour
+        [ -n "$DIRECT" ] && command -v nft >/dev/null 2>&1 && nft list table inet kiwi_mesh >/dev/null 2>&1
+    }
+    site_mtu=1280; why=''
+    site_up() {     # the interface with this machine's WireGuard key, its VPN address and its check address. 1: not made ($why)
+        local k='' x m
         if ip link show "$SITE" >/dev/null 2>&1; then return 0; fi
+        if ! able; then why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"; return 1; fi
         for x in a b; do if [ -s "$net/kiwi-mesh-$x.key" ]; then k=$net/kiwi-mesh-$x.key; break; fi; done
-        [ -n "$k" ] && [ -n "$own" ] || return 1
-        ip link add "$SITE" type wireguard 2>/dev/null || return 1
+        if [ -z "$k" ] || [ -z "$own" ]; then why="this machine has no WireGuard key or VPN address yet"; return 1; fi
+        # as big as the masters' tunnels, so that a connection fits both ways; never under 1280, which IPv6 needs
+        m=$(cat "$sys/kiwi-mesh-a/mtu" 2>/dev/null || cat "$sys/kiwi-mesh-b/mtu" 2>/dev/null || echo {{ wg_mtu }})
+        case $m in ''|*[!0-9]*) m={{ wg_mtu }} ;; esac
+        site_mtu=$(( m < 1280 ? 1280 : m ))
+        if ! ip link add "$SITE" type wireguard 2>/dev/null; then why="its kernel made no WireGuard interface"; return 1; fi
         { echo 0 > "$conf6/$SITE/disable_ipv6"; } 2>/dev/null || true
+        # its VPN address here too: what leaves through this interface masqueraded (a container's, a LAN client's behind
+        # a gateway) takes the interface's address, and a neighbour's WireGuard takes this machine's VPN address only
         if wg set "$SITE" private-key "$k" listen-port "$SITE_PORT" 2>/dev/null \
+                && ip addr add "$own/32" dev "$SITE" 2>/dev/null \
                 && ip -6 addr add "$(check_of "$own")/64" dev "$SITE" nodad 2>/dev/null \
-                && ip link set "$SITE" mtu "$(cat "$sys/kiwi-mesh-a/mtu" 2>/dev/null || cat "$sys/kiwi-mesh-b/mtu" 2>/dev/null || echo {{ wg_mtu }})" up 2>/dev/null; then
+                && ip link set "$SITE" mtu "$site_mtu" up 2>/dev/null; then
             loose "$SITE"; return 0
         fi
+        why="its kernel took no IPv6 address for the check, or the port $SITE_PORT is taken"
         ip link delete "$SITE" 2>/dev/null || true
         return 1
     }
@@ -196,7 +211,7 @@ N
             site_down; return 0
         fi
         if ! site_up; then
-            echo "mesh: $SITE could not be made (no WireGuard key of this machine yet, or no IPv6 in its kernel): its neighbours are reached through a master"
+            echo "mesh: no direct connections: $why. Its neighbours are reached through a master"
             return 0
         fi
         while read -r name pub psk vpn lan rest; do
@@ -230,8 +245,10 @@ N
         done
         if [ -z "${!n_line[*]}" ]; then site_down; fi
     }
-    says() {        # for kiwi-server's machine agent, which reports it: the port, and each neighbour's way now
+    says() {        # for kiwi-server's machine agent, which reports it: the port, and each neighbour's way now. Nothing
+        # where this machine has no direct connections: the control node then names it to nobody
         local name tmp
+        if [ -z "$can" ]; then rm -f "$state"; return 0; fi
         mkdir -p "${state%/*}" 2>/dev/null || return 0
         tmp=$(mktemp "$state.XXXXXX" 2>/dev/null) || return 0
         {
@@ -245,10 +262,11 @@ N
     names_back                      # (what a watch before this one left)
     site_down                       # (its interface too: the peers and routes are made anew from the file)
     trap 'names_back; site_down; rm -f "$q"' EXIT; trap 'exit 0' TERM INT
-    tick=0
+    tick=0; can=''
     while :; do
         began=${EPOCHREALTIME/[.,]/}
         if [ -z "$own" ]; then own=$(address) || own=''; fi
+        if (( tick % every == 0 )); then if able; then can=1; else can=''; fi; fi
         neighbours
         # ---- one packet to each master and each neighbour, all at once ----
         pids=(); who=()
@@ -259,7 +277,7 @@ N
             pids+=($!); who+=("m $x")
         done
         for name in "${!n_line[@]}"; do
-            ping -6 -c 1 -W "$wait_for" -I "$SITE" "$(check_of "${n_vpn[$name]}")" >/dev/null 2>&1 &
+            ping -6 -c 1 -W "$wait_for" -s "$(( site_mtu - 48 ))" -M do -I "$SITE" "$(check_of "${n_vpn[$name]}")" >/dev/null 2>&1 &
             pids+=($!); who+=("n $name")
         done
         pinged=' '
@@ -400,9 +418,13 @@ for x in a b; do
 done
 # Nothing with an address of the VPN as its source comes in on another card. The access rules decide by the VPN address,
 # and on the LAN the machines are peers by WireGuard: whoever sends there as one of them, without the key, is dropped
-# before anything looks at the packet. (kn-mesh.service takes the table away when it stops.)
-if command -v nft >/dev/null 2>&1 && [ -n "$subnet" ]; then
-    nft -f - <<N || echo "mesh: the rule that drops the VPN's addresses on other cards was not set" >&2
+# before anything looks at the packet. (kn-mesh.service takes the table away when it stops.) Without it the watch makes
+# no direct connection.
+if [ -z "$subnet" ]; then :
+elif ! command -v nft >/dev/null 2>&1; then
+    echo "mesh: no nft on this machine (nftables is not installed). Nothing keeps the VPN's addresses off its other cards, so it gets no direct connections to the machines at its site; and an answer leaves as its routes say, not through the master its question came through" >&2
+else
+    nft -f - <<N || echo "mesh: the rule that drops the VPN's addresses on other cards was not set: no direct connections to the machines at this site" >&2
 table inet kiwi_mesh
 delete table inet kiwi_mesh
 table inet kiwi_mesh {
@@ -412,10 +434,8 @@ table inet kiwi_mesh {
     }
 }
 N
-fi
-# A question is answered through the master it came through (above). A table of its own: where this nft does not take
-# the marks, the rule above stays. On kiwi-mesh-site the mark goes: a neighbour is answered as the routes say.
-if command -v nft >/dev/null 2>&1 && [ -n "$subnet" ]; then
+    # A question is answered through the master it came through (above). A table of its own: where this nft does not take
+    # the marks, the rule above stays. On kiwi-mesh-site the mark goes: a neighbour is answered as the routes say.
     if nft -f - <<N
 table inet kiwi_mesh_way
 delete table inet kiwi_mesh_way
