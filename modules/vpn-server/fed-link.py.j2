@@ -7,25 +7,43 @@
 #   fed-link.py serve [FILE]    answers on port 51824; start.sh lets only the link in there
 #   fed-link.py ask [FILE]      asks each linked network: a line "NAME BASE64" for each that answers
 #
-# FILE: [{"name": "kiwi2", "at": "10.10.0.1", "nets": ["10.10.0.0/16"], "tell": {...}}, ...], read anew when it changes.
+# FILE: [{"name": "kiwi2", "at": "10.10.0.1", "mesh": "10.10.0.0/16", "tell": {...}}, ...], read anew when it changes.
 import base64
-import concurrent.futures
 import http.client
 import http.server
 import ipaddress
 import json
 import os
+import queue
+import socket
 import sys
 import threading
 
 PORT = 51824
 MOST = 512 * 1024           # what another network says is read up to here
-WORKERS = 4                 # one that asks slowly holds up one of them, for 5 seconds
+WAIT = 4                    # seconds for a connection, and for each piece of what comes over it
+ANSWER = 8                  # seconds for a question or an answer as a whole, however it trickles in
+WORKERS = 8
+EACH = 2                    # of them for one linked network at a time, so the others are answered whatever it does
+
+
+def until(sock, seconds):
+    """Ends the connection after so many seconds: a timer (cancel it when all is said)."""
+    def end():
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+    t = threading.Timer(seconds, end)
+    t.daemon = True
+    t.start()
+    return t
 
 
 class Links:
     def __init__(self, path):
         self.path, self.seen, self.rows, self.lock = path, None, [], threading.Lock()
+        self.meshes, self.asking = [], {}
 
     def now(self):
         with self.lock:
@@ -33,18 +51,56 @@ class Links:
             if (s.st_mtime_ns, s.st_ino) != self.seen:
                 with open(self.path) as fh:
                     self.rows = json.load(fh)
-                self.seen = (s.st_mtime_ns, s.st_ino)
+                self.seen, meshes = (s.st_mtime_ns, s.st_ino), []
+                for r in self.rows:
+                    try:
+                        meshes.append((ipaddress.ip_network(r["mesh"], strict=False), r))
+                    except (KeyError, TypeError, ValueError) as e:
+                        print("fed-link: a linked network is left out: %s" % e, file=sys.stderr, flush=True)
+                self.meshes = meshes
             return self.rows
 
     def of(self, address):
-        ip = ipaddress.ip_address(address)
-        return next((r for r in self.now() if any(ip in ipaddress.ip_network(n) for n in r["nets"])), None)
+        """The linked network whose key WireGuard ties this address to: the narrowest mesh it is in, and the last of two
+        that are the same."""
+        ip, found = ipaddress.ip_address(address), None
+        self.now()
+        for net, r in self.meshes:
+            if ip in net and (found is None or net.prefixlen >= found[0].prefixlen):
+                found = net, r
+        return found and found[1]
+
+    def begins(self, address):
+        """Another question from this address is taken: not more than EACH at a time from one linked network."""
+        try:
+            who = (self.of(address) or {}).get("name", "")
+        except (OSError, ValueError):
+            who = ""
+        with self.lock:
+            if self.asking.get(who, 0) >= EACH:
+                return None
+            self.asking[who] = self.asking.get(who, 0) + 1
+        return who
+
+    def ends(self, who):
+        with self.lock:
+            self.asking[who] -= 1
 
 
 def handler(links):
     class Answer(http.server.BaseHTTPRequestHandler):
-        timeout = 5
+        timeout = WAIT
         server_version, sys_version = "kiwi", ""
+
+        def handle(self):
+            who, t = links.begins(self.client_address[0]), until(self.connection, ANSWER)
+            try:
+                if who is not None:
+                    super().handle()
+            finally:
+                t.cancel()
+                if who is not None:
+                    links.ends(who)
 
         def do_GET(self):
             try:
@@ -83,26 +139,34 @@ def serve(path, address=("0.0.0.0", PORT)):
 
 
 def ask(path, port=PORT):
-    """[(name, what it said as base64)] of the linked networks that answer with JSON, asked at once: the ones that do
-    not answer cost 5 seconds together, not each."""
+    """(name, what it said as base64) of each linked network that answers with JSON, as it answers. Asked at once: what one of
+    them does, or does not, costs no other its answer."""
+    said = queue.Queue()
+
     def one(r):
-        c = http.client.HTTPConnection(str(r["at"]), port, timeout=5)
+        c, t, out = http.client.HTTPConnection(str(r["at"]), port, timeout=WAIT), None, None
         try:
+            c.connect()
+            t = until(c.sock, ANSWER)
             c.request("GET", "/link")
             got = c.getresponse()
             body = got.read(MOST + 1)
             if got.status == 200 and len(body) <= MOST and isinstance(json.loads(body), dict):
-                return r["name"], base64.b64encode(body).decode()
+                out = r["name"], base64.b64encode(body).decode()
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
+            if t:
+                t.cancel()
             c.close()
-        return None
-    rows = Links(path).now()
-    if not rows:
-        return []
-    with concurrent.futures.ThreadPoolExecutor(min(16, len(rows))) as pool:
-        return [x for x in pool.map(one, rows) if x]
+            said.put(out)
+    rows = [r for r in Links(path).now() if r.get("at")]
+    for r in rows:
+        threading.Thread(target=one, args=(r,), daemon=True).start()
+    for _ in rows:
+        got = said.get()
+        if got:
+            yield got
 
 
 if __name__ == "__main__":
@@ -111,7 +175,7 @@ if __name__ == "__main__":
         serve(here)
     elif sys.argv[1:2] == ["ask"]:
         for name, said in ask(here):
-            print(name, said)
+            print(name, said, flush=True)
     else:
         sys.exit("fed-link.py serve|ask [FILE]")
 {% endraw %}
