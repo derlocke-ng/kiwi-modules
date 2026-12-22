@@ -5089,6 +5089,50 @@ esac
         with self.assertRaisesRegex(KiwiError, "module source e: no modules in"):
             modules.discover(extra=[("e", os.path.join(self.tmp, "empty"))])
 
+    def test_an_output_with_each_makes_one_file_per_entry(self):
+        """Backlog 260: a server with several exits, each exit's logins in a file that only its own container mounts."""
+        src = self.source()
+        mod = os.path.join(src, "hello")
+        with open(os.path.join(mod, "module.yaml")) as f:
+            meta = yaml.safe_load(f)
+        meta["settings"] += [{"key": "exits", "type": "map", "label": "Exits", "help": "x", "default": {}},
+                             {"key": "logins", "type": "map", "label": "Logins", "help": "x", "secret": True,
+                              "generate_each": "exits"}]
+        meta.setdefault("templates", {}).update(logins="logins.j2", watch="watch.service.j2")
+        meta.setdefault("outputs", {}).update(
+            logins={"each": "exits", "path": "{{ container_prefix }}-hello/{{ item }}.conf", "mode": 0o600},
+            watch={"each": "exits", "kind": "host_unit", "name": "kn-hello-{{ item }}.service"})
+        for name, text in (("logins.j2", "{{ item }} {{ exits[item] }} {{ logins[item] }}\n"),
+                           ("watch.service.j2", "[Service]\nExecStart=/bin/true {{ item }}\n")):
+            with open(os.path.join(mod, name), "w") as f:
+                f.write(text)
+
+        def render(name, exits):
+            with open(os.path.join(mod, "module.yaml"), "w") as f:
+                yaml.safe_dump(meta, f)
+            m = self.games_machine()
+            m["node"]["modules"] = ["vpn-client", "hello"]
+            m["node"].pop("games")
+            m["node"]["hello"] = {"exits": exits}
+            out, err = os.path.join(self.tmp, name + ".bundle"), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.main(["render", self.write(name, m), "-o", out, "--source", "community=" + src])
+            return out, rc, err.getvalue()
+        out, rc, err = render("each", {"berlin": "one", "oslo": "two"})
+        self.assertEqual(rc, 0, err)
+        berlin, oslo = read(out, "kn-hello/berlin.conf"), read(out, "kn-hello/oslo.conf")
+        self.assertRegex(berlin, r"^berlin one \w{16}\n$")
+        self.assertRegex(oslo, r"^oslo two \w{16}\n$")
+        self.assertNotEqual(berlin.split()[2], oslo.split()[2])
+        self.assertEqual(os.stat(os.path.join(out, "kn-hello/oslo.conf")).st_mode & 0o777, 0o600)
+        self.assertIn("/bin/true oslo", read(out, "host-units/kn-hello-oslo.service"))
+        out, rc, err = render("each-none", {})
+        self.assertEqual((rc, os.path.exists(os.path.join(out, "kn-hello"))), (0, False), err)
+        # a name that would leave its folder, and a path that is the same for all
+        self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
+        meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
+        self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
+
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules
         from kiwimodules.util import KiwiError
