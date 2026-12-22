@@ -1029,6 +1029,8 @@ class Renderer:
                     taken.add(cfg["ipv4_address"])
                 out.append(cfg["ipv4_address"])
                 body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
+                # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
+                body["x-kiwi-check"] = "/usr/bin/bash %s/kiwi/through-vpn.sh has %s" % (base["docker_dir"], cfg["ipv4_address"])
         return out
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):

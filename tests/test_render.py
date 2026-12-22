@@ -3198,6 +3198,9 @@ trap 'test_clean' EXIT
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         unit = read(out, "quadlets/kn-ffsync.container")
         self.assertIn("After=kn-through-vpn.service\nWants=kn-through-vpn.service\n", unit)
+        self.assertIn("\nExecStartPre=/usr/bin/bash /home/user/docker/kiwi/through-vpn.sh has %s\n" % ip["kn-ffsync"], unit)
+        self.assertTrue(services["kn-ffsync-db"]["x-kiwi-check"].endswith("/kiwi/through-vpn.sh has %s" % ip["kn-ffsync-db"]))
+        self.assertNotIn("x-kiwi-check", services["kn-git"])
         self.assertNotIn("through-vpn", read(out, "quadlets/kn-git.container"))
         self.assertIn("Before=kiwi-stack.service\n", read(out, "host-units/kn-through-vpn.service"))
 
@@ -3232,7 +3235,7 @@ echo "$ENABLED"
             os.chmod(os.path.join(box, name), 0o755)
 
         def run(verb, enabled="enabled", script=script):
-            r = subprocess.run(["bash", "-c", script, "through-vpn.sh", verb], capture_output=True, text=True,
+            r = subprocess.run(["bash", "-c", script, "through-vpn.sh", *verb.split()], capture_output=True, text=True,
                                env=dict(os.environ, BOX=box, ENABLED=enabled, PATH=box + ":" + os.environ["PATH"]))
             self.assertEqual((r.returncode, r.stderr), (0, ""), verb)
             return tuple(read(box, f) for f in ("rules", "routes", "fw"))
@@ -3242,6 +3245,18 @@ echo "$ENABLED"
         self.assertEqual(first[1].splitlines()[0], "unreachable default metric 4000")
         self.assertIn("throw 172.128.0.0/24", first[1])
         self.assertEqual(run("start"), first)
+        # an app starts only with its rule there
+        app = first[0].split()[2]
+        self.assertEqual(run("has " + app), first)
+        for state, verb in (((first[0], first[1]), "has 172.128.0.199"), (("", first[1]), "has " + app), ((first[0], ""), "has " + app)):
+            for name, text in zip(("rules", "routes"), state):
+                with open(os.path.join(box, name), "w") as f:
+                    f.write(text)
+            with self.assertRaises(AssertionError):
+                run(verb)
+        for name, text in zip(("rules", "routes"), first):
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
         self.assertEqual(run("stop"), first)                                # with the stack: it stays closed
         # an app that goes leaves no rule behind; switched off (the unit is disabled), nothing is left
         one = re.sub(r"APPS=\((\S+) .*\)", r"APPS=(\1)", script)

@@ -67,6 +67,11 @@ open_way() { # to the VPN client, once the stack's network is there
     ip route show table "$TABLE" default | grep -q "^default via $VPN_CLIENT dev $br " ||
         ip route replace table "$TABLE" default via "$VPN_CLIENT" dev "$br" metric 100
 }
+has() { # ADDRESS: what comes from it has no way out but the VPN client's
+    local rules routes
+    rules=$(ip rule show pref "$PREF") && routes=$(ip route show table "$TABLE" 2>/dev/null) || return 1
+    [[ -n ${1:-} && $'\n'$rules =~ [[:space:]]from\ ${1//./\\.}\ lookup\ $TABLE([[:space:]]|$) && $'\n'$routes == *$'\nunreachable default '* ]]
+}
 undo() { # every trace of it
     local br table
     br=$(ip -o route show "$SUBNET" | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
@@ -81,6 +86,7 @@ undo() { # every trace of it
 }
 case ${1:-} in
     start) closed ;;
+    has) has "${2:-}" || { echo "through-vpn: ${2:-no address} has no rule that keeps it in the VPN: the app does not start ($UNIT)" >&2; exit 1; } ;;
     watch)
         # a network manager, a firewall's reload or a new bridge may take a piece away: looked at twice a minute, and put back
         while :; do
@@ -89,5 +95,5 @@ case ${1:-} in
     stop)
         # stopped with the stack or restarted by an apply, it stays closed. Switched off (the unit is disabled then): undone
         [[ $(systemctl is-enabled "$UNIT" 2>/dev/null) == enabled ]] || undo ;;
-    *) echo "usage: through-vpn.sh start|watch|stop" >&2; exit 1 ;;
+    *) echo "usage: through-vpn.sh start|watch|stop|has ADDRESS" >&2; exit 1 ;;
 esac
