@@ -4228,7 +4228,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins3", "admins2"))
+            f.write(was.replace("admins4", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
@@ -4424,6 +4424,11 @@ esac
             self.assertIn("system oauth2 update-claim-map %s immich_role admins admin" % c, cmds)
             self.assertIn("system oauth2 update-claim-map-join %s immich_role ssv" % c, cmds)
             self.assertIn("system oauth2 update-claim-map %s immich_role kiwi_not_admin user" % c, cmds)
+            # a claim that is only there for the admins says nothing of the others, and an app may leave them as they are:
+            # each one has a word for who is no admin (Nextcloud's user_oidc does nothing without it)
+            of = {g: {x.split()[4] for x in cmds if x.startswith("system oauth2 update-claim-map %s " % c) and x.split()[5] == g}
+                  for g in ("admins", "kiwi_not_admin")}
+            self.assertEqual(of["admins"], of["kiwi_not_admin"])
         self.assertIn("system oauth2 create immich-sh3 Immich on sh3 https://immich.sh3.home", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/auth/login", cmds)
         self.assertIn("system oauth2 add-redirect-url immich-sh3 https://immich.sh3.home/api/oauth/mobile-redirect", cmds)
