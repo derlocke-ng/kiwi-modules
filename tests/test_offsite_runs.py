@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -55,9 +56,15 @@ elif cmd == "size":
 elif cmd == "cat":
     sys.stdout.write(open(where(words[0])).read())
 elif cmd == "purge": shutil.rmtree(where(words[0]))
-elif cmd == "moveto":
+elif cmd in ("move", "moveto"):
     if os.path.exists(F + "/no-move"): sys.exit(1)
-    os.makedirs(os.path.dirname(where(words[1])), exist_ok=True); shutil.move(where(words[0]), where(words[1]))
+    src, dst = where(words[0]), where(words[1])
+    if not os.path.isdir(src): sys.exit(3)
+    os.makedirs(dst, exist_ok=True)
+    for i, rel in enumerate(list(files(src))):          # file by file, as a server without a move of folders
+        if os.path.exists(F + "/cut") and i == 5: os.remove(F + "/cut"); os.kill(os.getppid(), 9); sys.exit(1)
+        os.makedirs(os.path.dirname(dst + rel), exist_ok=True); shutil.move(src + rel, dst + rel)
+    if "--delete-empty-src-dirs" in a: shutil.rmtree(src); os.makedirs(src)
 elif cmd in ("copy", "sync"):
     src, dst = where(words[0]), where(words[1])
     for rel in list(files(src)):
@@ -229,6 +236,54 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual((self.copy(), self.held("sh3.home"), self.held("m1.home")), (0, ["new1"], list("xyz")), self.said)
         self.store("sh3.home", ["new2"])                        # one more new history (another config): asked about again
         self.assertEqual((self.copy(), self.held("sh3.home")), (1, ["new1"]), self.said)
+
+    def cut_off(self):
+        """The copy's repository of sh3.home on its way into .gone, with the power cut after five files."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(os.path.join(self.fake, "cut"), "w"):
+            pass
+        self.assertEqual(self.copy(), -9, self.said)
+        self.good()
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "cut")))
+        time.sleep(1.1)                                         # (its folder in .gone has the second in its name)
+
+    def put_away(self):
+        gone = os.path.join(self.there, ".gone")
+        return sorted(os.path.relpath(os.path.join(d, n), self.there) for d, _s, names in os.walk(gone) for n in names if n == "config")
+
+    def test_a_move_into_gone_that_was_cut_off_comes_to_its_end(self):
+        """A server that moves file by file, and the power went half way: the old repository lay in two folders of .gone after the
+        next copy, and restore found it in neither (a review, 22 Dec 2026)."""
+        self.cut_off()
+        with open(os.path.join(self.fake, "no-move"), "w"):     # not at the next one either: the new one waits
+            pass
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+        self.assertNotIn("new1", self.held("sh3.home"))
+        os.remove(os.path.join(self.fake, "no-move"))
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual((self.held("sh3.home"), self.config("sh3.home")), (["new1"], "a new config of sh3.home"))
+        (at,) = self.put_away()
+        old, back = os.path.dirname(at), os.path.join(self.tmp, "back")
+        self.assertEqual(self.copy("restore", old, back), 0, self.said)
+        self.assertEqual((sorted(os.listdir(back + "/snapshots")), len(os.listdir(back + "/data/ab"))), (list("abcdefgh"), 8))
+        self.store("sh3.home", ["new2"])                        # said once: one more new history is asked about again
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, ["new1"]), self.said)
+
+    def test_a_move_that_was_cut_off_goes_back_when_this_store_lost_its_own(self):
+        for run in (["bring-back", "sh3.home"], []):
+            with self.subTest(run):
+                self.cut_off()
+                shutil.rmtree(os.path.join(self.data, "sh3.home"))
+                self.copy(*run)
+                self.assertEqual((self.held("sh3.home"), self.config("sh3.home"), self.put_away()),
+                                 (list("abcdefgh"), "config of sh3.home", []), self.said)
+                if run:
+                    self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("abcdefgh"), self.said)
+                shutil.rmtree(self.there)
+                os.makedirs(self.there)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))
