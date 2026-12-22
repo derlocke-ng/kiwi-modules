@@ -11,12 +11,6 @@ on:
     paths: ['images/keepalived/**', '.github/workflows/keepalived-image.yml']
   workflow_dispatch:
 
-# a newer push to a pull request's branch ends the build of the one before; a build for main (the one that is pushed)
-# has a group of its own, so none of them ever waits for or ends another
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
   packages: write
