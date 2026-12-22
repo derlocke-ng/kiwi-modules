@@ -162,12 +162,9 @@ Since `immich` 1.5.0 the module runs Immich 4 with PostgreSQL 19. The first star
 changes the database of an Immich 3: seconds for a few photos, minutes for a big
 library. Immich does not answer until that is done.
 
-**There is no way back.** Immich 3 refuses a database that Immich 4 has opened. Only
-a backup from before the update brings version 3 back, so make one first:
-
-```bash
-sudo kiwi-stack backup
-```
+Immich 3 refuses a database that Immich 4 has opened, so changing the images back is
+not enough. An apply or an update that brings version 4 backs Immich up first. On a
+machine without the `backup` module, copy the photos and the database yourself before.
 
 What else changes:
 
@@ -185,6 +182,29 @@ node:
     image: ghcr.io/immich-app/immich-server:v3
     ml_image: ghcr.io/immich-app/immich-machine-learning:v3
     db_image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+```
+
+### Back to Immich 3
+
+Version 3 comes back with everything as it was before the update. What was added or
+changed since is lost to it: new photos stay on the disk, but Immich 3 does not know
+them. Set the three images above first. Then, within the 14 days, put the old database
+in place of the new one and apply the machine again (with Docker: `docker` for `podman`):
+
+```bash
+sudo kiwi-stack stop
+sudo podman run --rm -v immich_db:/v --entrypoint bash \
+  ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0 \
+  -c 'cd /v && test -d 14.bak && rm -rf 19 && mv 14.bak/* . && rmdir 14.bak'
+```
+
+Later than that, the backup from before the update is the way. Apply the machine with
+the three images: the database does not start on the new data, and the apply says so.
+Then put the backup back, with a time right after it was made:
+
+```bash
+sudo kiwi-stack snapshots immich
+sudo kiwi-stack restore --at "2026-12-22 18:35 UTC" immich
 ```
 
 ## Write your own module
