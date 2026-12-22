@@ -131,6 +131,8 @@ def _jinja():
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters["wg_key"] = wg_key
     env.filters["parallel"] = parallel
+    env.filters["boot_address"] = boot_address
+    env.filters["boot_range"] = boot_range
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -218,6 +220,35 @@ def master_ips(spec, ordered):
     if second in to and str(second) != first:
         out.append(str(second))
     return out
+
+
+BOOT_PORTS = 61000      # kiwi-server's bootrelay: a machine's tunnel port on a master is this and its place in the VPN subnet
+BOOT_BITS = 20          # the boot range: the last /20 of the VPN subnet (10.8.240.0/20)
+
+
+def boot_range(subnet):
+    """The range of the boot names (kiwi-server's docs/design/one-address.md, NAME-boot): the last /20 of the VPN
+    subnet. "" for a subnet that is not one, or smaller than a /19."""
+    try:
+        net = ipaddress.IPv4Network(str(subnet), strict=False)
+    except ValueError:
+        return ""
+    if net.prefixlen > BOOT_BITS - 1:
+        return ""
+    return str(list(net.subnets(new_prefix=BOOT_BITS))[-1])
+
+
+def boot_address(port, subnet):
+    """Where a machine's boot system answers while it waits, from the port its tunnel has on a master: the same place
+    in the boot range (port 61005 of 10.8.0.0/16: 10.8.240.5). "" for a port outside the range."""
+    rng = boot_range(subnet)
+    try:
+        off = int(port) - BOOT_PORTS
+    except (TypeError, ValueError):
+        return ""
+    if not rng or not 0 < off < 2 ** (32 - BOOT_BITS) - 1:
+        return ""
+    return str(ipaddress.IPv4Network(rng).network_address + off)
 
 
 def wg_key(secret):
