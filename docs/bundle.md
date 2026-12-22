@@ -18,7 +18,7 @@ sh3.bundle/
 
 | Part | What it is |
 |---|---|
-| `stack.sh` | A bash file that only sets variables whose names start with `KS_`. kiwi-stack reads it and nothing else to learn what the bundle holds: the modules, the unit files, the images, the ports, the directories, the kernel settings and the addresses to print after the start. |
+| `stack.sh` | A bash file that only sets variables whose names start with `KS_`. kiwi-stack reads it and nothing else to learn what the bundle holds: the modules, the unit files, the images, the ports, the directories, the kernel settings and the addresses to print after the start. `KS_STACK_APPS` says which containers, files and host units are each app's. |
 | `docker-compose.yml` | The whole stack. On docker, kiwi-stack uses it as it is. On podman, the unit files in `quadlets/` are made from it. |
 | `quadlets/` | A *quadlet* is a unit file from which podman and systemd start one container. There is one per container, one for the network, and `kiwi-stack.target`, which starts them together. |
 | `host-units/` | Units that run on the host and not in a container, for example the routing of the `gateway` module. |
