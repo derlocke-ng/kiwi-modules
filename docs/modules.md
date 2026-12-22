@@ -45,7 +45,8 @@ choose; nothing that keeps data does by default.
 | `vpn-client` | master, node | gluetun, the tunnel of the machine: to the master on a node, to a commercial VPN on the master. |
 | `dns` | master, node | Pi-hole, a resolver that blocks advertising, for the mesh or the LAN. |
 | `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. |
-| `accounts` | master, node | Kanidm: one account for the network's services, a sign-up page with invite codes and requests, links instead of email; Forgejo signs people in with it. |
+| `accounts` | master, node | Kanidm: one account for the network's services, a sign-up page with invite codes and requests, links instead of email; Forgejo signs people in with it. On the VPN only. |
+| `accounts-public` | master, node | A second Kanidm for people who sign up from the Internet, with a database and a sign-up page of its own. It signs them in to Forgejo and Nextcloud and gives nobody rights. |
 | `authenticator` | master, node | 2FAuth: the codes of your two-factor logins in a page of your own, for the VPN only. |
 | `tor` | master, node | A Tor SOCKS5 proxy for the clients in the mesh. |
 | `onion` | master, node | Sites of the machine as Tor hidden services, for people who are not on the VPN. Tor shares the VPN client's network: it leaves at the master, never through the machine's own connection. |
@@ -90,6 +91,27 @@ than before.
 | `dns.query_days` | Pi-hole's query log: which device asked for which name. Its table of devices: address, MAC address and host name. Under 6 days, Pi-hole's text log is not written at all, neither the queries nor, with DHCP on, the leases, because Pi-hole keeps that file about six days by itself. | 91 days, Pi-hole's own default |
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
 | `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, and its own log. An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log |
+
+## Accounts for people from outside
+
+The network's own people, its admins and the logins of its managed desktops are in the
+`accounts` app. It answers on the VPN only: a name outside the network's domain or an
+onion service for it is an error. People from the Internet sign up in a second app:
+
+```yaml
+node:
+  modules: [vpn-client, reverse-proxy, accounts, accounts-public, git]
+  reverse-proxy: { public: true }
+  accounts-public:
+    accounts_hostname: id.example.org      # a public name, required
+```
+
+- The two share nothing: no database, no password, no invite code. They can run on one
+  machine or on two.
+- Forgejo and Nextcloud take both, each as a way to sign in. A person from outside never
+  becomes someone else by choosing their name: Nextcloud gives them a user ID of its own,
+  and Forgejo asks for the password of a user who has the name already.
+- The public accounts give no rights: no admins, no groups, no desktop login.
 
 ## A hub
 

@@ -4095,6 +4095,71 @@ class TestFederation(unittest.TestCase):
         self.assertNotIn("kn-signup", yaml.safe_load(read(out, "docker-compose.yml"))["services"])
         self.assertNotIn("/display-name", read(out, "kn-nginx/nginx.conf"))
 
+    def test_the_public_accounts_are_a_second_app_without_rights(self):
+        """Backlog 205 (kiwi-server's docs/design/two-accounts.md): strangers sign up in a Kanidm of their own."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts", "accounts-public", "git", "cloud"]
+        n["node"].pop("preset", None)
+        n["node"]["reverse-proxy"] = dict(n["node"]["reverse-proxy"], public=True, via="10.8.0.1")
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}
+        n["node"]["git"] = {"public_accounts_client": "git-public", "public_accounts_issuer": "https://id.example.org/oauth2/openid/git-public",
+                            "public_accounts_secret": "PUBLIC-SECRET"}
+        n["node"]["cloud"] = dict(n["node"].get("cloud") or {}, **n["node"]["git"])
+        out = self.render("accounts-two", n)
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        inside, outside = [json.dumps([services["kn-" + s] for s in names]) for names in (("accounts", "signup"), ("accounts-public", "signup-public"))]
+        self.assertNotIn("kn-accounts-public", inside)
+        self.assertNotIn("signup-public", inside)
+        self.assertNotRegex(outside, r"kn-(accounts|signup)\b(?!-public)")              # neither has a folder of the other
+        self.assertNotEqual(*[services[s]["networks"]["knet-node"]["ipv4_address"] for s in ("kn-accounts", "kn-accounts-public")])
+        self.assertIn('origin = "https://id.example.org"', read(out, "kn-accounts-public/server.toml"))
+        self.assertIn('origin = "https://id.sh3.home"', read(out, "kn-accounts/server.toml"))
+        self.assertIn("kiwi/accounts-public.sh setup", read(out, "host-units/kn-accounts-public-setup.service"))
+        # its script knows no rights: nobody becomes an admin, logs in to a computer or is in a group
+        sh, own = read(out, "kiwi/accounts-public.sh"), read(out, "kiwi/accounts.sh")
+        for word in ("admins", "computers", "tech", "jabber", "kiwi_roles", "immich_role", "posix", "email profile groups"):
+            self.assertNotIn(word, sh.replace("idm_admins", "").replace("idm_people_admins", ""), word)
+            self.assertIn(word, own)
+        r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "accounts-public.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
+        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "forget", "update", "disable|enable", "oauth", "setup"})
+        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group"})
+        # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
+        nc = read(out, "kiwi/cloud-accounts.sh")
+        self.assertNotIn("user_oidc:provider accounts ", nc)
+        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=1 --group-provisioning=0")
+        self.assertNotIn("kiwi_roles", nc)
+        self.assertNotIn("PUBLIC-SECRET", nc)
+        env = services["kn-git"]["environment"]
+        self.assertIn("KIWI_PUBLIC_OIDC_CLIENT=git-public", env)
+        self.assertIn("FORGEJO__oauth2_client__ACCOUNT_LINKING=login", env)
+        self.assertRegex(read(out, "kn-git/start.sh"), r'provider public-accounts "\$KIWI_PUBLIC_OIDC_CLIENT" "\$public_oidc_secret" "\$KIWI_PUBLIC_OIDC_ISSUER"\n')
+
+    def test_the_networks_own_accounts_stay_inside(self):
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        proxy = n["node"]["reverse-proxy"]
+
+        def said(name, modules=("accounts",), proxy=proxy, **settings):
+            node = dict(n["node"], modules=["vpn-client", "reverse-proxy", *modules], **{modules[-1]: settings})
+            node["reverse-proxy"] = proxy
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.main(["render", self.write(name, dict(n, node=node)), "-o", os.path.join(self.tmp, name + ".bundle")])
+            return "" if rc == 0 else err.getvalue()
+        public = dict(proxy, public=True, via="10.8.0.1")
+        self.assertIn("accounts: id.example.org is for the VPN only, never for the Internet: give it a name under home",
+                      said("inside-1", proxy=public, accounts_hostname="id.example.org"))
+        self.assertIn("accounts-public app", said("inside-2", proxy=public, accounts_hostname="id.example.org"))
+        self.assertIn("never for Tor", said("inside-3", proxy=dict(proxy, onion={"id.sh3.home": "a" * 56 + ".onion"})))
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}                      # beside a public one: fine
+        self.assertEqual(said("inside-4", ("accounts-public", "accounts"), public, accounts_hostname="login.home"), "")
+        self.assertEqual(said("inside-5", ("accounts-public", "accounts"), public), "")
+        for name, host in (("inside-6", ""), ("inside-7", "id.sh3.home")):
+            self.assertIn("a public name", said(name, ("accounts-public",), accounts_hostname=host))
+
     def test_who_leaves_the_admins_is_told_so_to_immich(self):
         """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one. The stand-in answers as
         Kanidm 1.12.4 does (tried the same day: with its members in quotes every admin was taken for none)."""

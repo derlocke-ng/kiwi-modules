@@ -1057,6 +1057,8 @@ class Renderer:
                          "admin": bool(e.get("admin", False)),                # an admin page: see admin_names
                          # usable as a hidden service (tried through Tor): kiwi-server makes no other one
                          "onion": bool(e.get("onion", False)),
+                         # never on the Internet and never over Tor, whatever the settings say
+                         "internal": bool(e.get("internal", False)),
                          # answers at the machine's mesh address only: see mesh_only_names
                          "mesh_only": bool(self.expand(str(e.get("mesh_only") or ""), ctx, what).strip()),
                          "server_name": self.expand(e["server_name"], ctx, what),
@@ -1091,6 +1093,16 @@ class Renderer:
                         servers.append(dict(s, server_name=more, alias="",
                                             cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
+
+    @staticmethod
+    def stays_inside(spec, s):
+        """A site whose nginx block says `internal: true` (the network's own accounts) gets no public name and no onion service."""
+        onions = (spec.module_config.get("reverse-proxy") or {}).get("onion") or {}
+        if s["internal"] and (s["public"] or s["server_name"] in onions):
+            raise KiwiError("%s: %s: %s is for the VPN only, never for %s%s" % (
+                spec.hostname, s["module"], s["server_name"], "the Internet" if s["public"] else "Tor",
+                ": give it a name under %s. For people from outside there is the accounts-public app" % spec.domain
+                if s["module"] == "accounts" else ""))
 
     def cors_block(self, cors, ctx, what, number):
         """What the reverse proxy needs to answer browsers on other origins for one
@@ -1247,6 +1259,7 @@ class Renderer:
         public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
             s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+            self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
         # the proxy as it is once the parts kept ready run here: a switch puts it in place
         # (kiwi-stack ready start) and their names answer here in seconds, before the apply
@@ -1255,6 +1268,7 @@ class Renderer:
             r_up, r_servers = self.nginx_blocks(spec, ordered, base)
             for s in r_servers:
                 s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+                self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
         # a node's public names come through the master (via: its mesh address); the master

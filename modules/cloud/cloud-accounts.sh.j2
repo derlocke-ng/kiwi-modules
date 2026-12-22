@@ -36,10 +36,19 @@ occ_set config:system:set user_oidc soft_auto_provision --type=boolean --value=f
 # host unless it is told to: the sign-in ended at "Could not reach the OpenID Connect provider" (a managed desktop's first
 # sign-in, 16 December 2026, Nextcloud 35). It has one switch for that, for all its requests; only set with the accounts
 occ_set config:system:set allow_local_remote_servers --type=boolean --value=true >/dev/null
+{% if accounts_client %}
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=preferred_username --mapping-display-name=name --mapping-email=email --unique-uid=0 \
     --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^admin$/' >/dev/null
 # the network's admins (the accounts' group admins) are in Nextcloud's group admin; only that group is
 # kept in step with the accounts, every other group stays Nextcloud's own
+{% endif %}
+{% if public_accounts_client %}
+# the public accounts, a second provider: people from the Internet. Their user ID here is made of the provider and Kanidm's own
+# ID of the person, never of the name they chose: "anna" from outside and "anna" of the network are two users. No groups
+KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --clientid={{ public_accounts_client }} \
+    --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=1 --group-provisioning=0 >/dev/null
+{% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"
