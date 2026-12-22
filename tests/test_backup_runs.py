@@ -261,6 +261,7 @@ class BackupRuns(unittest.TestCase):
         day = os.path.join(self.docker, "kiwi", "backup", "last-success")
         os.utime(day, (1, 1))
         self.put("two")
+        time.sleep(1.1)                                         # (a run is known by its second)
         self.assertEqual(self.run_it("backup", "vault"), 0, self.said)
         self.assertIn("backup: vault stored at one.home", self.said)
         self.assertEqual(os.stat(day).st_mtime, 1)              # the day's run is still to come
