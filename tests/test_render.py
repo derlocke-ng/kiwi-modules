@@ -2797,6 +2797,11 @@ trap 'test_clean' EXIT
         # a LAN host's own tunnel reaches the masters: UDP to their WireGuard endpoints passes, added after the LAN-to-LAN drop
         self.assertIn('ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main', text)
         self.assertLess(text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP\nendpoints_add'), len(text))
+        # a master that has another address now: the watch compares what the rules have with the endpoints there are
+        there = subprocess.run(["bash", "-c", "ip() { printf '32700:\\tfrom all to %s iif eth0 ipproto udp dport 51820 lookup main\\n' 203.0.113.9 198.51.100.7; }\n"
+                                "ENDPOINT_PREF=32700\n" + text[text.index("endpoints_there()"):text.index("endpoints_del()")] + "endpoints_there"],
+                               capture_output=True, text=True)
+        self.assertEqual(there.stdout, "198.51.100.7 51820\n203.0.113.9 51820\n", there.stderr)
         self.assertIn("-vpn-client/wg0*.conf", text)
 
     def _mesh_gateway(self, two=True):
@@ -2851,6 +2856,7 @@ trap 'test_clean' EXIT
         for d in (net, os.path.join(t, "bin")):
             os.makedirs(d, exist_ok=True)
         stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
+                 "wg": 'echo "$*" >> "$T/wg"', "timedatectl": "echo yes",
                  "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
                  "nft": 'n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
         for name, body in stubs.items():
@@ -2858,10 +2864,12 @@ trap 'test_clean' EXIT
                 f.write("#!/bin/bash\n" + body + "\n")
             os.chmod(os.path.join(t, "bin", name), 0o755)
         r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, KIWI_MESH_NETWORKD=net,
-                                    KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_CONF4=os.path.join(t, "conf4"), **env))
+                           env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, KIWI_MESH_NETWORKD=net,
+                                         KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_CONF4=os.path.join(t, "conf4"),
+                                         KIWI_MESH_CLOCK=os.path.join(t, "clock"), KIWI_MESH_AT=os.path.join(t, "standby"),
+                                         KIWI_MESH_CLOCK_WAIT="0", KIWI_MESH_LINK_WAIT="0"), **env))
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.said = r.stderr
+        self.said, self.printed = r.stderr, r.stdout
         return net
 
     def _mesh_node(self, name, **mesh):
@@ -2907,6 +2915,7 @@ trap 'test_clean' EXIT
                                          KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_STATE=os.path.join(t, "state"),
                                          KIWI_MESH_NEAR=os.path.join(t, "near"), KIWI_MESH_CONF4=os.path.join(t, "conf4"),
                                          KIWI_MESH_CONF6=os.path.join(t, "conf6"), KIWI_MESH_NAMES=os.path.join(t, "names.conf"),
+                                         KIWI_MESH_AT=os.path.join(t, "standby"), KIWI_MESH_RESOLVER="false",
                                          KIWI_MESH_EVERY="1"), **env))
         self.assertEqual(r.stderr, "")
         return read(t, "log").splitlines(), r.stdout
@@ -2973,17 +2982,82 @@ trap 'test_clean' EXIT
         # a machine without nft: it says what it does not get, and goes on (only the tools the script needs in its PATH)
         tools = os.path.join(t, "tools")
         os.makedirs(tools)
-        for tool in ("awk", "cat", "cmp", "mktemp", "rm", "mkdir"):
+        for tool in ("awk", "cat", "cmp", "cp", "mktemp", "rm", "mkdir", "sleep", "timeout"):
             os.symlink(shutil.which(tool), os.path.join(tools, tool))
         os.remove(os.path.join(t, "bin", "nft"))
         os.remove(os.path.join(t, "nft.1"))
         r = subprocess.run([shutil.which("bash"), os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
                            env={"PATH": os.path.join(t, "bin") + ":" + tools, "T": t, "KIWI_MESH_NETWORKD": net,
-                                "KIWI_MESH_DIR": os.path.join(out, "kiwi", "mesh"), "KIWI_MESH_CONF4": os.path.join(t, "conf4")})
+                                "KIWI_MESH_DIR": os.path.join(out, "kiwi", "mesh"), "KIWI_MESH_CONF4": os.path.join(t, "conf4"),
+                                "KIWI_MESH_CLOCK": os.path.join(t, "clock"), "KIWI_MESH_LINK_WAIT": "0"})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("no nft on this machine", r.stderr)
         self.assertIn("no direct connections to the machines at its site", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(t, "nft.1")))
+
+    # a wg whose interfaces have the config's peer, connected to nothing until something connects it (T/ends.INTERFACE)
+    WG_PEER = ('echo "wg $*" >> "$T/log"\ncase "$1 $3" in "show allowed-ips") printf \'%s\\t10.8.0.0/16\\n\' "$PUB" ;; '
+               '"show endpoints") printf \'%s\\t%s\\n\' "$PUB" "$(cat "$T/ends.$2" 2>/dev/null || echo "(none)")" ;; esac\n'
+               'if [ "$1" = set ]; then while [ $# -gt 1 ]; do [ "$1" != endpoint ] || echo "$2" > "$T/ends.$ifc"; [ "$1" != set ] || ifc=$2; shift; done; fi')
+
+    def _peer(self, out):
+        return re.search(r"(?m)^PublicKey = (\S+)", read(out, "kiwi/mesh/a.conf")).group(1)
+
+    def test_the_machine_connects_its_tunnels_itself_once_the_clock_is_right(self):
+        """systemd-networkd's files name no endpoint: it would connect at boot before the clock is right, and a master
+        remembers the time of a machine's last handshake. The first run of a boot waits for the clock, then connects;
+        without wireguard-tools systemd-networkd connects."""
+        out = self.render("clock", self._mesh_node("clock"))
+        t = os.path.join(self.tmp, "clock-run")
+        net = self._run_mesh(out, t)
+        self.assertNotIn("Endpoint", read(net, "50-kiwi-mesh-a.netdev"))
+        self.assertIn("the clock is not synchronized yet: going on", self.printed)      # (the stand-in waits no second)
+        os.remove(os.path.join(t, "clock"))
+        self._run_mesh(out, t, KIWI_MESH_CLOCK_WAIT="5")
+        self.assertNotIn("clock", self.printed)                                         # (it is right)
+        self.assertTrue(os.path.exists(os.path.join(t, "clock")))
+        self._run_mesh(out, t)
+        self.assertNotIn("clock", self.printed)                                         # once a boot
+
+    def test_a_tunnel_that_goes_nowhere_is_connected_and_a_standby_master_followed(self):
+        """What the VPN client did, for the mesh app: a tunnel without an endpoint is connected at the next look; the
+        first master away for so long, its tunnel goes to the standby master, and that is kept for the next start."""
+        out = self.render("stand", self._mesh_node("stand", standby_endpoints=["203.0.113.1:51820:22", "203.0.113.9:51820:22"]))
+        conf = os.path.join(out, "kiwi", "mesh", "a.conf")
+        text = read(out, "kiwi/mesh/a.conf").replace("vpn.example.org", "203.0.113.1")
+        with open(conf, "w") as f:
+            f.write(text)
+        t = os.path.join(self.tmp, "stand-run")
+        os.makedirs(t)
+        env = {"PUB": self._peer(out), "KIWI_MESH_EVERY": "100", "KIWI_MESH_DOWN": "3"}
+        with open(os.path.join(t, "plan.10.8.0.1"), "w") as f:
+            f.write("here\n")
+        did, said = self._watch(out, t, 3, {"wg": self.WG_PEER}, **env)
+        self.assertEqual(read(t, "ends.kiwi-mesh-a"), "203.0.113.1:51820\n")
+        self.assertIn("kiwi-mesh-a went nowhere: connected to 203.0.113.1:51820", said)
+        self.assertEqual(sum(x.startswith("wg set kiwi-mesh-a") for x in did), 1)    # once
+        self.assertFalse(os.path.exists(os.path.join(t, "standby")))
+        os.remove(os.path.join(t, "plan.10.8.0.1"))
+        did, said = self._watch(out, t, 4, {"wg": self.WG_PEER}, **env)
+        self.assertEqual((read(t, "ends.kiwi-mesh-a"), read(t, "standby")), ("203.0.113.9:51820\n", "1\n"))
+        self.assertIn("no answer from 10.8.0.1 through 203.0.113.1:51820 for 3 s", said)
+        with open(os.path.join(t, "plan.10.8.0.1"), "w") as f:
+            f.write("here\n")
+        did, said = self._watch(out, t, 3, {"wg": self.WG_PEER}, **env)              # started again: it stays there
+        self.assertEqual((read(t, "ends.kiwi-mesh-a"), read(t, "standby")), ("203.0.113.9:51820\n", "1\n"))
+        self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-a")])
+
+    def test_a_silent_connection_is_sent_through_both_masters(self):
+        """A phone that only receives sends no ACK through the master it went to: what the machine sends again goes
+        through the other master as well (tests/drills/one-address-netns.py of kiwi-server has the connection)."""
+        out = self.render("quiet", self._mesh_node("quiet"))
+        t = os.path.join(self.tmp, "quiet-run")
+        self._run_mesh(out, t)
+        rules = read(t, "nft.4")
+        for line in ("ip daddr != 10.8.0.0/16 return", "ct id @heard return", 'oifname "kiwi-mesh-a" dup to 10.8.0.2', 'oifname "kiwi-mesh-b" dup to 10.8.0.1'):
+            self.assertIn("        " + line + "\n", rules)
+        self.assertIn("nft delete table ip kiwi_mesh_try", read(out, "kn-mesh.service") if os.path.exists(os.path.join(out, "kn-mesh.service"))
+                      else "".join(read(d, f) for d, _s, fs in os.walk(out) for f in fs if f == "kn-mesh.service"))
 
     def test_the_vpn_goes_through_the_master_that_answers(self):
         """A master that did not answer twice loses the VPN subnet's route while the other one answers, and has it back
@@ -3085,12 +3159,12 @@ trap 'test_clean' EXIT
         os.remove(os.path.join(t, "at.2"))
         off = self.render("site-off", self._mesh_node("site-off", direct=False))
         did, said = self._watch(off, t, 3, {}, KIWI_MESH_EVERY="100")
-        self.assertFalse([x for x in did if x.startswith("wg ") or "link add" in x], did)
+        self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site") or "link add" in x], did)
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
         # no nftables rule against the VPN's addresses on other cards (no nft, or it took no table): no direct connection
         # either, said once, and nothing reported that would make the control node name this machine to others
         did, said = self._watch(out, t, 3, {"nft": "exit 1"}, KIWI_MESH_EVERY="100")
-        self.assertFalse([x for x in did if x.startswith("wg ") or "link add" in x], did)
+        self.assertFalse([x for x in did if x.startswith("wg set") or "link add" in x], did)
         self.assertEqual(said.count("no direct connections: nothing keeps the VPN's addresses off this machine's other cards"), 1)
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
         # the rule goes while a direct connection is up (kn-mesh.service stopped): the interface goes with it, at the next look
