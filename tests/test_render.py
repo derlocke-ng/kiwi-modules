@@ -5915,6 +5915,24 @@ class TestAccess(unittest.TestCase):
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", start)              # (the ports at the master's own address: gone)
         self.assertNotIn("KIWI_BOOT", read(self.render("gate-no-boot", MACHINES["gate"]), "km-vpn-server/start.sh"))
 
+    def test_every_master_answers_names_at_one_address(self):
+        """One address for the DNS server (kiwi-server's docs/design/one-address.md): 10.8.254.53 on each master's wg0, names
+        and ping only. A second master's has the size of the VPN subnet: its DNS answers by the range asked in."""
+        self.assertEqual(modules.names_address("10.8.0.0/16"), "10.8.254.53")
+        self.assertEqual(modules.names_address("10.59.0.0/19"), "10.59.30.53")
+        self.assertEqual(modules.names_address("192.168.1.0/24"), "")
+        self.assertEqual(modules.boot_address(61000 + 2048 + 15, "10.8.0.0/16"), "10.8.248.15")     # the last boot name: below it
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        start = read(self.render("gate-names", m), "km-vpn-server/start.sh")
+        self.assertIn("ip addr add 10.8.254.53/32 dev wg0 2>/dev/null || true\n", start)
+        self.assertIn("iptables -I INPUT 1 -i wg0 -d 10.8.254.53 -p $proto ! --dport 53 -j REJECT; done\n", start)
+        m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.9.0.0/16")
+        start = read(self.render("gate-names-b", m), "km-vpn-server/start.sh")
+        self.assertIn("ip addr add 10.8.254.53/16 dev wg0 2>/dev/null || true\n", start)
+        self.assertLess(start.index("ip addr add 10.8.0.2/16"), start.index("ip addr add 10.8.254.53/16"))  # (its own first)
+        m["master"]["dns"] = dict(m["master"].get("dns") or {}, network_mode="")
+        self.assertNotIn("254.53", read(self.render("gate-names-c", m), "km-vpn-server/start.sh"))      # (its DNS is not in there)
+
     def test_a_second_master_translates_its_range_for_phones(self):
         """One address per machine: a phone with the plain WireGuard app tells two masters apart by range only. The
         second master translates its range (phones_subnet) to the VPN subnet, the phone appears to a machine at its own

@@ -141,6 +141,17 @@ for proto in udp tcp; do
 done
 
 {% endif %}
+{% set names_ip = mesh_subnet | names_address %}
+{% if names_ip and has_dns and (module_config.get('dns') or {}).get('network_mode') == 'vpn-server' %}
+# This master's DNS server at one more address, the same on every master of the network (kiwi-server
+# docs/design/one-address.md): who asks {{ names_ip }} is answered by the master its VPN goes through, and has nothing to change
+# when that is another one (Android ends every connection of a VPN whose name servers change). It is on this interface
+# only and no master sends it on. Names and ping, nothing else of this master.
+{# (with a range for phones: the size of the VPN subnet, or the DNS gives a name both of its addresses here) #}
+ip addr add {{ names_ip }}/{{ (mesh_subnet | string).split('/')[1] if phones_subnet else '32' }} dev wg0 2>/dev/null || true
+for proto in udp tcp; do iptables -I INPUT 1 -i wg0 -d {{ names_ip }} -p $proto ! --dport 53 -j REJECT; done
+
+{% endif %}
 {% if unlock_relay or local_rings %}
 # The Tang relay. A machine rebooting where it cannot reach its ring asks this public port;
 # the packet goes into the mesh without leaving the kernel, and this master learns nothing

@@ -133,6 +133,7 @@ def _jinja():
     env.filters["parallel"] = parallel
     env.filters["boot_address"] = boot_address
     env.filters["boot_range"] = boot_range
+    env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -249,6 +250,14 @@ def boot_address(port, subnet):
     if not rng or not 0 < off < 2 ** (32 - BOOT_BITS) - 1:
         return ""
     return str(ipaddress.IPv4Network(rng).network_address + off)
+
+
+def names_address(subnet):
+    """Where every master answers names, the same address on each (kiwi-server's docs/design/one-address.md): 254.53 in the
+    VPN subnet's last /20 (10.8.0.0/16: 10.8.254.53), which no machine, device or group has a place in. No boot name
+    gets that far, and the linked networks have the /24 after it. "" for a subnet without that range."""
+    rng = boot_range(subnet)
+    return str(ipaddress.IPv4Network(rng).network_address + 14 * 256 + 53) if rng else ""
 
 
 def wg_key(secret):

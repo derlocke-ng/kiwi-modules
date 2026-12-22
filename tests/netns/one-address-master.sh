@@ -51,7 +51,8 @@ role: master
 seed: secrets/seed
 dns_records: [[10.8.0.1, gate.home], [10.8.0.2, gateb.home], [10.8.0.5, x.home], [10.8.0.6, y.home], [10.8.0.25, c.home], [10.8.0.25, control.c.home]]
 master:
-  modules: [vpn-server]
+  modules: [vpn-server, dns]
+  dns: { network_mode: vpn-server }
   docker_dir: $W/$m/out
   mesh_subnet: 10.8.0.0/16
   vpn-server:
@@ -185,9 +186,9 @@ is "$(word c 10.8.2.9 8000)" same "the control node reaches a machine in quarant
 
 echo "== 4 names at the second master: the address of the range a question came in on"
 mkdir -p "$W/b/names"; printf '10.8.0.5 x.home\n10.9.0.5 x.home\n10.8.0.6 y.home\n10.9.0.6 y.home\n' > "$W/b/names/zone.hosts"
-at b dnsmasq --conf-file=/dev/null --no-daemon --no-resolv --no-hosts --hostsdir="$W/b/names" --localise-queries --local-ttl=30 --user=root >"$W/b/dns.log" 2>&1 &
+at b dnsmasq --conf-file=/dev/null --no-daemon --no-resolv --no-hosts --hostsdir="$W/b/names" --localise-queries --txt-record=who.home,second --local-ttl=30 --user=root >"$W/b/dns.log" 2>&1 &
 sleep 1
-is "$(at b ip -4 -o addr show dev wg0 | awk '{print $4}' | sort | tr '\n' ' ')" "10.8.0.2/16 10.9.0.2/16 " "wg0's addresses there"
+is "$(at b ip -4 -o addr show dev wg0 | awk '{print $4}' | sort | tr '\n' ' ')" "10.8.0.2/16 10.8.254.53/16 10.9.0.2/16 " "wg0's addresses there"
 is "$(at c dig +short +time=2 +tries=1 @10.8.0.2 x.home | tr '\n' ' ')" "10.8.0.5 " "a machine asks at 10.8.0.2"
 is "$(at pf dig +short +time=2 +tries=1 @10.9.0.2 x.home | tr '\n' ' ')" "10.9.0.5 " "a phone asks at 10.9.0.2"
 is "$(at pg dig +short +time=2 +tries=1 +tcp @10.9.0.2 y.home | tr '\n' ' ')" "10.9.0.6 " "and over TCP"
@@ -202,6 +203,24 @@ for i in 1 2 3 4; do
 done
 is "$(at hb dig +short +time=2 +tries=1 +tcp @"$own" y.home | tr '\n' ' ')" "10.8.0.6 " "and over TCP"
 
+echo "== 4b one address for the DNS server, the same on both masters"
+mkdir -p "$W/a/names"; printf '10.8.0.5 x.home\n10.8.0.6 y.home\n' > "$W/a/names/zone.hosts"
+at a dnsmasq --conf-file=/dev/null --no-daemon --no-resolv --no-hosts --hostsdir="$W/a/names" --txt-record=who.home,first --local-ttl=30 --user=root >"$W/a/dns.log" 2>&1 &
+sleep 1
+ask() { at "$1" dig +short +time=2 +tries=1 "${@:3}" @10.8.254.53 "$2" | tr '\n' ' '; }
+for w in b both; do through c $w; [ $w = b ] && m=second || m=first
+    is "$(ask c x.home)" "10.8.0.5 " "a machine asks at 10.8.254.53 through the $m master: one answer"
+    is "$(ask c y.home +tcp)" "10.8.0.6 " "and over TCP"
+    is "$(ask c who.home -t TXT)" "\"$m\" " "it was the $m master"
+done
+is "$(ask pg x.home)" "10.8.0.5 " "a phone of a group that reaches one port only"
+is "$(ask q x.home)" "10.8.0.5 " "a machine in quarantine, as at the master's own address"
+is "$(at pf dig +short +time=2 +tries=1 @10.9.254.53 x.home | tr '\n' ' ')" "10.8.0.5 " "at its place in the range for phones it answers too, with the VPN subnet's address"
+serve a 8090; serve a 9443; sleep 0.5
+is "$(word pa 10.8.0.1 8090)" same "an admin phone reaches another port of the first master at 10.8.0.1"
+is "$(word pa 10.8.254.53 8090)" refused "and not at 10.8.254.53"
+is "$(at pa ping -c 1 -W 2 10.8.254.53 >/dev/null 2>&1 && echo yes)" yes "which answers a ping"
+is "$(at a ip -o route get 10.8.0.25 | sed -n 's/.* src \([^ ]*\).*/\1/p')$(at b ip -o route get 10.8.0.25 | sed -n 's/.* src \([^ ]*\).*/ \1/p')" "10.8.0.1 10.8.0.2" "what a master sends itself leaves from its own address"
 echo "== 5 NAME-boot: an address of its own on both masters, port 22, for who may unlock and while the machine waits"
 is "$(word c 10.8.240.5 22)" same "the control node reaches x-boot (10.8.240.5) through the first master"
 through c b
