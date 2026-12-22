@@ -9,6 +9,7 @@
 #
 # FILE: [{"name": "kiwi2", "at": "10.10.0.1", "nets": ["10.10.0.0/16"], "tell": {...}}, ...], read anew when it changes.
 import base64
+import concurrent.futures
 import http.client
 import http.server
 import ipaddress
@@ -82,21 +83,26 @@ def serve(path, address=("0.0.0.0", PORT)):
 
 
 def ask(path, port=PORT):
-    """[(name, what it said as base64)] of the linked networks that answer with JSON."""
-    out = []
-    for r in Links(path).now():
+    """[(name, what it said as base64)] of the linked networks that answer with JSON, asked at once: the ones that do
+    not answer cost 5 seconds together, not each."""
+    def one(r):
         c = http.client.HTTPConnection(str(r["at"]), port, timeout=5)
         try:
             c.request("GET", "/link")
             got = c.getresponse()
             body = got.read(MOST + 1)
             if got.status == 200 and len(body) <= MOST and isinstance(json.loads(body), dict):
-                out.append((r["name"], base64.b64encode(body).decode()))
+                return r["name"], base64.b64encode(body).decode()
         except (OSError, ValueError, http.client.HTTPException):
             pass
         finally:
             c.close()
-    return out
+        return None
+    rows = Links(path).now()
+    if not rows:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(min(16, len(rows))) as pool:
+        return [x for x in pool.map(one, rows) if x]
 
 
 if __name__ == "__main__":
