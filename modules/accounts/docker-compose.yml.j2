@@ -43,8 +43,9 @@ services:
               "--token-file", "/state/token", "--id-host", "{{ id_host }}", "--id-onion={{ (onion or {}).values() | first | default('') }}",
               "--brand", "{{ brand or 'Kiwi' }}",
               "--terms-file", "/state/terms.txt", "--listen", "0.0.0.0:8080"]
-{% if proxy_ip %}
     environment:
+      - KIWI_USED_NAMES=/names/used-names
+{% if proxy_ip %}
       # the reverse proxy in front: the only one whose X-Real-IP the sign-up believes (its limits are per address)
       - KIWI_PROXY={{ proxy_ip }}
 {% endif %}
@@ -52,6 +53,8 @@ services:
       {{ network_name }}: {}
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-accounts/signup:/state:z
+      # the names of deleted accounts (accounts.sh): nobody gets one here
+      - {{ docker_dir }}/{{ container_prefix }}-accounts/names:/names:ro,z
       # the certificate Kanidm shows: the only one the sign-up trusts when it talks to Kanidm
       - {{ docker_dir }}/{{ container_prefix }}-nginx/fullchain.pem:/certs/kanidm.pem:ro,z
     logging:

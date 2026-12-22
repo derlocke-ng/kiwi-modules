@@ -118,11 +118,17 @@ token() {   # the link's token, out of what Kanidm prints
 name_ok() { echo "$1" | grep -Eq '^[a-z][a-z0-9_-]{1,31}$' || { echo "accounts: a name is 2-32 lowercase letters, digits, - and _" >&2; exit 2; }; }
 # Kanidm's own groups (its admins, its rules): never through this script
 not_own() { case $1 in idm_*|system_*|domain_*) echo "accounts: $1 is one of Kanidm's own groups" >&2; exit 2 ;; esac; }
-# The names of deleted accounts, "NAME DAY" a line, where the sign-up page reads them: Nextcloud knows people by their name, and
-# whoever takes it opens the earlier person's files (tried on 22 Dec 2026)
-used={{ docker_dir }}/{{ container_prefix }}-accounts/signup/used-names
+# The names of deleted accounts, "NAME DAY" a line: Nextcloud knows people by their name, and whoever takes it opens the earlier
+# person's files (tried on 22 Dec 2026). Written here only; the sign-up page's container reads them
+used={{ docker_dir }}/{{ container_prefix }}-accounts/names/used-names
 used_until() { sed -n "s/^$1 //p" "$used" 2>/dev/null | tail -1; }
-forget_name() { [ ! -s "$used" ] || { grep -v "^$1 " "$used" > "$work/used" || true; cat "$work/used" > "$used"; }; }
+note_name() {       # NAME [DAY]: its line, or none without a day. Whole or as it was after a cut, and one run at a time
+    mkdir -p "${used%/*}" && (
+        umask 077; exec 9> "$used.lock" && flock -w 60 9 || exit 1
+        { [ ! -e "$used" ] || grep -v "^$1 " "$used" || [ $? = 1 ]; } > "$used.new" || exit 1
+        [ -z "${2:-}" ] || echo "$1 $2" >> "$used.new" || exit 1
+        sync "$used.new" && mv -T "$used.new" "$used" && sync "${used%/*}" )
+}
 is_person() { k person get "$1" 2>/dev/null | grep -Eq "^ *name: $1 *\$"; }
 case "${1:-}" in
     create)
@@ -140,12 +146,13 @@ case "${1:-}" in
         k person list -o json 2>/dev/null | grep '^\[' || echo "[]" ;;
     delete)
         name_ok "$2"
-        k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: no account $2" >&2; exit 3; }
-        forget_name "$2"
-        mkdir -p "${used%/*}"; (umask 077; echo "$2 $(date -u +%F)" >> "$used")
+        is_person "$2" || { echo "accounts: no account $2" >&2; exit 3; }
+        # noted first: cut off between the two, the name would be free without a note
+        note_name "$2" "$(date -u +%F)" || { echo "accounts: could not note the name $2 ($used): nothing is deleted" >&2; exit 4; }
+        k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: Kanidm did not delete $2" >&2; exit 4; }
         printf '{"name": "%s", "deleted": true}\n' "$2" ;;
     forget)
-        name_ok "$2"; forget_name "$2"
+        name_ok "$2"; note_name "$2" || { echo "accounts: could not change $used" >&2; exit 4; }
         printf '{"name": "%s", "forgotten": true}\n' "$2" ;;
     jabber)
         name_ok "$2"

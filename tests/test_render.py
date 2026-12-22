@@ -4076,40 +4076,83 @@ esac
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
-        sh = read(self.render("accounts-used", n), "kiwi/accounts.sh")
+        out = self.render("accounts-used", n)
+        sh = read(out, "kiwi/accounts.sh")
         base = tempfile.mkdtemp(dir=self.tmp)
         os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        noted = os.path.join(base, "kn-accounts", "names", "used-names")
         fake = os.path.join(base, "podman")
         with open(fake, "w") as f:
             f.write('''#!/bin/bash
-case "$*" in *recover-account*) echo '{"new_password": "x"}' ;; *"person delete gone"*) echo "no such entry" ;; *"person delete"*) echo "Successfully deleted" ;;
-    *create-reset-token*) echo "token=abc-1" ;; esac
-''')
+people=%s/people; log=%s/log
+case "$*" in
+    *recover-account*) echo '{"new_password": "x"}' ;;
+    *"person get "*) grep -qx "${*: -1}" "$people" && echo "name: ${*: -1}" ;;
+    *"person delete "*)
+        grep -qx "${*: -1}" "$people" || { echo "no such entry"; exit 1; }
+        echo "delete ${*: -1} noted: $(grep -c "^${*: -1} " %s)" >> "$log"
+        [ ! -e %s/cut ] || kill -9 0
+        sed -i "/^${*: -1}$/d" "$people"; echo "Successfully deleted" ;;
+    *"person create "*) grep -oP "person create \\K[^ ]+" <<< "$*" >> "$people" ;;
+    *create-reset-token*) echo "token=abc-1" ;;
+esac
+''' % (base, base, noted, base))
         os.chmod(fake, 0o755)
         script = os.path.join(base, "accounts.sh")
         with open(script, "w") as f:
             f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
-        noted = os.path.join(base, "kn-accounts", "signup", "used-names")
+        with open(os.path.join(base, "people"), "w") as f:
+            f.write("".join(p + "\n" for p in ["mira-b", "cut"] + ["p%d" % i for i in range(12)]))
 
         def run(*words, code=0):
-            r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True, start_new_session=True)
             self.assertEqual(r.returncode, code, r.stderr)
             return json.loads(r.stdout) if code == 0 else None
+
+        def notes():
+            with open(noted) as f:
+                return f.read()
         self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
         run("delete", "gone", code=3)                       # no such account: nothing is noted
         self.assertFalse(os.path.exists(noted))
-        run("delete", "mira"); run("delete", "mira-b"); run("delete", "mira")
+        run("delete", "mira"); run("delete", "mira-b"); run("create", "mira", "Mira B"); run("delete", "mira")
         today = time.strftime("%Y-%m-%d", time.gmtime())
-        with open(noted) as f:
-            self.assertEqual(f.read(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
         self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
+        run("delete", "mira", code=3)                       # gone already: its note stays
+        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
         self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
         self.assertEqual(run("create", "mir")["used"], "")
         run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
-        with open(noted) as f:
-            self.assertEqual(f.read(), "mira-b %s\n" % today)
-        run("forget", "mira-b"); run("forget", "mira-b")
+        self.assertEqual(notes(), "mira-b %s\n" % today)
+        # noted before Kanidm deletes it: a run cut off at that moment leaves no free name without a note
+        open(os.path.join(base, "cut"), "w").close()
+        run("delete", "cut", code=-9)
+        os.remove(os.path.join(base, "cut"))
+        self.assertIn("cut %s\n" % today, notes())
+        # several at the same time (an offboarding, a directory's sync): none of the notes is lost
+        several = [subprocess.Popen(["sh", script, "delete", "p%d" % i], stdout=subprocess.DEVNULL) for i in range(12)]
+        self.assertEqual([p.wait() for p in several], [0] * 12)
+        self.assertEqual(sorted(notes().splitlines()), sorted("%s %s" % (p, today) for p in ["mira-b", "cut"] + ["p%d" % i for i in range(12)]))
+        for name in ["mira-b", "mira-b", "cut"] + ["p%d" % i for i in range(12)]:
+            run("forget", name)
         self.assertEqual(os.path.getsize(noted), 0)
+        with open(os.path.join(base, "log")) as f:
+            self.assertEqual({line.split(": ")[1].strip() for line in f}, {"1"})
+        # the note cannot be written: the account stays
+        os.remove(noted); os.mkdir(noted)
+        run("delete", "mir", code=4)
+        with open(os.path.join(base, "people")) as f:
+            self.assertIn("mir\n", f.read())
+        # the sign-up page's container, which strangers reach, reads them only; they are in the backup
+        n["node"]["accounts"] = {"signup": True}
+        out = self.render("accounts-used-signup", n)
+        signup = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-signup"]
+        self.assertIn("/home/user/docker/kn-accounts/names:/names:ro,z", signup["volumes"])
+        self.assertIn("KIWI_USED_NAMES=/names/used-names", signup["environment"])
+        n["node"]["modules"].append("backup")
+        n["node"]["backup"] = {"server": "https://backup.lychee.home", "server_password": "x" * 20, "repo_password": "y" * 20}
+        self.assertIn("/kn-accounts/names", read(self.render("accounts-used-backup", n), "kiwi/backup.sh"))
         r = subprocess.run(["sh", script, "nothing"], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.splitlines()[-1].split()[:2]), (2, ["accounts.sh", "setup"]))
 

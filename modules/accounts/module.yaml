@@ -49,6 +49,7 @@ storage:
   bind_mounts:
     - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts/data", type: dir, required: true }
     - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts/signup", type: dir, required: true }
+    - { host: "${DOCKERDIR}/{{ container_prefix }}-accounts/names", type: dir, required: true }
 
 urls:
   - "Accounts: https://{{ id_host }} — people set their password there with the link they were given; kiwi-server accounts makes the accounts"
@@ -81,10 +82,11 @@ nginx:
 
 backup:
   # its database is one file: saved while the service stands still. With it the sign-up page's
-  # folder: the invite codes given out, the requests waiting, its key to Kanidm
+  # folder: the invite codes given out, the requests waiting, its key to Kanidm; and the names of deleted accounts
   frozen:
     containers: ["{{ container_prefix }}-accounts"]
-    paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts/data", "${DOCKERDIR}/{{ container_prefix }}-accounts/signup"]
+    paths: ["${DOCKERDIR}/{{ container_prefix }}-accounts/data", "${DOCKERDIR}/{{ container_prefix }}-accounts/signup",
+            "${DOCKERDIR}/{{ container_prefix }}-accounts/names"]
 
 # images its scripts run: pulled with the stack's images and kept by the prune
 helper_images: ["{{ tools_image }}"]
