@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Control, an image that does not answer goes back:** the control page and the public page carry `kiwi.update.go-back`. Their unit names a kiwi-server release, and that release's image is built anew every Saturday; an update that brought one whose page does not answer went on with it, and the network's control page was away. kiwi-stack puts the image before back and leaves that one alone while the registry has it.
+
 ## 0.219.0 — Fewer questions to the masters
 
 - **Mesh, a master is asked whether it stops only when it does not answer a ping** (kiwi-stack 0.9.86). One question every 10 seconds went into its Pi-hole's log, which keeps 91 days: 48 MB for each machine.
