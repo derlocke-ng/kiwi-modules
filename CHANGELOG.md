@@ -11,8 +11,6 @@
 
 ## 0.220.0 — A backup before a new version; Immich 4 with a way back; a spare control node's app
 
-- **The apps' passwords follow a new seed** (kiwi-server's *Rotate service secrets*): the admin's password in Nextcloud, Immich and Paperless, while it is still the generated one. A password a person gave the admin stays theirs. Also Talk's TURN, signaling and recording secrets, the password of Nextcloud's full text search, and Firefox Sync's database password and server secret. The keys that encrypt data keep their value (2FAuth, Forgejo, the backups), and so do the admin passwords of BTCPay, OpenCloud, Portainer and Unsloth Studio, which are changed in the app.
-- **`rotate:` commands** get the value from before in `$OLD`, and end with 0 only when the new one works in the app. The databases' commands read the new password from their input.
 - **VPN server, a machine that is getting a new WireGuard key stays reachable (vpn-server 1.8.1):** every change of `wg0.conf` put its address back on the first key until the machine sent something, up to 27 seconds for a quiet one. The address stays with the key that has it.
 - **Control, an image that does not answer goes back:** the control page and the public page carry `kiwi.update.go-back`. Their unit names a kiwi-server release, and that release's image is built anew every Saturday; an update that brought one whose page does not answer went on with it, and the network's control page was away. kiwi-stack puts the image before back and leaves that one alone while the registry has it.
 
