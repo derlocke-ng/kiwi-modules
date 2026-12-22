@@ -2927,6 +2927,58 @@ trap 'test_clean' EXIT
         self.assertIn("[Match]\nName=kiwi-mesh-a\n[Link]\nMTUBytes=1360\n[Network]\n", read(net, "50-kiwi-mesh-a.network"))
         self.assertIn("[Match]\nName=kiwi-mesh-b\n[Link]\nMTUBytes=1392\n[Network]\n", read(net, "50-kiwi-mesh-b.network"))
         self.assertNotIn("MTU", read(net, "50-kiwi-mesh-a.netdev"))
+        # systemd-networkd keeps the key and the peer an interface was made with: with another key it is made anew, and
+        # only then (a key alone was written through a pipe, and nobody heard that it changed: 22 Dec 2026)
+        sys = os.path.join(t, "sys")
+        os.makedirs(os.path.join(sys, "kiwi-mesh-a"))
+        os.makedirs(os.path.join(sys, "kiwi-mesh-b"))
+        with open(os.path.join(t, "bin", "ip"), "w") as f:
+            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && echo \"$3\" >> \"%s/deleted\"\nexit 1\n" % t)
+        conf_a = os.path.join(out, "kiwi", "mesh", "a.conf")
+        was = read(out, "kiwi/mesh/a.conf")
+
+        def again(text):
+            open(os.path.join(t, "deleted"), "w").close()
+            with open(conf_a, "w") as f:
+                f.write(text)
+            r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net,
+                                        KIWI_MESH_SYS=sys))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return read(t, "deleted").split()
+        self.assertEqual(again(was), [])                                                    # as it was
+        self.assertEqual(again(was.replace("[Peer]", "MTU = 1300\n[Peer]", 1)), [])         # its .network file alone
+        self.assertEqual(again(re.sub(r"(?m)^PrivateKey = .*$", "PrivateKey = other", was)), ["kiwi-mesh-a"])
+        self.assertEqual(read(net, "kiwi-mesh-a.key"), "other")
+        self.assertEqual(again(re.sub(r"(?m)^PublicKey = .*$", "PublicKey = another", read(out, "kiwi/mesh/a.conf"))), ["kiwi-mesh-a"])
+
+    def test_a_machines_next_key_has_its_address_from_its_first_handshake_on(self):
+        """run.sh of a master with plain WireGuard: a machine with a next key ("# Next = OLD NEW ADDRESS") has its address on
+        the key it shook hands with last; tests/netns/next-key.sh shows it with the kernel."""
+        text = read(ROOT, "modules/vpn-server/run.sh.j2")
+        fn = re.search(r"(?ms)^next\(\) \{.*?^\}$", text).group(0).replace("/run/kiwi-next", "$D/kiwi-next")
+        d = tempfile.mkdtemp(dir=self.tmp)
+        wg = ('wg() { case "$*" in *latest-handshakes) cat "$D/shook" ;; *allowed-ips\\ *) echo "$*" >> "$D/set" ;; '
+              '*allowed-ips) cat "$D/holds" ;; esac; }\n')
+
+        def after(shook, holds, conf="# Next = OLD= NEW= 10.8.0.5/32\n"):
+            for name, body in (("shook", shook), ("holds", holds), ("conf", conf), ("set", "")):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(body)
+            r = subprocess.run(["bash", "-uc", "D=%s; conf=$D/conf\n%s%s\nnext" % (d, wg, fn)], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return read(d, "set").strip(), read(d, "kiwi-next").strip()
+        old, new = "OLD= NEW= 10.8.0.5/32 old", "OLD= NEW= 10.8.0.5/32 new"
+        at_old, at_new = "OLD=\t10.8.0.5/32\nNEW=\t(none)\n", "OLD=\t(none)\nNEW=\t10.8.0.5/32\n"
+        self.assertEqual(after("OLD=\t0\nNEW=\t0\n", at_old), ("", old))            # nobody shook hands yet: the first key's
+        self.assertEqual(after("OLD=\t100\nNEW=\t0\n", at_old), ("", old))
+        self.assertEqual(after("OLD=\t100\nNEW=\t101\n", at_old), ("set wg0 peer NEW= allowed-ips 10.8.0.5/32", new))
+        self.assertEqual(after("OLD=\t100\nNEW=\t101\n", at_new), ("", new))
+        self.assertEqual(after("OLD=\t101\nNEW=\t101\n", at_new), ("", new))       # the same second: it stays where it is
+        self.assertEqual(after("OLD=\t102\nNEW=\t101\n", at_new), ("set wg0 peer OLD= allowed-ips 10.8.0.5/32", old))   # it went back
+        self.assertEqual(after("OLD=\t5\nNEW=\t0\n", "OLD=\t(none)\nNEW=\t(none)\n"), ("set wg0 peer OLD= allowed-ips 10.8.0.5/32", old))
+        self.assertEqual(after("OLD=\t100\n", at_old), ("", ""))                    # the next key is not on wg0: said to nobody
+        self.assertEqual(after("OLD=\t1\nNEW=\t2\n", at_old, conf="[Peer]\n"), ("", ""))
 
     def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
         """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""
