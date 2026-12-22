@@ -174,15 +174,34 @@ lies() { # MOUNT
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
+# The mount point of a disk this folder needs, when /etc/fstab names it and it is not mounted (nofail lets the machine start
+# without it). What lies there then is not the app's data, also when the app has written into the bare folder since
+unmounted() { # PATH
+    local at opts path real
+    path=$(readlink -m -- "$1")
+    while read -r _ at _ opts _; do
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
+        real=$(readlink -m -- "$at")
+        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
+        mountpoint -q "$at" || { printf '%s' "$at"; return 0; }
+    done < <(grep -v '^[[:space:]]*#' /etc/fstab 2>/dev/null)
+    return 1
+}
+
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS
-    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at
+    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone
     read -ra list <<<"$3"
     for m in "${list[@]}"; do
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
         at=$(lies "$m")
+        if [[ ${m:0:1} == / ]] && gone=$(unmounted "${m%%:*}"); then
+            echo "backup: $module: the disk of $gone is not mounted (/etc/fstab names it). Nothing of $module's ${m%%:*} is stored until it is" >&2
+            return 2
+        fi
         if [[ -z $at || -z $(ls -A "$at" 2>/dev/null) ]] && [[ ! -e $DIR/emptied/$module ]]; then
             had "$module" "$kind" "${m##*:}"
             case $? in
