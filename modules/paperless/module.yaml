@@ -99,7 +99,7 @@ fail2ban:
 settings:
   - key: paperless_domain
     label: Host name
-    help: "Empty: paperless.<hostname>. With a public name it answers at paperless-public.<hostname> too, on the VPN."
+    help: "Empty: paperless.<hostname>. With a public name it answers at paperless-public.<hostname> too, on the VPN. Make share links for strangers at the public name."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: admin_password

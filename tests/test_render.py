@@ -4636,6 +4636,14 @@ esac
             self.assertIn("return 301 https://%s.example.org" % word, blocks[word + ".sh3.home"])
         self.assertNotIn("git-public.sh3.home", blocks)                 # one address of its own: only sent on
         self.assertEqual(origins, ["https://paperless-public.sh3.home,http://%s.onion" % ("a" * 56)])
+        # a VPN group's rule for the public name counts here too: refused at one, refused at the other
+        n["node"]["reverse-proxy"]["access"] = {"names": {"paste.example.org": [], "pay.example.org": ["10.8.9.0/24"]},
+                                                "others": ["10.8.7.0/24"]}
+        blocks, _ = nginx_of("public", ".example.org")
+        refused = {b: re.findall(r"deny (10\.8\.[79]\.\S+);", blocks[b]) for b in blocks}
+        for word, want in (("paste", []), ("pay", ["10.8.9.0/24"]), ("paperless", ["10.8.7.0/24"])):
+            self.assertEqual((refused[word + "-public.sh3.home"], refused[word + ".example.org"]), (want, want), word)
+        del n["node"]["reverse-proxy"]["access"]
         # a name inside the network leads there directly already
         for case, end in (("none", ""), ("inside", ".home")):
             blocks, origins = nginx_of(case, end)

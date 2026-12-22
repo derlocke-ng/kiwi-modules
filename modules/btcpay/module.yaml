@@ -106,7 +106,7 @@ settings:
     default: ""
   - key: pay_hostname
     label: Host name
-    help: "Empty: pay.<hostname>. With a public name it answers at pay-public.<hostname> too, on the VPN."
+    help: "Empty: pay.<hostname>. With a public name it answers at pay-public.<hostname> too, on the VPN. Make invoices for strangers at the public name."
     default: ""
   - key: admin_email
     label: Admin email

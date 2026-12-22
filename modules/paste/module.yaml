@@ -67,7 +67,7 @@ backup:
 settings:
   - key: paste_domain
     label: Host name
-    help: "Empty: paste.<hostname>, a name on the VPN, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master passes the name on (TLS passthrough). It then answers at paste-public.<hostname> too, on the VPN. For strangers without a public name: the onion app, onion.services: paste."
+    help: "Empty: paste.<hostname>, a name on the VPN, for people on the VPN. A public name here (paste.example.org, pointing at the master in DNS) opens it to the Internet, with reverse-proxy.public on this machine; on a node the master passes the name on (TLS passthrough). It then answers at paste-public.<hostname> too, on the VPN: a link made there opens on the VPN only. For strangers without a public name: the onion app, onion.services: paste."
     default: ""
     pattern: '[a-z0-9.-]*'
   - key: title

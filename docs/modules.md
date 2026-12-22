@@ -106,7 +106,8 @@ which leads to the machine directly:
 
 `paste.<hostname>` and the like still send the browser on to the public name. Sign in to
 Paperless with the network's accounts at the public name: the accounts app knows that
-address only. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
+address only. A link made at the second name (a paste, an invoice, a shared document) opens
+on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
 name. In your own module it is `vpn_name: NAME` in the `nginx` section.
 
 ## A hub
