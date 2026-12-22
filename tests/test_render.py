@@ -3808,6 +3808,29 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "host")
         self.assertIn("/var/log/kiwi:/var/log/kiwi:ro,z", svc["volumes"])
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-sshd-log.service")))
+        # A start of that unit keeps the log fail2ban reads. It emptied the file each time: every restart of the unit
+        # (kiwi-stack restarted it at every update, 22 Dec 2026) took the failed logins of the last hours from
+        # fail2ban's sight. Emptied only once it is big; what the unit's own lines do, run here on a file of the test's
+        with open(os.path.join(out, "host-units", "kn-sshd-log.service")) as f:
+            pre = [line.split("=", 1)[1] for line in f.read().splitlines() if line.startswith("ExecStartPre=/bin/sh -c ")]
+        self.assertTrue(pre)
+        log = os.path.join(self.tmp, "sshd.log")
+
+        def start():            # (as systemd runs them: $$ is a dollar, %% a percent sign)
+            for line in pre:
+                script = line[len("/bin/sh -c "):].strip()[1:-1].replace("$$", "$").replace("%%", "%").replace("/var/log/kiwi/sshd.log", log)
+                subprocess.run(["sh", "-c", script], check=True)
+        start()
+        self.assertEqual(os.path.getsize(log), 0)                           # none yet: made, for the first line
+        with open(log, "w") as f:
+            f.write("2026-12-22T10:00:00+0100 gate sshd[1]: Failed password for root from 203.0.113.9 port 4 ssh2\n")
+        start()
+        self.assertIn("203.0.113.9", open(log).read())                      # a start keeps what fail2ban reads
+        with open(log, "w") as f:
+            f.write("x" * (6 * 1024 * 1024))
+        ino = os.stat(log).st_ino
+        start()
+        self.assertEqual((os.path.getsize(log), os.stat(log).st_ino), (0, ino))    # grown big: emptied, in place
 
     def test_fail2ban_watches_a_public_masters_sites_in_forward(self):
         m = TestRender.public_hub(self)
