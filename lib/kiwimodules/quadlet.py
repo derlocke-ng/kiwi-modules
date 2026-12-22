@@ -28,6 +28,8 @@ KNOWN_SERVICE_KEYS = {
     # folders on the host it binds that have to be there before it starts, made then (each start, so also after a
     # reboot for a folder in the machine's memory, /dev/shm); docker makes a missing bind folder by itself
     "x-kiwi-host-dirs",
+    # units of the machine that run before it (a part's own script): podman starts them first; docker's containers do not wait
+    "x-kiwi-after",
 }
 
 
@@ -149,6 +151,8 @@ def container_unit(service, body, networks, services, secrets=(), env_file=None,
         if d in services and d not in requires:
             unit.append("After=%s" % _unit_name(d))
             unit.append("Wants=%s" % _unit_name(d))
+    for u in body.get("x-kiwi-after") or []:
+        unit += ["After=%s" % u, "Wants=%s" % u]
     # It lives in r's network namespace, which goes when r does: stopped, crashed or replaced by an
     # update. Bound, it goes too, and r's start brings it back into the new namespace (Requires let
     # it run on, cut off, or left it stopped when r came back).

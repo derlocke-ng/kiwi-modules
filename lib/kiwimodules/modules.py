@@ -19,6 +19,7 @@ import hashlib
 import os
 import re
 import shlex
+import zlib
 
 import yaml
 
@@ -235,6 +236,14 @@ LISTEN_SETTING = {
             "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
+THROUGH_VPN_SETTING = {
+    "key": "through_vpn", "group": "Advanced", "type": "bool", "label": "Through the VPN",
+    "help": "What this app opens on the Internet leaves through this machine's VPN client. While the VPN is down, it has no Internet.",
+    "default": False,
+}
+# the network's own parts, those on the machine's own network, and those that are always in the VPN client's
+NOT_THROUGH_VPN = ("vpn-client", "vpn-server", "reverse-proxy", "dns", "dhcp-relay", "vip", "netboot", "turn", "fail2ban", "tang",
+                   "tor", "onion", "btcpay", "downloader", "gateway", "control")
 
 class Module:
     def __init__(self, path, source=None):
@@ -277,6 +286,8 @@ class Module:
         if self.templates.get("compose") and not any(s.key == "listen" for s in self.settings):
             # every module that publishes ports: only at one address of the machine, a VLAN's say
             self.settings += load_settings("modules/%s" % self.name, [LISTEN_SETTING])
+        if self.templates.get("compose") and self.name not in NOT_THROUGH_VPN and not any(s.key == "through_vpn" for s in self.settings):
+            self.settings += load_settings("modules/%s" % self.name, [THROUGH_VPN_SETTING])
         # its sign-in with the network's accounts (OpenID Connect), when it has one: where it is,
         # where the accounts send people back to, and the settings it takes the client in
         acc = meta.get("accounts")
@@ -911,6 +922,7 @@ class Renderer:
         self.check_ports(services)
         self.check_listen_ports(spec, ordered, base, services, module_services)
         self.add_host_names(spec, base, services)
+        base["through_vpn_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
         # containers inside the VPN client's network namespace must be restarted
         # with it (kiwi-stack vpn-restart), or they keep a namespace that is gone
         vpn = "service:%s-vpn-client" % base["container_prefix"]
@@ -937,6 +949,43 @@ class Renderer:
             for s in self.ms.get(name).settings:
                 if s.type == "secret" and cfg.get(s.key):
                     out.add(str(cfg[s.key]))
+        return out
+
+    def through_vpn(self, spec, ordered, base, services, module_services):
+        """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
+        those addresses into the VPN client (the vpn-client module's through-vpn.sh). Names, ports and the way in stay as
+        they are. Returns the addresses."""
+        prefix, network = base["container_prefix"], base["network_name"]
+        net = _subnet(spec.docker_subnet)
+        taken = {str(net.network_address + n) for n in (0, 1)} | {str(net.broadcast_address)} | set(base["container_ips"].values())
+        on = lambda body: isinstance(body.get("networks"), dict) and network in body["networks"]
+        taken |= {str((b["networks"][network] or {}).get("ipv4_address")) for b in services.values() if on(b or {})}
+        free = [str(ip) for ip in list(net.subnets(prefixlen_diff=2))[3]] if net.prefixlen < 29 else []    # above the dynamic range
+        out = []
+        for name in ordered:
+            if not self.module_context(spec, ordered, base, name).get("through_vpn"):
+                continue
+            if "vpn-client" not in ordered:
+                raise KiwiError("%s: %s: through_vpn needs the VPN client (vpn-client) on this machine" % (spec.hostname, name))
+            for svc in module_services.get(name, []):
+                body = services[svc] or {}
+                mode = str(body.get("network_mode") or "")
+                if mode in ("none", "service:%s-vpn-client" % prefix) or mode.split(":", 1)[-1] in module_services[name]:
+                    continue            # no network, in the VPN client's already, or in that of another container of the app
+                if mode or not on(body):
+                    raise KiwiError("%s: %s: through_vpn: %s is not on the stack's network, so its traffic cannot be sent "
+                                    "through the VPN client" % (spec.hostname, name, svc))
+                cfg = body["networks"][network] = dict(body["networks"][network] or {})
+                if not cfg.get("ipv4_address"):
+                    # by its name, so that another app moves no address
+                    left = [ip for ip in free if ip not in taken]
+                    if not left:
+                        raise KiwiError("docker_subnet %s has no room for a fixed address of %s (through_vpn) — use a /24" % (net, svc))
+                    at = zlib.crc32(svc.encode()) % len(free)
+                    cfg["ipv4_address"] = next(ip for ip in free[at:] + free[:at] if ip not in taken)
+                    taken.add(cfg["ipv4_address"])
+                out.append(cfg["ipv4_address"])
+                body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
         return out
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):

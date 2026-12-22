@@ -9,6 +9,7 @@ import contextlib
 import difflib
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import shlex
@@ -3090,6 +3091,95 @@ trap 'test_clean' EXIT
             code = cli.main(["render", self.write("gw-none", node), "-o", os.path.join(self.tmp, "gw-none.bundle")])
         self.assertEqual(code, 1)
         self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", err.getvalue())
+
+    def test_an_app_goes_through_the_vpn(self):
+        """Backlog 42: through_vpn, a setting every app has. Its containers keep their network, names and ports; the machine
+        sends what they open on the Internet into the VPN client."""
+        def machine_of(modules, **settings):
+            m = json.loads(json.dumps(SH3))
+            m["node"] = {k: v for k, v in m["node"].items() if k in ("reverse-proxy", "vpn_ip")}
+            m["node"].update(modules=modules, **settings)
+            return m
+        off = self.render("vpn-off", machine_of(["vpn-client", "reverse-proxy", "firefox-sync", "git"]))
+        self.assertFalse(os.path.exists(os.path.join(off, "kiwi", "through-vpn.sh")))
+        out = self.render("vpn-on", machine_of(["vpn-client", "reverse-proxy", "firefox-sync", "git"], **{"firefox-sync": {"through_vpn": True}}))
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        ip = {n: (b.get("networks") or {}).get("knet-node", {}).get("ipv4_address") for n, b in services.items()}
+        before = {n: (b.get("networks") or {}).get("knet-node", {}).get("ipv4_address")
+                  for n, b in yaml.safe_load(read(off, "docker-compose.yml"))["services"].items()}
+        self.assertEqual(ip["kn-ffsync"], before["kn-ffsync"])
+        self.assertIsNone(before["kn-ffsync-db"])
+        self.assertIn(ipaddress.ip_address(ip["kn-ffsync-db"]), ipaddress.ip_network("172.128.0.192/26"))
+        self.assertEqual({n: v for n, v in ip.items() if n != "kn-ffsync-db"}, {n: v for n, v in before.items() if n != "kn-ffsync-db"})
+        script = read(out, "kiwi/through-vpn.sh")
+        self.assertIn("APPS=(%s %s)" % (ip["kn-ffsync"], ip["kn-ffsync-db"]), script)
+        self.assertIn('VPN_CLIENT="172.128.0.2"', script)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        unit = read(out, "quadlets/kn-ffsync.container")
+        self.assertIn("After=kn-through-vpn.service\nWants=kn-through-vpn.service\n", unit)
+        self.assertNotIn("through-vpn", read(out, "quadlets/kn-git.container"))
+        self.assertIn("Before=kiwi-stack.service\n", read(out, "host-units/kn-through-vpn.service"))
+
+    def test_through_the_vpn_run_twice_changes_nothing(self):
+        """The script against an ip and an iptables that remember, and answer as the real ones do (a VM, 22 Dec 2026: the second
+        run did not see its own rules, and the unit failed over and over)."""
+        m = json.loads(json.dumps(SH3))
+        m["node"] = {"modules": ["vpn-client", "reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25",
+                     "reverse-proxy": m["node"]["reverse-proxy"], "firefox-sync": {"through_vpn": True}}
+        script = read(self.render("vpn-twice", m), "kiwi/through-vpn.sh")
+        box = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, box)
+        fake = {"ip": """#!/bin/bash
+echo "ip $*" >> "$BOX/log"; touch "$BOX/rules" "$BOX/routes"
+case "$1 $2" in
+    "rule show") sed -n "s/^$4 /$4:\\t/p" "$BOX/rules" ;;
+    "rule add") l="$4 ${*:5}"; ! grep -qxF "$l" "$BOX/rules" || { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$l" >> "$BOX/rules" ;;
+    "rule del") grep -q "^$4 ${*:5}" "$BOX/rules" || exit 2; sed -i "0,\\|^$4 ${*:5}|{//d}" "$BOX/rules" ;;
+    "route show") sed 's/$/ /' "$BOX/routes" ;;
+    "route add") l="${*:5}"; ! grep -qxF "$l" "$BOX/routes" || { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$l" >> "$BOX/routes" ;;
+    "route flush") : > "$BOX/routes" ;;
+esac
+""", "iptables": """#!/bin/bash
+touch "$BOX/fw"; shift; a=(); for x; do case $x in -C|-I|-D) op=$x ;; *) a+=("$x") ;; esac; done
+case ${op:-} in -C) grep -qxF -- "${a[*]}" "$BOX/fw" ;; -I) echo "${a[*]}" >> "$BOX/fw" ;; -D) grep -vxF -- "${a[*]}" "$BOX/fw" > "$BOX/fw2"; mv "$BOX/fw2" "$BOX/fw" ;; esac
+""", "systemctl": """#!/bin/bash
+echo "$ENABLED"
+"""}
+        for name, text in fake.items():
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(box, name), 0o755)
+
+        def run(verb, enabled="enabled", script=script):
+            r = subprocess.run(["bash", "-c", script, "through-vpn.sh", verb], capture_output=True, text=True,
+                               env=dict(os.environ, BOX=box, ENABLED=enabled, PATH=box + ":" + os.environ["PATH"]))
+            self.assertEqual((r.returncode, r.stderr), (0, ""), verb)
+            return tuple(read(box, f) for f in ("rules", "routes", "fw"))
+        first = run("start")
+        rules = first[0].splitlines()
+        self.assertEqual([r.split()[2] for r in rules if r.startswith("32650 ")], re.search(r"APPS=\((.*)\)", script).group(1).split())
+        self.assertEqual(first[1].splitlines()[0], "unreachable default metric 4000")
+        self.assertIn("throw 172.128.0.0/24", first[1])
+        self.assertEqual(run("start"), first)
+        self.assertEqual(run("stop"), first)                                # with the stack: it stays closed
+        # an app that goes leaves no rule behind; switched off (the unit is disabled), nothing is left
+        one = re.sub(r"APPS=\((\S+) .*\)", r"APPS=(\1)", script)
+        self.assertEqual(sum(r.startswith("32650 ") for r in run("start", script=one)[0].splitlines()), 1)
+        self.assertEqual(run("stop", "disabled"), ("", "", ""))
+
+    def test_through_the_vpn_needs_a_vpn_client(self):
+        from kiwimodules import modules
+        ms = modules.discover()
+        has = {n for n, m in ms.modules.items() if any(s.key == "through_vpn" for s in m.settings)}
+        self.assertLessEqual({"cloud", "git", "immich", "games", "vault", "hub"}, has)
+        self.assertFalse(has & set(modules.NOT_THROUGH_VPN))
+        m = json.loads(json.dumps(SH3))
+        m["node"] = {"modules": ["reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25", "reverse-proxy": m["node"]["reverse-proxy"],
+                     "firefox-sync": {"through_vpn": True}}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["render", self.write("vpn-none", m), "-o", os.path.join(self.tmp, "vpn-none.bundle")]), 1)
+        self.assertIn("firefox-sync: through_vpn needs the VPN client (vpn-client) on this machine", err.getvalue())
 
     def test_an_exec_health_check_needs_no_shell(self):
         def health(test):
