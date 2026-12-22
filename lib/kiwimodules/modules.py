@@ -600,12 +600,16 @@ class Bundle:
         self.ready = []            # the parts kept ready for another machine (StackSpec.ready)
         self.leased_parts = {}     # {part: [its services]} of the parts that run only with a permission (StackSpec.leased)
         self.ready_services = []   # their containers: made, not started
+        self.module_files = {}     # module -> the files it renders
+        self.module_units = {}     # module -> its host units
 
-    def add_file(self, rel, content, mode=0o644):
+    def add_file(self, rel, content, mode=0o644, module=""):
         rel = rel.strip("/")
         if rel in self.files:
             raise KiwiError("two modules want to write %s" % rel)
         self.files[rel] = (content, mode)
+        if module:
+            self.module_files.setdefault(module, []).append(rel)
 
     def add_dir(self, path):
         if path and path not in self.dirs:
@@ -902,6 +906,7 @@ class Renderer:
     def render_compose(self, spec, ordered, base, bundle, ready=()):
         services, volumes, networks = {}, {}, {}
         module_services = {}
+        owners = {}         # service -> its module
         for name in ordered:
             mod = self.ms.get(name)
             text = mod.template("compose")
@@ -918,8 +923,8 @@ class Renderer:
                 self.bind_ports(name, listen, doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
-                    raise KiwiError("service %s is defined by two modules" % svc)
-                services[svc] = body
+                    raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
+                services[svc], owners[svc] = body, name
                 if name in ready:               # made, not started: `up` leaves a service of a profile alone
                     body = services[svc] = dict(body or {}, profiles=[READY])
                     bundle.ready_services.append(svc)
@@ -1333,8 +1338,9 @@ class Renderer:
                 bundle.compose, "Kiwi Server stack on %s (%s)" % (spec.hostname, ", ".join(ordered)),
                 secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"),
                 mesh_via=base["mesh_via"] if spec.mesh_subnet else "")
+            whose = {"kiwi/env/%s.env" % svc: m for m, svcs in bundle.module_services.items() for svc in svcs}
             for rel, text in envs.items():
-                bundle.add_file(rel, text, 0o600)
+                bundle.add_file(rel, text, 0o600, whose.get(rel, ""))
 
         for name in ordered:
             mod = self.ms.get(name)
@@ -1359,15 +1365,16 @@ class Renderer:
                     if unit in bundle.units:
                         raise KiwiError("two modules want to install the host unit %s" % unit)
                     bundle.units[unit] = text
+                    bundle.module_units.setdefault(name, []).append(unit)
                     continue
                 rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), fctx, where)
-                bundle.add_file(rel, text, int(out.get("mode", 0o644)))
+                bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
                 if name == "reverse-proxy" and key == "nginx" and ready_proxy:
                     text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
                                             "modules/%s/%s" % (name, fname))
-                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)))
+                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go
             for s in mod.settings:
                 if s.type != "file":
@@ -1383,7 +1390,7 @@ class Renderer:
                 if out.get("when") and not ctx.get(str(out["when"])):
                     continue
                 bundle.add_file(self.expand(out["path"], ctx, "modules/%s/module.yaml outputs.%s" % (name, s.key)),
-                                data, int(out.get("mode", 0o600)))
+                                data, int(out.get("mode", 0o600)), name)
             # directories, ports, host integration
             for bm in mod.bind_mounts:
                 if bm.get("each"):      # one directory per value of a list or map setting
