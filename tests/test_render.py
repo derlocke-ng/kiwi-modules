@@ -1119,6 +1119,9 @@ class TestRender(unittest.TestCase):
         self.assertIn("min-port=49160", conf)
         self.assertIn("max-port=49200", conf)
         self.assertNotIn("external-ip", conf)
+        # a session gets what a call needs, no more (3 Mbit/s each way); all of them: no limit unless one is set
+        self.assertIn("max-bps=375000\n", conf)
+        self.assertNotIn("bps-capacity", conf)
         # never a way into the machine's own networks: the private ranges, the mesh, and the stack's own network
         for r in ("10.0.0.0-10.255.255.255", "127.0.0.0-127.255.255.255", "172.16.0.0-172.31.255.255",
                   "192.168.0.0-192.168.255.255", "100.64.0.0-100.127.255.255", "172.64.0.0-172.64.0.255"):
@@ -1136,10 +1139,12 @@ class TestRender(unittest.TestCase):
         self.assertIn("HUB_ICE_CREDENTIAL=" + password, read(out, "kiwi/env/km-hub.env"))
         # a name of its own, behind a router, other ports
         out = self.render("turn2", self.turn_hub(turn_domain="turn.example.org", external_ip="203.0.113.7", port=3479,
-                                                 relay_ports="50000-50100", username="calls"))
+                                                 relay_ports="50000-50100", username="calls", session_kbps=2000, total_mbps=50))
         conf = read(out, "km-turn/turnserver.conf")
         self.assertIn("external-ip=203.0.113.7", conf)
         self.assertIn("realm=turn.example.org", conf)
+        self.assertIn("max-bps=250000\n", conf)
+        self.assertIn("bps-capacity=6250000\n", conf)
         self.assertIn("listening-port=3479", conf)
         self.assertIn("min-port=50000", conf)
         self.assertRegex(conf, r"(?m)^user=calls:\S+$")
