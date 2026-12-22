@@ -50,7 +50,7 @@ MACHINES = {
              "role": "master", "master": {
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
+                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
                  "dns": {"pihole_password": "golden-pihole-master"}, "reverse-proxy": dict(TLS)},
              "seed": "secrets/seed"},
     "m1": {"name": "m1", "domain": "home", "role": "node", "node": {
@@ -66,7 +66,7 @@ MACHINES = {
                  "modules": ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"],
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_host": "vpn.example.org"}, "reverse-proxy": dict(TLS),
+                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org"}, "reverse-proxy": dict(TLS),
                  "nostr-relay": {"relay_name": "Golden relay"},
                  "hub": {"public_relays": ["wss://nos.lol"], "public_mounts": ["uplink"], "account_mounts": ["tradingpost"],
                          "space_relays": ["outpost=wss://relay.hub1.home"]}},
