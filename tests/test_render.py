@@ -2438,7 +2438,8 @@ trap 'test_clean' EXIT
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
+                    '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)
@@ -2488,11 +2489,12 @@ trap 'test_clean' EXIT
         self.assertNotIn(" sync ", calls)
         self.assertIn("/quince.home/**", calls)
         self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
-        # another repository under a name the copy has (a machine installed anew began an empty one): left out
+        # another repository under a name the copy has (a machine installed anew began an empty one): left out, and said
         with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
             f.write("new")
         r, calls = nightly()
-        self.assertIn("not brought to the copy: quince.home", r.stdout)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("NOT in the copy: the backups of quince.home", r.stdout)
         self.assertIn("/quince.home/**", calls)
         # while one comes back (the lock), tonight's copy waits
         import fcntl
