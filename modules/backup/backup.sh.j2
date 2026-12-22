@@ -5,6 +5,7 @@
 # backup: block of its module.yaml; what its `before:` says runs first (a database's dump).
 #   kiwi-stack backup [--new]       one run now (kn-backup.timer does it at {{ at }}); --new: a
 #                                   rebuilt machine starts a history of its own instead of restoring
+#   kiwi/backup.sh backup MODULE... these modules only: before an apply brings one of them a new version (kiwi-stack)
 #   kiwi-stack snapshots [MODULE...]           what is stored, server by server
 #   kiwi-stack restore [--at TIME] MODULE...    put the freshest copy back, from whichever server
 #                                   has it, or the freshest made at or before TIME ("2026-11-10
@@ -295,7 +296,7 @@ backup_to() { # every module to $TARGET
         echo "backup: $at: failed: ${failed[*]}" >&2
         return 1
     fi
-    date -u +%FT%TZ > "$DIR/last-success.$at"
+    [[ -n ${some[*]:-} ]] || date -u +%FT%TZ > "$DIR/last-success.$at"
     echo "backup: ${MODULES[*]} stored at $at"
 }
 
@@ -312,7 +313,8 @@ backup() { # to each server in turn: one that fails costs only its own copy
         TARGET=$t
         backup_to || rc=1
     done
-    (( rc == 0 )) && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
+    # (some modules only: the day's run is still to come)
+    (( rc == 0 )) && [[ -z ${some[*]:-} ]] && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
     return "$rc"
 }
 
@@ -1127,6 +1129,13 @@ case "${1:-}" in
                     mine || exit 1                          # (some of it is still to come: held says what)
                 fi
                 mine || touch "$DIR/own-history" || exit 1
+                some=()
+                for m in "${@:2}"; do
+                    [[ $m != --new ]] || continue
+                    [[ -v "BULK[$m]" ]] || { echo "backup: $m keeps nothing here that is backed up (${MODULES[*]})" >&2; exit 1; }
+                    some+=("$m")
+                done
+                [[ -z ${some[*]:-} ]] || MODULES=("${some[@]}")
                 backup ;;
     snapshots)  shift; snapshots "$@" ;;
     test-due)   test_due ;;

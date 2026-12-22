@@ -254,6 +254,23 @@ class BackupRuns(unittest.TestCase):
         shutil.rmtree(os.path.join(self.fake, "servers", server), ignore_errors=True)
         os.rename(os.path.join(self.tmp, server), os.path.join(self.fake, "servers", server))
 
+    def test_one_app_alone_before_its_new_version(self):
+        """kiwi-stack asks for it before an apply brings an app another image (Immich 3 to 4: its data goes one way)."""
+        self.machine().put("one")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        day = os.path.join(self.docker, "kiwi", "backup", "last-success")
+        os.utime(day, (1, 1))
+        self.put("two")
+        self.assertEqual(self.run_it("backup", "vault"), 0, self.said)
+        self.assertIn("backup: vault stored at one.home", self.said)
+        self.assertEqual(os.stat(day).st_mtime, 1)              # the day's run is still to come
+        self.put("three")
+        self.assertEqual(self.run_it("restore", "vault", "paperless"), 0, self.said)
+        self.assertEqual({(m, self.read(k, m)) for (k, m), v in self.parts.items() if k in ("FROZEN", "BULK") and v},
+                         {("vault", "two"), ("paperless", "one")})
+        self.assertNotEqual(self.run_it("backup", "vault", "chess"), 0)
+        self.assertIn("chess keeps nothing here", self.said)
+
     def test_a_rebuilt_machine_waits_for_its_backups_however_often_it_is_asked(self):
         """Its backup server was rebuilt too and has nothing yet: the unit's condition wrote down that it waits, and the backup
         right after, a process of its own, took that for "restore now", found nothing, called it done and stored the empty apps."""
