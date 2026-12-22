@@ -487,12 +487,16 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
 # An app whose restore broke off has half of its data: it stays down until a restore went through, or a person says otherwise
 # (start-anyway). Started on that, a Nextcloud tells every computer that the rest was deleted, and they delete it too.
 # So it is marked before the first file is touched (a power cut in the middle leaves the mark), and where the mark cannot be
-# written, nothing is restored. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
+# written, nothing is restored. An app that was moving here has the machine its backups are of beside it, in .MODULE.from
+# (kiwi-server restores it from there again: this machine's own copy of it, from before, is an older one).
+# not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
 # unit is started by nobody.
 keep_down() { # MODULE
-    local s list f=$DIR/not-back/$1
+    local s list f=$DIR/not-back/$1 from=$DIR/not-back/.$1.from
     read -ra list <<<"${SERVICES[$1]}"
-    { mkdir -p "$DIR/not-back" && printf '%s\n' "${list[@]}" > "$f" && [[ -s $f ]] && sync "$f"; } || { rm -f "$f"; return 1; }
+    { mkdir -p "$DIR/not-back" && rm -f "$from" \
+        && { [[ $REPO_HOST == "$HOST" ]] || { printf '%s\n' "$REPO_HOST" > "$from" && [[ -s $from ]] && sync "$from"; }; } \
+        && printf '%s\n' "${list[@]}" > "$f" && [[ -s $f ]] && sync "$f"; } || { rm -f "$f" "$from"; return 1; }
 {% if runtime == 'podman' %}
     for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { let_up "$1"; return 1; }; done
 {% endif %}
@@ -504,7 +508,7 @@ let_up() { # MODULE: may start again
 {% if runtime == 'podman' %}
     for s in $(cat "$DIR/not-back/$1") ${SERVICES[$1]:-}; do systemctl unmask "$s.service" >/dev/null 2>&1; done
 {% endif %}
-    rm -f "$DIR/not-back/$1"
+    rm -f "$DIR/not-back/$1" "$DIR/not-back/.$1.from"
 }
 
 # Everything of the stack up again, a container in another's network included. Not `kiwi-stack
@@ -751,6 +755,10 @@ restore_all() { # every module this machine may restore; not one whose data came
         [[ -z ${NO_RESTORE[$m]} ]] || continue
         if over "$m"; then
             echo "backup: $m is left as it is: its data here is newer than its last backup (by hand: kiwi-stack restore $m)"
+            continue
+        fi
+        if [[ -s $DIR/not-back/.$m.from ]]; then
+            echo "backup: $m stays down: it was moving here, and its data is on $(head -n 1 "$DIR/not-back/.$m.from") (restore it from there, in Kiwi Server or on the control page)"
             continue
         fi
         came_back "$m" || list+=("$m")
