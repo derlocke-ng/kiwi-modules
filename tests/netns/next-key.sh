@@ -33,12 +33,13 @@ machine() {     # first|next: the machine's tunnel with that key, made anew
     ip -n machine link del wg0 2>/dev/null
     ip -n machine link add wg0 type wireguard
     ip netns exec machine wg set wg0 private-key "$w/$1" peer "$(pub server)" preshared-key "$w/$([ "$1" = first ] && echo psk1 || echo psk2)" \
-        endpoint 192.0.2.1:51820 allowed-ips 10.8.0.0/16 persistent-keepalive 1
+        endpoint 192.0.2.1:51820 allowed-ips 10.8.0.0/16 persistent-keepalive 25
     ip -n machine addr add 10.8.0.5/32 dev wg0; ip -n machine link set wg0 up; ip -n machine route add 10.8.0.0/16 dev wg0; }
 gets_in() {     # SECONDS: does the master answer the machine within them
     local end=$(($(date +%s) + $1)); while [ "$(date +%s)" -le "$end" ]; do ip netns exec machine ping -c 1 -W 1 10.8.0.1 >/dev/null 2>&1 && return 0; done; return 1; }
 t() { local want=$1 what=$2 got; shift 2; if "$@"; then got=yes; else got=no; fi
     [ "$got" = "$want" ] && echo "ok    $what: $got" || { echo "FAIL  $what: $got"; tail -5 "$w/log"; bad=1; }; }
+reached() { ping -c 1 -W 1 10.8.0.5 >/dev/null 2>&1; }
 holder() { [ "$(awk '{print $4}' /run/kiwi-next 2>/dev/null)" = "$1" ]; }
 loaded() { sleep 11; }      # run.sh looks every 10 s, every 2 s while a machine has a next key
 
@@ -54,6 +55,8 @@ sleep 2; t yes "the next key has the address" holder new
 conf both other; sleep 4
 t yes "another peer added: the next key works on" gets_in 3
 t yes "another peer added: the next key has the address" holder new
+sleep 5; conf both; sleep 3     # (the machine sends nothing now: its keepalive is due after 25 s)
+t yes "wg0.conf changed while the machine is quiet: the master reaches it" reached
 kill "$server"; wait "$server"; server
 # (a machine shakes hands anew when nothing answered for 15 s)
 t yes "the master started again: the next key works" gets_in 30

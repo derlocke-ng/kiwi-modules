@@ -619,6 +619,19 @@ class TestRender(unittest.TestCase):
             with open(os.path.join(self.render(name + "-again", data), "stack.sh")) as f:
                 self.assertIn("KS_SEED_FROM='0123456789ab'", f.read())
 
+    def test_a_bundle_says_what_is_each_apps(self):
+        """An app whose backup fails stays as it is while the rest of an apply goes on (kiwi-stack): which containers, files and
+        host units are its own. Every file of the bundle but the shared ones is somebody's, and nobody else's."""
+        for name, data in MACHINES.items():
+            out = self.render("apps-" + name, data)
+            said = read(out, "stack.sh")
+            said = {k: re.findall(r"'([^']*)'", v) for k, v in re.findall(r"^KS_STACK_([A-Z]+)=\((.*)\)$", said, re.M)}
+            apps = {x.split("|")[0]: [y.split() for y in x.split("|")[1:]] for x in said["APPS"]}
+            self.assertEqual(sorted(s for a in apps.values() for s in a[0]), sorted(said["SERVICES"]), name)
+            self.assertEqual(sorted(f for a in apps.values() for f in a[1]),
+                             sorted({f.rsplit(":", 1)[0] for f in said["FILES"]} - {"docker-compose.yml", "kiwi/ca/kiwiCA.crt"}), name)
+            self.assertEqual(sorted(u for a in apps.values() for u in a[2]), sorted(said["UNITS"]), name)
+
     def test_every_preset_renders_a_bundle_kiwi_stack_takes(self):
         for name, data in MACHINES.items():
             out = self.render(name, data)
@@ -2234,7 +2247,8 @@ trap 'test_clean' EXIT
         self.assertNotIn("test-running", out)
         self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
         # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
-        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
+        # (the stand-in for systemctl stops nothing, so the lock is free when its holder ends: after 3 s here, not 30)
+        rc, out, err, _l, d = self.restore_test(hold.replace("sleep 30", "sleep 3") + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
         self.assertIn("got-lock", out, err)
         self.assertIn("systemctl stop kn-backup-test.service", read(d, "log"))
         # one started by hand is not stopped: the backup waits for it, and says why it does not run when it does not end
@@ -2989,7 +3003,8 @@ trap 'test_clean' EXIT
             with open(os.path.join(d, "conf"), "w") as f:
                 f.write(conf)
             body = "D=%s; conf=$D/conf; holder=%s\n%s%s\n" % (d, holder, wg, fn)
-            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look for look in each)
+            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look if look != "conf" else "holder=OLD=\n"
+                            for look in each)
             r = subprocess.run(["bash", "-uc", body], capture_output=True, text=True)
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             return [x.strip().rpartition(" ")[2] for x in r.stdout.split("-\n")[:-1]]
@@ -2999,6 +3014,9 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
         self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
         self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
+        # a changed wg0.conf (wg syncconf) puts the address back on the first key: the machine keeps the one it had, also a quiet one
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), "conf", (50, 9, 100, 101)), ["old", "new", "new", "new"])
+        self.assertEqual(looks((50, 9, 100, 101), "conf", (60, 9, 102, 101), "conf", (60, 9, 102, 101)), ["new", "old", "old"])
         self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
         self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
         self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
@@ -3153,6 +3171,16 @@ trap 'test_clean' EXIT
         self.assertEqual(health(["CMD", "/usr/bin/coolwsd", "--probe"]), ['HealthCmd=["/usr/bin/coolwsd","--probe"]'])
         self.assertEqual(health(["CMD-SHELL", "/healthcheck.sh"]), ["HealthCmd=/healthcheck.sh"])
         self.assertEqual(health("/healthcheck.sh"), ["HealthCmd=/healthcheck.sh"])
+        # with quotes inside as a list: as text, podman 5.4 (Debian 13) kept the backslashes and the check failed every time
+        self.assertEqual(health(["CMD-SHELL", 'x -c "a b" || exit 1']), ['HealthCmd=["/bin/sh","-c","x -c \\"a b\\" || exit 1"]'])
+
+    def test_systemd_waits_as_long_as_the_container_may_take_to_stop(self):
+        """Nextcloud's database dumps itself when it stops (1800 s): systemd killed it after its own 90."""
+        unit, _env = quadlet.container_unit("s", {"image": "x", "stop_grace_period": "1800s"}, {}, {"s": {}})
+        self.assertIn("StopTimeout=1800\n", unit)
+        self.assertIn("TimeoutStopSec=1815\n", unit)
+        unit, _env = quadlet.container_unit("s", {"image": "x"}, {}, {"s": {}})
+        self.assertNotIn("TimeoutStopSec", unit)
 
     def test_a_node_cannot_carry_a_hub(self):
         for modules in (["vpn-client", "reverse-proxy", "hub"], ["vpn-client", "reverse-proxy", "nostr-relay"]):
@@ -4159,6 +4187,58 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(said("inside-5", ("accounts-public", "accounts"), public), "")
         for name, host in (("inside-6", ""), ("inside-7", "id.sh3.home")):
             self.assertIn("a public name", said(name, ("accounts-public",), accounts_hostname=host))
+    def test_the_control_pages_sign_in_takes_its_three_groups(self):
+        """kiwi-server's roles (admins, operators, viewers): its control page's sign-in lets the members of all three in,
+        and the two new groups are there to be picked. The stand-in answers for the groups it was told to have."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        sh = read(self.render("accounts-roles", n), "kiwi/accounts.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts", "data"))
+        fake, log = os.path.join(base, "podman"), os.path.join(base, "log")
+        with open(os.path.join(base, "groups"), "w") as f:
+            f.write("admins\ncomputers\ntech\nkiwi_not_admin\n")
+        with open(fake, "w") as f:
+            f.write('''#!/bin/bash
+B=%s
+case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
+s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
+case $a in
+    "group create "*) echo "${a##* }" >> $B/groups ;;
+    "group get "*) grep -qx "${a##* }" $B/groups && echo "name: ${a##* }" ;;
+    "system oauth2 show-basic-secret "*) echo secret ;;
+esac
+''' % base)
+        os.chmod(fake, 0o755)
+        script = os.path.join(base, "accounts.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, sh).replace("/home/user/docker", base))
+
+        def run(*words, rc=0):
+            open(log, "w").close()
+            r = subprocess.run(["sh", script, *words], capture_output=True, text=True)
+            self.assertEqual(r.returncode, rc, r.stderr)
+            return open(log).read().splitlines(), r
+        said, _r = run("list")                                  # the rules for everyone, once: the two groups are made
+        self.assertEqual([x for x in said if x.startswith("group create ")], ["group create operators", "group create viewers"])
+        self.assertEqual([x for x in run("list")[0] if x.startswith("group create ")], [])
+        page = ("oauth", "control-page-sh3", "Control page on sh3", "https://control.sh3.home", "https://control.sh3.home/login/back", "--pkce")
+        said, r = run(*page, "--group", "admins,operators,viewers")
+        maps = [x for x in said if "scope-map" in x]
+        self.assertEqual(maps, ["system oauth2 delete-scope-map control-page-sh3 idm_all_persons"] + [
+            "system oauth2 update-scope-map control-page-sh3 %s openid email profile groups" % g for g in ("admins", "operators", "viewers")])
+        self.assertIn('"client": "control-page-sh3"', r.stdout)
+        # one group, as the game page's; none: everyone
+        said, _r = run("oauth", "control-sh3", "Game page", "https://play.sh3.home", "https://play.sh3.home/back", "--group", "games")
+        self.assertEqual([x for x in said if "update-scope-map" in x], ["system oauth2 update-scope-map control-sh3 games openid email profile groups"])
+        self.assertIn("group create games", said)
+        said, _r = run("oauth", "git-sh3", "Forgejo", "https://git.sh3.home", "https://git.sh3.home/cb")
+        self.assertEqual([x for x in said if "update-scope-map" in x], ["system oauth2 update-scope-map git-sh3 idm_all_persons openid email profile groups"])
+        # a group that is no name, or none after --group: refused, and nobody is let in by it
+        for words in (("--group", "admins,Bad Name"), ("--group",), ("--group", "admins,idm admins")):
+            said, r = run(*page, *words, rc=2)
+            self.assertEqual([x for x in said if "scope-map" in x], [], words)
 
     def test_who_leaves_the_admins_is_told_so_to_immich(self):
         """The security scan of 20 Dec 2026: Immich changes a role only when the sign-in names one. The stand-in answers as
@@ -4225,13 +4305,13 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
 
-        def setup_of(settings, group, stuck=False):
+        def setup_of(settings, group, stuck=False, down=False, app="accounts"):
             """What `accounts.sh setup` tells a Kanidm whose rule has these members."""
-            n["node"]["accounts"] = settings
+            n["node"][app] = settings
             base = tempfile.mkdtemp(dir=self.tmp)
-            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/accounts.sh")
-            os.makedirs(os.path.join(base, "kn-accounts", "data")); os.makedirs(os.path.join(base, "kn-accounts", "signup"))
-            with open(os.path.join(base, "kn-accounts", "signup", "token"), "w") as f:
+            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/%s.sh" % app)
+            os.makedirs(os.path.join(base, "kn-" + app, "data")); os.makedirs(os.path.join(base, "kn-" + app, "signup"))
+            with open(os.path.join(base, "kn-" + app, "signup", "token"), "w") as f:
                 f.write("t")
             with open(os.path.join(base, "in"), "w") as f:
                 f.write(group)
@@ -4241,12 +4321,12 @@ B=%s
 case "$*" in *recover-account*) echo '{"new_password": "x"}'; exit ;; *" kanidm "*) ;; *) exit ;; esac
 s="$*"; a=${s#* kanidm }; echo "$a" >> $B/log
 case $a in
-    "group get idm_people_self_name_write") echo "name: idm_people_self_name_write"; [ ! -s $B/in ] || echo "member: $(cat $B/in)@id.sh3.home" ;;
+    "group get idm_people_self_name_write") [ %d = 0 ] || exit 1; echo "name: idm_people_self_name_write"; [ ! -s $B/in ] || echo "member: $(cat $B/in)@id.sh3.home" ;;
     "group add-members idm_people_self_name_write "*) [ %d = 1 ] || echo "${a##* }" > $B/in ;;
     "group remove-members idm_people_self_name_write "*) [ %d = 1 ] || : > $B/in ;;
     "group get "*) echo "name: ${a##* }" ;;
 esac
-''' % (base, stuck, stuck))
+''' % (base, down, stuck, stuck))
             os.chmod(os.path.join(base, "podman"), 0o755)
             with open(os.path.join(base, "accounts.sh"), "w") as f:
                 f.write(re.sub(r"(?m)^rt=.*$", "rt=" + os.path.join(base, "podman"), sh).replace("/home/user/docker", base))
@@ -4264,6 +4344,15 @@ esac
         # Kanidm's own way back, which a new version of it may bring, does not last past the next apply; and one that does
         # not take the change is no success
         self.assertEqual(setup_of({}, "idm_all_persons", stuck=True)[0][0], 1)
+        # no answer is not "nobody may": it left the rule open, without a word (a review, 22 Dec 2026)
+        for settings in ({}, {"self_rename": True}):
+            self.assertEqual(setup_of(settings, "idm_all_persons", down=True)[0][0], 1, settings)
+        # the public accounts' script the same
+        n["node"]["modules"].append("accounts-public")
+        first, _again, members = setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", app="accounts-public")
+        self.assertEqual((first[:2], members), ((0, ["group remove-members idm_people_self_name_write idm_all_persons"]), ""))
+        self.assertEqual(setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", down=True, app="accounts-public")[0][0], 1)
+        n["node"]["modules"].remove("accounts-public"); del n["node"]["accounts-public"]
         first, again, members = setup_of({"self_rename": True}, "")
         self.assertEqual((first[:2], members), ((0, ["group add-members idm_people_self_name_write idm_all_persons"]), "idm_all_persons"))
         self.assertFalse([x for x in first[2] if "create-public" in x])
@@ -4915,38 +5004,56 @@ esac
         with open(os.path.join(self.render("sh3-nossh", m), "kn-vpn-client", "post-rules.txt")) as f:
             self.assertNotIn("--dport 22 ", f.read())
 
-    def test_the_control_page_answers_at_a_name_without_its_machine(self):
-        """control.<domain> beside control.<machine>.<domain> (kiwi-server names it: second_hostname): the same site with the
-        same rules, so an address that is kept somewhere survives the control node's move to another machine."""
+    def test_a_spare_control_node_has_the_control_pages_name_and_rules(self):
+        """control-spare (backlog 16): its own page, and the control page's name with the same rules, so that it answers there
+        from the moment it took over; the control node's container and folder; never beside the control node."""
         m = json.loads(json.dumps(SH3))
-        m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
         m["node"].pop("preset", None)
         for k in ("cloud", "vault"):
             m["node"].pop(k, None)
-        conf = read(self.render("one-name", m), "kn-nginx/nginx.conf")
-        self.assertEqual(conf.count("# Kiwi control\n"), 1)            # not named: as it was
-        m["node"]["control"] = {"second_hostname": "control.home"}
-        conf = read(self.render("two-names", m), "kn-nginx/nginx.conf")
-
-        def site(name):
-            return conf.split("server_name %s;" % name, 1)[1].split("\n    server {", 1)[0]
-        self.assertIn("deny all;", site("control.home"))
-        self.assertIn("location = /api/report", site("control.home"))
-        self.assertEqual(site("control.home").split("# Kiwi status page")[0].rstrip(),
-                         site("control.sh3.home").split("# Kiwi control")[0].rstrip())
-        # every list of the machine's names has it: its records, its admin pages (closed to the groups without them)
+        m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
+        m["node"]["control"] = {"control_hostname": "control.home", "controller_lans": ["192.168.0.0/24"]}
+        control = self.render("control", m)
+        conf = {"control": read(control, "kn-nginx/nginx.conf")}
+        m["node"].pop("control")
+        m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control-spare"]
+        m["node"]["control-spare"] = {"control_hostname": "control.home", "spare_hostname": "control-spare.home", "controller_lans": ["192.168.0.0/24"]}
         from unittest import mock
         seen = []
         real = modules.Renderer.render
         with mock.patch.object(modules.Renderer, "render", lambda r, spec, *a, **k: (seen.append((r, spec)), real(r, spec, *a, **k))[1]):
-            self.render("two-names-again", m)
+            spare = self.render("spare", m)
+        conf["spare"] = read(spare, "kn-nginx/nginx.conf")
+
+        def site(which, name):
+            # (the last site of the file ends with the brace of http { } too)
+            return conf[which].split("server_name %s;" % name, 1)[1].split("\n    server {", 1)[0].split("# Kiwi")[0].split("\n}")[0].rstrip()
+        self.assertEqual(site("spare", "control.home"), site("control", "control.home"))
+        self.assertEqual(site("spare", "control-spare.home"), site("control", "control.home"))
+        self.assertIn("deny all;", site("spare", "control-spare.home"))
+        # both are in every list of the machine's names, and closed to the groups without the admin pages
         renderer, spec = seen[0]
-        self.assertIn("control.home", renderer.service_names(spec))
-        self.assertIn("control.home", renderer.admin_names(spec))
-        # the machine's own name for it is the same word (a machine called control does not get here): one block
-        m["node"]["control"] = {"control_hostname": "control.home", "second_hostname": "control.home"}
-        conf = read(self.render("same-name", m), "kn-nginx/nginx.conf")
-        self.assertEqual(conf.count("server_name control.home;"), 1)
+        for names in (renderer.service_names(spec), renderer.admin_names(spec)):
+            self.assertLessEqual({"control.home", "control-spare.home"}, set(names))
+        # the same container, folder and memory; it is told that it waits
+        c, w = (yaml.safe_load(read(d, "docker-compose.yml"))["services"]["kn-control"] for d in (control, spare))
+        for k in ("container_name", "image", "volumes", "tmpfs", "restart", "healthcheck", "x-kiwi-host-dirs", "init"):
+            self.assertEqual(w[k], c[k], k)
+        self.assertEqual(c["command"][:4], w["command"][:4])
+        self.assertIn("KIWI_CONTROL_SPARE=1", w["environment"])
+        self.assertNotIn("KIWI_CONTROL_SPARE=1", c["environment"])
+        self.assertEqual(set(c["environment"]) - set(w["environment"]) - {e for e in c["environment"] if e.startswith(
+            ("KIWI_BRAND=", "KIWI_ACCENT=", "KIWI_ABOUT=", "KIWI_CONTACT="))}, set())
+        # without the names kiwi-server gives it: its own only
+        m["node"]["control-spare"] = {}
+        alone = read(self.render("alone", m), "kn-nginx/nginx.conf")
+        self.assertIn("server_name control-spare.sh3.home;", alone)
+        self.assertEqual(alone.count("# Kiwi spare control node"), 1)
+        m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control", "control-spare"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["render", self.write("both", m), "-o", os.path.join(self.tmp, "both")]), 1)
+        self.assertIn("control and control-spare are not for one machine: both run kn-control", err.getvalue())
 
     def test_the_status_page_is_one_path_without_a_login(self):
         m = json.loads(json.dumps(SH3))
@@ -5410,6 +5517,50 @@ esac
         with self.assertRaisesRegex(KiwiError, "module source e: no modules in"):
             modules.discover(extra=[("e", os.path.join(self.tmp, "empty"))])
 
+    def test_an_output_with_each_makes_one_file_per_entry(self):
+        """Backlog 260: a server with several exits, each exit's logins in a file that only its own container mounts."""
+        src = self.source()
+        mod = os.path.join(src, "hello")
+        with open(os.path.join(mod, "module.yaml")) as f:
+            meta = yaml.safe_load(f)
+        meta["settings"] += [{"key": "exits", "type": "map", "label": "Exits", "help": "x", "default": {}},
+                             {"key": "logins", "type": "map", "label": "Logins", "help": "x", "secret": True,
+                              "generate_each": "exits"}]
+        meta.setdefault("templates", {}).update(logins="logins.j2", watch="watch.service.j2")
+        meta.setdefault("outputs", {}).update(
+            logins={"each": "exits", "path": "{{ container_prefix }}-hello/{{ item }}.conf", "mode": 0o600},
+            watch={"each": "exits", "kind": "host_unit", "name": "kn-hello-{{ item }}.service"})
+        for name, text in (("logins.j2", "{{ item }} {{ exits[item] }} {{ logins[item] }}\n"),
+                           ("watch.service.j2", "[Service]\nExecStart=/bin/true {{ item }}\n")):
+            with open(os.path.join(mod, name), "w") as f:
+                f.write(text)
+
+        def render(name, exits):
+            with open(os.path.join(mod, "module.yaml"), "w") as f:
+                yaml.safe_dump(meta, f)
+            m = self.games_machine()
+            m["node"]["modules"] = ["vpn-client", "hello"]
+            m["node"].pop("games")
+            m["node"]["hello"] = {"exits": exits}
+            out, err = os.path.join(self.tmp, name + ".bundle"), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.main(["render", self.write(name, m), "-o", out, "--source", "community=" + src])
+            return out, rc, err.getvalue()
+        out, rc, err = render("each", {"berlin": "one", "oslo": "two"})
+        self.assertEqual(rc, 0, err)
+        berlin, oslo = read(out, "kn-hello/berlin.conf"), read(out, "kn-hello/oslo.conf")
+        self.assertRegex(berlin, r"^berlin one \w{16}\n$")
+        self.assertRegex(oslo, r"^oslo two \w{16}\n$")
+        self.assertNotEqual(berlin.split()[2], oslo.split()[2])
+        self.assertEqual(os.stat(os.path.join(out, "kn-hello/oslo.conf")).st_mode & 0o777, 0o600)
+        self.assertIn("/bin/true oslo", read(out, "host-units/kn-hello-oslo.service"))
+        out, rc, err = render("each-none", {})
+        self.assertEqual((rc, os.path.exists(os.path.join(out, "kn-hello"))), (0, False), err)
+        # a name that would leave its folder, and a path that is the same for all
+        self.assertIn("cannot be part of a file's name", render("each-bad", {"../../etc/x": "one"})[2])
+        meta["outputs"]["logins"]["path"] = "kn-hello/logins.conf"
+        self.assertIn("each: its path needs {{ item }}", render("each-same", {"berlin": "one"})[2])
+
     def test_a_module_names_its_pages_and_its_sign_in(self):
         from kiwimodules import modules
         from kiwimodules.util import KiwiError
@@ -5677,6 +5828,35 @@ esac
         out = self.render("g4", self.games_machine())
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertFalse([n for n in yaml.safe_load(f)["services"] if "game" in n])
+
+    def test_a_nextcloud_that_stops_lets_its_uploads_end(self):
+        """Stopped in the middle of a large overwrite, the file kept what had arrived (a VM, 22 Dec 2026): PHP's workers were
+        killed at once, the web server after dinit's 10 s."""
+        out = self.render("sh3-uploads", json.loads(json.dumps(SH3)))
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            web = yaml.safe_load(f)["services"]["nextcloud-aio-apache"]
+        self.assertEqual((web["command"], web["stop_grace_period"]), (["/bin/sh", "/kiwi-start.sh"], "135s"))
+        self.assertIn("/home/user/docker/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z", web["volumes"])
+        self.assertIn("TimeoutStopSec=150\n", read(out, "quadlets/nextcloud-aio-apache.container"))
+        # the script for real: the image's services, each with the time, and dinit with all of them
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for d in ("dinit.d", "bin"):
+            os.makedirs(os.path.join(tmp, d))
+        for s in ("apache", "caddy"):
+            with open(os.path.join(tmp, "dinit.d", s), "w") as f:
+                f.write("type = process\ncommand = %s" % s)
+        with open(os.path.join(tmp, "bin", "dinit"), "w") as f:
+            f.write("#!/bin/sh\necho \"$*\"\n")
+        os.chmod(os.path.join(tmp, "bin", "dinit"), 0o755)
+        script = read(out, "nextcloud-aio-apache/kiwi-start.sh").replace("/etc/dinit.d", tmp + "/dinit.d").replace("/tmp/kiwi-dinit", tmp + "/own")
+        r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=tmp + "/bin:" + os.environ["PATH"]))
+        self.assertEqual(r.stdout, "--system --container --services-dir %s/own apache caddy\n" % tmp, r.stderr)
+        self.assertEqual(read(tmp, "own/caddy"), "type = process\ncommand = caddy\nstop-timeout = 120\n")
+        # PHP: its workers get the time, and dinit waits longer than they do
+        before = read(out, "nextcloud-aio-nextcloud/kiwi-before.sh")
+        self.assertIn("process_control_timeout = 120", before)
+        self.assertIn("stop-timeout = 130", before)
 
     def test_nextclouds_database_gets_its_settings_back_after_a_power_cut(self):
         out = self.render("sh3-dbguard", json.loads(json.dumps(SH3)))
@@ -7014,6 +7194,7 @@ GO_BACK = {
     # only looks when the control node updates itself (the owner's decision, 22 Dec 2026). The network's data is the
     # fleet folder, which a release reads as the one before wrote it
     "control": ["kn-control", "kn-control-public"],
+    "control-spare": ["kn-control"],                      # the same image, which waits; its folder is a copy
     "dhcp-relay": ["kn-dhcphelper"],
     "dns": ["kn-dns-up"],                                 # not Pi-hole: it migrates gravity.db, its query log, its config
     "downloader": [],                                     # Transmission's and JDownloader's state
