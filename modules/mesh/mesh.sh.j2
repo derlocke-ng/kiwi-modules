@@ -194,7 +194,7 @@ N
     # ---- where the masters are -----------------------------------------------------------------------------------------
     # A finding lies in its file of $looks until it is read; an empty file is none
     found() { local f=$looks/$1; [ -s "$f" ] || return 1; cat "$f"; : > "$f"; }          # NAME: what was found, once
-    finds() { local f=$looks/$1; printf '%s\n' "$2" > "$f.new"; mv -f "$f.new" "$f"; }    # NAME TEXT
+    finds() { local f=$looks/$1; { printf '%s\n' "$2" > "$f.new"; } 2>/dev/null && mv -f "$f.new" "$f" || true; }      # NAME TEXT (the watch may have ended)
     declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0)
     look_up() {     # LETTER: its master's name in the background; one at a time
         local host; host=$(place "$1"); host=${host%:*}

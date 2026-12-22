@@ -3301,6 +3301,7 @@ trap 'test_clean' EXIT
                 f.write(text)
             r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net,
+                                        KIWI_MESH_CLOCK=os.path.join(t, "clock"), KIWI_MESH_CLOCK_WAIT="0", KIWI_MESH_LINK_WAIT="0",
                                         KIWI_MESH_SYS=sys))
             self.assertEqual(r.returncode, 0, r.stderr)
             return read(t, "deleted").split()
