@@ -2247,7 +2247,8 @@ trap 'test_clean' EXIT
         self.assertNotIn("test-running", out)
         self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
         # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
-        rc, out, err, _l, d = self.restore_test(hold + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
+        # (the stand-in for systemctl stops nothing, so the lock is free when its holder ends: after 3 s here, not 30)
+        rc, out, err, _l, d = self.restore_test(hold.replace("sleep 30", "sleep 3") + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
         self.assertIn("got-lock", out, err)
         self.assertIn("systemctl stop kn-backup-test.service", read(d, "log"))
         # one started by hand is not stopped: the backup waits for it, and says why it does not run when it does not end
