@@ -607,6 +607,8 @@ class TestRender(unittest.TestCase):
                     modes.append("%s:%04o" % (rel, os.stat(p).st_mode & 0o777))
         with open(os.path.join(gdir, "meta.txt")) as f:
             self.assertEqual("modes: " + " ".join(sorted(modes)), f.readline().strip())
+            dirs = re.search(r"^KS_STACK_DIRS=\((.*)\)$", read(out, "stack.sh"), re.M).group(1)
+            self.assertEqual("dirs: " + " ".join(re.findall(r"'([^']*)'", dirs)), f.readline().strip())   # (kiwi-server's test reads it)
 
     def test_the_manifest_names_the_seed_this_one_replaced(self):
         from unittest import mock
