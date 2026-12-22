@@ -76,7 +76,7 @@ choose; nothing that keeps data does by default.
 | `control` | node | The control node: kiwi-server with web pages, reachable from the mesh; and a status page without a login at `status.<hostname>` (`status_page: false` switches it off). |
 | `nostr-relay` | node, master | strfry, a nostr relay, behind the reverse proxy. A hub keeps its data on it. |
 | `hub` | node, master | A hub built on kiwi-framework (Armory or your own fork) as a container behind the reverse proxy. |
-| `turn` | master | coturn, a TURN server for the calls in a hub's chat when two people's networks allow no direct path. It passes the browsers' encrypted media on and keeps nothing. A hub on the same master finds it by itself, kiwi-server names it to a hub on a node. |
+| `turn` | master | coturn, a TURN server for the calls in a hub's chat when two people's networks allow no direct path. It passes the browsers' encrypted media on and keeps nothing. Each call gets a login that expires (`hub.ice_hours`, 12 by default). A hub on the same master finds it, kiwi-server names it to a hub on a node. |
 
 ### How long logs with addresses are kept
 
@@ -156,6 +156,37 @@ the stack and writes only those that differ. Known gaps:
 - This is not legal advice. A tax advisor says whether a company's set-up
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).
+
+## From Immich 3 to 4
+
+Since `immich` 1.5.0 the module runs Immich 4 with PostgreSQL 19. The first start
+changes the database of an Immich 3: seconds for a few photos, minutes for a big
+library. Immich does not answer until that is done.
+
+**There is no way back.** Immich 3 refuses a database that Immich 4 has opened. Only
+a backup from before the update brings version 3 back, so make one first:
+
+```bash
+sudo kiwi-stack backup
+```
+
+What else changes:
+
+- A phone needs version 3 or newer of the Immich app.
+- Machine learning downloads new models when it is first used (about 900 MB).
+- The old database stays beside the new one for 14 days, as `14.bak` in the volume
+  `immich_db`. Until then it takes its space twice.
+- A backup of an Immich 3 can still be restored. The database is changed at the next start.
+
+To stay with Immich 3 for now, set its images in the machine's file before the update:
+
+```yaml
+node:
+  immich:
+    image: ghcr.io/immich-app/immich-server:v3
+    ml_image: ghcr.io/immich-app/immich-machine-learning:v3
+    db_image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+```
 
 ## Write your own module
 
