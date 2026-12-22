@@ -23,12 +23,14 @@ occ app:enable files_external >/dev/null
 mounts=$(occ files_external:list --output=json)
 
 folder() { # NAME PATH READ_ONLY
-    local id
-    id=$(grep -E "\"mount_point\":\"\\\\?/$1\"" <<<"${mounts//'{"mount_id":'/$'\n'}" | cut -d, -f1 || true)
+    local id have
+    have=$(grep -E "\"mount_point\":\"\\\\?/$1\"" <<<"${mounts//'{"mount_id":'/$'\n'}" || true)
+    id=${have%%,*}
 {% if public_accounts_client %}
-    # a new one is for everybody: it leads nowhere until it is the network's own people's (cloud-accounts.sh does it for the others)
-    if [[ -z $id ]]; then
-        id=$(occ files_external:create "/$1" local null::null --config "datadir=/nowhere" | grep -oE '[0-9]+$')
+    # a new one is for everybody: it leads nowhere until it is the network's own people's (cloud-accounts.sh does it for the others).
+    # One that still leads nowhere was cut off in between: it gets its group now
+    if [[ -z $id || $have == *'"datadir":"'?(\\)'/nowhere"'* ]]; then
+        [[ -n $id ]] || id=$(occ files_external:create "/$1" local null::null --config "datadir=/nowhere" | grep -oE '[0-9]+$')
         occ group:list --output=json | grep -q '"network":' || occ group:add network >/dev/null
         occ files_external:applicable "$id" --add-group=network >/dev/null
     fi

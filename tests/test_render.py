@@ -4184,29 +4184,36 @@ class TestFederation(unittest.TestCase):
 
     def test_a_new_shared_folder_is_never_open_to_the_public_accounts(self):
         """Nextcloud makes external storage for everybody: with the public accounts connected it gets its group, then its path."""
-        for name, more, want in (("folders-public", {"public_accounts_client": "cloud-public", "public_accounts_secret": "S",
-                                                     "public_accounts_issuer": "https://id.example.org/oauth2/openid/cloud-public"},
-                                  ["create /nowhere", "applicable 7 --add-group=network", "datadir /srv/photos"]),
-                                 ("folders-own", {}, ["create /srv/photos", "datadir /srv/photos"])):
-            out = self.render(name, self.folders_data(shared_folders={"Photos": "/srv/photos"}, read_only_folders={}, **more))
-            log = os.path.join(out, "log")
-            fake = os.path.join(out, "podman")
+        public = {"public_accounts_client": "cloud-public", "public_accounts_secret": "S",
+                  "public_accounts_issuer": "https://id.example.org/oauth2/openid/cloud-public"}
+        cut = r'[{"mount_id":7,"mount_point":"\/Photos","configuration":{"datadir":"%s"},"applicable_groups":[]}]'
+        for name, more, there, want in (
+                ("folders-public", public, "[]", ["create /nowhere", "applicable 7 --add-group=network", "datadir /srv/photos"]),
+                # the power went between making it and its group: the group first, the path after it
+                ("folders-cut", public, cut % r"\/nowhere", ["applicable 7 --add-group=network", "datadir /srv/photos"]),
+                # one an admin opened to somebody else stays as it is
+                ("folders-there", public, cut % r"\/srv\/photos", ["datadir /srv/photos"]),
+                ("folders-own", {}, "[]", ["create /srv/photos", "datadir /srv/photos"])):
+            out = self.render(name, dict(SH3, node=dict(SH3["node"], cloud=dict(
+                SH3["node"]["cloud"], shared_folders={"Photos": "/srv/photos"}, read_only_folders={}, **more))))
+            log, fake = os.path.join(out, "log"), os.path.join(out, "podman")
             with open(fake, "w") as f:
                 f.write("""#!/bin/bash
-case "$*" in
+a="$*"
+case "$a" in
 *" status "*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
-*external:list*|*group:list*) echo '{}' ;;
-*external:create*) echo "create ${*##*datadir=}" >> %s; echo "Storage created with id 7" ;;
-*external:applicable*) echo "applicable ${*##*applicable }" >> %s ;;
-*external:config*) echo "datadir ${*##*datadir }" >> %s ;;
-*" nc "*|*) : ;;
+*external:list*) echo '%s' ;;
+*group:list*) echo '{}' ;;
+*external:create*) echo "create ${a##*datadir=}" >> %s; echo "Storage created with id 7" ;;
+*external:applicable*) echo "applicable ${a##*applicable }" >> %s ;;
+*external:config*) echo "datadir ${a##*datadir }" >> %s ;;
 esac
-""" % (log, log, log))
+""" % (there, log, log, log))
             os.chmod(fake, 0o755)
             sh = re.sub(r"(?m)^find .*$", "", read(out, "kiwi/cloud-folders.sh"))
             r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, env=dict(os.environ, PATH=out + ":" + os.environ["PATH"]))
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(read(out, "log").splitlines(), want)
+            self.assertEqual(read(out, "log").splitlines(), want, name)
 
     def test_the_networks_own_accounts_stay_inside(self):
         n = json.loads(json.dumps(SH3))
