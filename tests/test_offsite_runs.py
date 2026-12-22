@@ -482,6 +482,19 @@ class OffsiteRuns(unittest.TestCase):
             self.ended("back", back=True)
             self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
 
+    def test_an_old_repository_without_its_config_is_put_away_too(self):
+        """Its sum could not be taken: `fewer` changed nothing then, every night."""
+        for one_step in (True, False):
+            self.asked(one_step)
+            os.remove(os.path.join(self.there, "sh3.home", "config"))
+            self.flag("cut")
+            self.assertEqual(self.copy(), -9, self.said)
+            self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+            got = self.folders()
+            self.assertEqual(got.pop("sh3.home"), self.NEW)
+            self.assertEqual([x for x in got.values() if x != (None, [[], []])], [(None, self.OLD[1])], self.said)
+            self.assertEqual(self.noted(), [])
+
     def test_restore_and_forget_know_of_a_move_that_was_cut_off(self):
         """Restore fetched one half of it and said that it went well."""
         for one_step in (True, False):

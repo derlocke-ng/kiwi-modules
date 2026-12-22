@@ -143,8 +143,10 @@ finish() { # FROM TO SUM      a move that is noted, to its end
     fi
 }
 put_away() { # NAME PLACE
-    local sum
-    sum=$(config_of "$1") && note '' "$1 $2 $sum" && finish "$1" "$2" "$sum"
+    local names sum=none                    # (none: somebody took the config away, and its snapshots are there still)
+    names=$(rclone lsf "kiwi:$1") || return 1
+    if grep -qx config <<< "$names"; then sum=$(config_of "$1") || return 1; fi
+    note '' "$1 $2 $sum" && finish "$1" "$2" "$sum"
 }
 # The moves that were cut off. `halved`: the names of those that did not come to their end now either
 halved=()
