@@ -2948,6 +2948,58 @@ trap 'test_clean' EXIT
         self.assertIn("[Match]\nName=kiwi-mesh-a\n[Link]\nMTUBytes=1360\n[Network]\n", read(net, "50-kiwi-mesh-a.network"))
         self.assertIn("[Match]\nName=kiwi-mesh-b\n[Link]\nMTUBytes=1392\n[Network]\n", read(net, "50-kiwi-mesh-b.network"))
         self.assertNotIn("MTU", read(net, "50-kiwi-mesh-a.netdev"))
+        # systemd-networkd keeps the key and the peer an interface was made with: with another key it is made anew, and
+        # only then (a key alone was written through a pipe, and nobody heard that it changed: 22 Dec 2026)
+        sys = os.path.join(t, "sys")
+        os.makedirs(os.path.join(sys, "kiwi-mesh-a"))
+        os.makedirs(os.path.join(sys, "kiwi-mesh-b"))
+        with open(os.path.join(t, "bin", "ip"), "w") as f:
+            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && echo \"$3\" >> \"%s/deleted\"\nexit 1\n" % t)
+        conf_a = os.path.join(out, "kiwi", "mesh", "a.conf")
+        was = read(out, "kiwi/mesh/a.conf")
+
+        def again(text):
+            open(os.path.join(t, "deleted"), "w").close()
+            with open(conf_a, "w") as f:
+                f.write(text)
+            r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
+                               env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], KIWI_MESH_NETWORKD=net,
+                                        KIWI_MESH_SYS=sys))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return read(t, "deleted").split()
+        self.assertEqual(again(was), [])                                                    # as it was
+        self.assertEqual(again(was.replace("[Peer]", "MTU = 1300\n[Peer]", 1)), [])         # its .network file alone
+        self.assertEqual(again(re.sub(r"(?m)^PrivateKey = .*$", "PrivateKey = other", was)), ["kiwi-mesh-a"])
+        self.assertEqual(read(net, "kiwi-mesh-a.key"), "other")
+        self.assertEqual(again(re.sub(r"(?m)^PublicKey = .*$", "PublicKey = another", read(out, "kiwi/mesh/a.conf"))), ["kiwi-mesh-a"])
+
+    def test_a_machines_next_key_has_its_address_from_its_first_handshake_on(self):
+        """run.sh of a master with plain WireGuard: a machine with a next key ("# Next = OLD NEW ADDRESS") has its address on
+        the key that sent something last; tests/netns/next-key.sh shows it with the kernel."""
+        text = read(ROOT, "modules/vpn-server/run.sh.j2")
+        fn = re.search(r"(?ms)^declare -A seen=.*?^\}$", text).group(0).replace("/run/kiwi-next", "$D/kiwi-next")
+        d = tempfile.mkdtemp(dir=self.tmp)
+        # a wg that keeps the address where `set` puts it; each LOOK: the bytes and the last handshake of either key
+        wg = ('wg() { case "$*" in *latest-handshakes) printf "OLD=\\t$SO\\nNEW=\\t$SN\\n" ;; *transfer) printf "OLD=\\t$RO\\t1\\n${RN:+NEW=\\t$RN\\t1\\n}" ;; '
+              '*allowed-ips\\ *) holder=$4 ;; *allowed-ips) for k in OLD= NEW=; do [ $k = $holder ] && printf "$k\\t10.8.0.5/32\\n" || printf "$k\\t(none)\\n"; done ;; esac; }\n')
+
+        def looks(*each, conf="# Next = OLD= NEW= 10.8.0.5/32\n", holder="OLD="):
+            with open(os.path.join(d, "conf"), "w") as f:
+                f.write(conf)
+            body = "D=%s; conf=$D/conf; holder=%s\n%s%s\n" % (d, holder, wg, fn)
+            body += "".join("RO=%s; RN=%s; SO=%s; SN=%s; next >/dev/null; cat $D/kiwi-next; echo -\n" % look for look in each)
+            r = subprocess.run(["bash", "-uc", body], capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return [x.strip().rpartition(" ")[2] for x in r.stdout.split("-\n")[:-1]]
+        # bytes from the first key, from the next one: the last handshake of each
+        self.assertEqual(looks((0, 0, 0, 0), (50, 0, 100, 0)), ["old", "old"])
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), (50, 20, 100, 101)), ["old", "new", "new", "new"])
+        self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
+        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
+        self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
+        self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
+        self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
+        self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
 
     def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
         """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""
