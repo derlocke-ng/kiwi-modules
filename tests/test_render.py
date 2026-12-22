@@ -4105,10 +4105,10 @@ case "$*" in *recover-account*) echo '{"new_password": "x"}' ;; *"person delete 
         self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
         self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
         self.assertEqual(run("create", "mir")["used"], "")
-        run("delete", "mira", "--erased")                   # nothing of theirs is left anywhere: nor the name here
+        run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
         with open(noted) as f:
             self.assertEqual(f.read(), "mira-b %s\n" % today)
-        run("delete", "mira-b", "--erased")
+        run("forget", "mira-b"); run("forget", "mira-b")
         self.assertEqual(os.path.getsize(noted), 0)
         r = subprocess.run(["sh", script, "nothing"], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.splitlines()[-1].split()[:2]), (2, ["accounts.sh", "setup"]))

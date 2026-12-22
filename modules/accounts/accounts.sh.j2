@@ -4,8 +4,8 @@
 #                                            (--no-link: none made, for SCIM: a link nobody reads stays valid a day)
 #   accounts.sh reset NAME                   a new link for an account (a lost password)
 #   accounts.sh list                         the accounts, one JSON object a line
-#   accounts.sh delete NAME [--erased]       its name stays noted: the sign-up page gives it to nobody else, and create says so
-#                                            (--erased: no app keeps anything of theirs any more; the name goes too)
+#   accounts.sh delete NAME                  its name stays noted: the sign-up page gives it to nobody else, and create says so
+#   accounts.sh forget NAME                  the note goes too: no app keeps anything of that person any more
 #   accounts.sh update NAME DISPLAY [MAIL]   its display name and email address ("": as it is)
 #   accounts.sh disable|enable NAME          whether it may log in at all (Kanidm's expiry: 1970, or none)
 #   accounts.sh groups                       the groups with their members, as JSON (Kanidm's own too)
@@ -142,8 +142,11 @@ case "${1:-}" in
         name_ok "$2"
         k person delete "$2" 2>&1 | grep -q "deleted" || { echo "accounts: no account $2" >&2; exit 3; }
         forget_name "$2"
-        [ "${3:-}" = --erased ] || { mkdir -p "${used%/*}"; (umask 077; echo "$2 $(date -u +%F)" >> "$used"); }
+        mkdir -p "${used%/*}"; (umask 077; echo "$2 $(date -u +%F)" >> "$used")
         printf '{"name": "%s", "deleted": true}\n' "$2" ;;
+    forget)
+        name_ok "$2"; forget_name "$2"
+        printf '{"name": "%s", "forgotten": true}\n' "$2" ;;
     jabber)
         name_ok "$2"
         if ! k group get jabber 2>&1 | grep -q "^name: jabber\|name: jabber"; then
