@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.225.0 — The proxy's log has no queries
+
+- **The proxy's log has no queries (reverse-proxy 1.5.8):** the access log names the path of a request and of the page before it, never what stands behind the `?`. A link that signs somebody in or resets a password can no longer be read there.
+- **Accounts (accounts 1.10.1, accounts-public 1.0.1):** the same for their own sites, and their errors go to the error file only.
+
 ## 0.224.0 — When a person leaves, and one address per name
 
 - **When a person leaves (accounts 1.10.0):** Nextcloud, Forgejo, Immich, Paperless and Vaultwarden each bring a script that ends, opens or lowers a person's access by the id of their account. kiwi-server runs it when an account is disabled, enabled, deleted or leaves `admins` (from 2.419.0). No script deletes data (cloud 2.8.0, git 1.3.0, immich 1.7.0, paperless 1.5.0, vault 1.3.0).
