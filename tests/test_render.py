@@ -9,6 +9,7 @@ import contextlib
 import difflib
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import shlex
@@ -3216,6 +3217,186 @@ trap 'test_clean' EXIT
         self.assertEqual(code, 1)
         self.assertIn("gateway: the gateway sends what its LAN sends out through the VPN: add vpn-client", err.getvalue())
 
+    def test_an_app_goes_through_the_vpn(self):
+        """Backlog 42: through_vpn, a setting every app has. Its containers keep their network, names and ports; the machine
+        sends what they open on the Internet into the VPN client."""
+        def machine_of(modules, **settings):
+            m = json.loads(json.dumps(SH3))
+            m["node"] = {k: v for k, v in m["node"].items() if k in ("reverse-proxy", "vpn_ip")}
+            m["node"].update(modules=modules, **settings)
+            return m
+        off = self.render("vpn-off", machine_of(["vpn-client", "reverse-proxy", "firefox-sync", "git"]))
+        self.assertFalse(os.path.exists(os.path.join(off, "kiwi", "through-vpn.sh")))
+        out = self.render("vpn-on", machine_of(["vpn-client", "reverse-proxy", "firefox-sync", "git"], **{"firefox-sync": {"through_vpn": True}}))
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        ip = {n: (b.get("networks") or {}).get("knet-node", {}).get("ipv4_address") for n, b in services.items()}
+        before = {n: (b.get("networks") or {}).get("knet-node", {}).get("ipv4_address")
+                  for n, b in yaml.safe_load(read(off, "docker-compose.yml"))["services"].items()}
+        self.assertEqual(ip["kn-ffsync"], before["kn-ffsync"])
+        self.assertIsNone(before["kn-ffsync-db"])
+        self.assertIn(ipaddress.ip_address(ip["kn-ffsync-db"]), ipaddress.ip_network("172.128.0.192/26"))
+        self.assertEqual({n: v for n, v in ip.items() if n != "kn-ffsync-db"}, {n: v for n, v in before.items() if n != "kn-ffsync-db"})
+        script = read(out, "kiwi/through-vpn.sh")
+        self.assertIn("APPS=(%s %s)" % (ip["kn-ffsync"], ip["kn-ffsync-db"]), script)
+        self.assertIn('VPN_CLIENT="172.128.0.2"', script)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        unit = read(out, "quadlets/kn-ffsync.container")
+        self.assertIn("After=kn-through-vpn.service\nWants=kn-through-vpn.service\n", unit)
+        self.assertIn("\nExecStartPre=/usr/bin/bash /home/user/docker/kiwi/through-vpn.sh has %s\n" % ip["kn-ffsync"], unit)
+        self.assertTrue(services["kn-ffsync-db"]["x-kiwi-check"].endswith("/kiwi/through-vpn.sh has %s" % ip["kn-ffsync-db"]))
+        self.assertNotIn("x-kiwi-check", services["kn-git"])
+        self.assertNotIn("through-vpn", read(out, "quadlets/kn-git.container"))
+        self.assertIn("Before=kiwi-stack.service\n", read(out, "host-units/kn-through-vpn.service"))
+
+    def test_through_the_vpn_run_twice_changes_nothing(self):
+        """The script against an ip and an iptables that remember, and answer as the real ones do (a VM, 22 Dec 2026: the second
+        run did not see its own rules, and the unit failed over and over)."""
+        m = json.loads(json.dumps(SH3))
+        m["node"] = {"modules": ["vpn-client", "reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25",
+                     "reverse-proxy": m["node"]["reverse-proxy"], "firefox-sync": {"through_vpn": True}}
+        script = read(self.render("vpn-twice", m), "kiwi/through-vpn.sh")
+        box = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, box)
+        fake = {"ip": """#!/bin/bash
+echo "ip $*" >> "$BOX/log"; touch "$BOX/rules" "$BOX/routes"
+case "$1 $2" in
+    "rule show") sed -n "s/^$4 /$4:\\t/p" "$BOX/rules" ;;
+    "rule add") l="$4 ${*:5}"; ! grep -qxF "$l" "$BOX/rules" || { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$l" >> "$BOX/rules" ;;
+    "rule del") grep -q "^$4 ${*:5}" "$BOX/rules" || exit 2; sed -i "0,\\|^$4 ${*:5}|{//d}" "$BOX/rules" ;;
+    "route show") sed 's/$/ /' "$BOX/routes" ;;
+    "route add") l="${*:5}"; ! grep -qxF "$l" "$BOX/routes" || { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$l" >> "$BOX/routes" ;;
+    "route flush") : > "$BOX/routes" ;;
+esac
+""", "iptables": """#!/bin/bash
+touch "$BOX/fw"; shift; a=(); for x; do case $x in -C|-I|-D) op=$x ;; *) a+=("$x") ;; esac; done
+case ${op:-} in -C) grep -qxF -- "${a[*]}" "$BOX/fw" ;; -I) echo "${a[*]}" >> "$BOX/fw" ;; -D) grep -vxF -- "${a[*]}" "$BOX/fw" > "$BOX/fw2"; mv "$BOX/fw2" "$BOX/fw" ;; esac
+""", "systemctl": """#!/bin/bash
+echo "$ENABLED"
+""", "podman": "#!/bin/bash\n"}
+        for name, text in fake.items():
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(box, name), 0o755)
+
+        def run(verb, enabled="enabled", script=script):
+            r = subprocess.run(["bash", "-c", script, "through-vpn.sh", *verb.split()], capture_output=True, text=True,
+                               env=dict(os.environ, BOX=box, ENABLED=enabled, PATH=box + ":" + os.environ["PATH"]))
+            self.assertEqual((r.returncode, r.stderr), (0, ""), verb)
+            return tuple(read(box, f) for f in ("rules", "routes", "fw"))
+        first = run("start")
+        rules = first[0].splitlines()
+        self.assertEqual([r.split()[2] for r in rules if r.startswith("32650 ")], re.search(r"APPS=\((.*)\)", script).group(1).split())
+        self.assertEqual(first[1].splitlines()[0], "unreachable default metric 4000")
+        self.assertIn("throw 172.128.0.0/24", first[1])
+        self.assertEqual(run("start"), first)
+        # an app starts only with its rule there: what is gone is put back first
+        app = first[0].split()[2]
+        self.assertEqual(run("has " + app), first)
+        for rules, routes in (("", first[1]), (first[0], "")):
+            for name, text in (("rules", rules), ("routes", routes)):
+                with open(os.path.join(box, name), "w") as f:
+                    f.write(text)
+            self.assertEqual([sorted(x.splitlines()) for x in run("has " + app)[:2]], [sorted(x.splitlines()) for x in first[:2]])
+        with self.assertRaises(AssertionError):
+            run("has 172.128.0.199")
+        self.assertEqual(run("stop"), first)                                # with the stack: it stays closed
+        # an app that goes leaves no rule behind; switched off (the unit is disabled), nothing is left
+        one = re.sub(r"APPS=\((\S+) .*\)", r"APPS=(\1)", script)
+        self.assertEqual(sum(r.startswith("32650 ") for r in run("start", script=one)[0].splitlines()), 1)
+        moved = run("start", script=script.replace('SUBNET="172.128.0.0/24"', 'SUBNET="172.129.0.0/24"'))[0].splitlines()
+        self.assertEqual([r.split()[2] for r in moved if r.startswith("32649 ")], ["172.129.0.0/24"])          # another stack network
+        self.assertEqual(run("stop", "disabled")[:2], ("", ""))
+
+    def test_through_the_vpn_an_address_keeps_its_rule_while_a_container_has_it(self):
+        """An app's fixed address may move with another app's change; its container has the old one until its restart, which may
+        wait for an update window. In a runtime that does not answer, nothing is let go."""
+        for runtime in ("podman", "docker"):
+            m = json.loads(json.dumps(SH3))
+            m["node"] = {"runtime": runtime, "modules": ["vpn-client", "reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25",
+                         "reverse-proxy": m["node"]["reverse-proxy"], "firefox-sync": {"through_vpn": True}}
+            script = read(self.render("vpn-moved-" + runtime, m), "kiwi/through-vpn.sh")
+            ips = re.search(r"APPS=\((.*)\)", script).group(1).split()
+            box = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, box)
+            fake = {"ip": """#!/bin/bash
+touch "$BOX/rules" "$BOX/routes"
+case "$1 $2" in
+    "rule show") sed -n "s/^$4 /$4:\\t/p" "$BOX/rules" ;;
+    "rule add") l="$4 ${*:5}"; ! grep -qxF "$l" "$BOX/rules" || exit 2; echo "$l" >> "$BOX/rules" ;;
+    "rule del") grep -q "^$4 ${*:5}" "$BOX/rules" || exit 2; sed -i "0,\\|^$4 ${*:5}|{//d}" "$BOX/rules" ;;
+    "route show") sed 's/$/ /' "$BOX/routes" ;;
+    "route add") echo "${*:5}" >> "$BOX/routes" ;;
+esac
+""", "iptables": """#!/bin/bash
+[[ $* != *"-t mangle -S FORWARD"* ]] || sed 's/^/-A FORWARD -s /; s/$/\\/32 -j KIWI_THROUGH_VPN/' "$BOX/hooks"
+[[ $* != *"-t mangle -D FORWARD -s "* ]] || { a="$*"; a=${a#* -s }; sed -i "/^${a%%/*}$/d" "$BOX/hooks"; }
+""", runtime: """#!/bin/bash
+[[ ! -e $BOX/away ]] || exit 1
+case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]; then cat "$BOX/has"; else sed 's/[^ ]*=//g' "$BOX/has"; fi ;; esac
+"""}
+            for name, text in fake.items():
+                with open(os.path.join(box, name), "w") as f:
+                    f.write(text)
+                os.chmod(os.path.join(box, name), 0o755)
+
+            def run(has, *verb):
+                with open(os.path.join(box, "has"), "w") as f:
+                    f.write(has)
+                r = subprocess.run(["bash", "-c", script, "through-vpn.sh", *verb], capture_output=True, text=True,
+                                   env=dict(os.environ, BOX=box, PATH=box + ":" + os.environ["PATH"]))
+                return r.returncode, [x.split()[2] for x in read(box, "rules").splitlines() if x.startswith("32650 ")], read(box, "hooks").split()
+            old, slash = "172.128.0.207", "/" if runtime == "docker" else ""
+            self.assertNotIn(old, ips)
+            with open(os.path.join(box, "hooks"), "w") as f:
+                f.write("".join("%s\n" % x for x in ips + [old]))
+            with open(os.path.join(box, "rules"), "w") as f:
+                f.write("32650 from %s lookup 129\n" % old)
+            self.assertEqual(run("%skn-app=%s " % (slash, old), "start"), (0, [old] + ips, ips + [old]))        # its container still has it
+            open(os.path.join(box, "away"), "w").close()
+            self.assertEqual(run("", "start"), (0, [old] + ips, ips + [old]))               # nobody says who has it
+            os.unlink(os.path.join(box, "away"))
+            self.assertEqual(run("%skn-app=172.128.0.20 \n" % slash, "start"), (0, ips, ips))                # restarted: it goes
+            # switched off for an app whose address is fixed anyway: its container has it for good, and goes out as the others do
+            others = dict(x.split("=") for x in re.search(r"OTHERS=\((.*)\)", script).group(1).split() if "=" in x) or {"kn-nginx": "172.128.0.5"}
+            nginx = others["kn-nginx"]
+            with open(os.path.join(box, "rules"), "a") as f:
+                f.write("32650 from %s lookup 129\n" % nginx)
+            self.assertEqual(run("%skn-nginx=%s \n" % (slash, nginx), "start"), (0, ips, ips))
+            # another app gets the address that a container of an app through the VPN still has (paste leaves, git moves to where
+            # immich is): it stays closed until that one is restarted
+            with open(os.path.join(box, "rules"), "a") as f:
+                f.write("32650 from %s lookup 129\n" % nginx)
+            self.assertEqual(run("%skn-immich=%s \n" % (slash, nginx), "start"), (0, ips + [nginx], ips))
+            self.assertEqual(run("%skn-immich=172.128.0.104 \n%skn-nginx=%s \n" % (slash, slash, nginx), "start"), (0, ips, ips))
+            # an app that asks before its start puts back what somebody took away; an address that is no app's stays refused
+            with open(os.path.join(box, "rules"), "w"):
+                pass
+            self.assertEqual(run("", "has", ips[0])[:2], (0, ips))
+            self.assertEqual(run("", "has", old)[:2], (1, ips))
+
+    def test_a_restore_on_docker_starts_the_others_with_kiwi_stack(self):
+        """kiwi-stack knows what may not start now: an app whose restore broke off, one whose way into the VPN is not there."""
+        for runtime, want in (("docker", "/usr/local/bin/kiwi-stack up >/dev/null"), ("podman", "systemctl start kiwi-stack.target")):
+            m = json.loads(json.dumps(SH3))
+            m["node"].update(runtime=runtime, modules=["reverse-proxy", "git", "backup"], backup={"servers": ["https://b.home:8443"]})
+            script = read(self.render("restore-up-" + runtime, m), "kiwi/backup.sh")
+            body = re.search(r"^stack_up\(\) \{\n(.*?)^\}", script, re.M | re.S).group(1)
+            self.assertEqual([x.strip() for x in body.splitlines() if x.strip() and not x.strip().startswith("#")], [want])
+
+    def test_through_the_vpn_needs_a_vpn_client(self):
+        from kiwimodules import modules
+        ms = modules.discover()
+        has = {n for n, m in ms.modules.items() if any(s.key == "through_vpn" for s in m.settings)}
+        self.assertLessEqual({"cloud", "git", "immich", "games", "vault", "hub"}, has)
+        self.assertFalse(has & set(modules.NOT_THROUGH_VPN))
+        m = json.loads(json.dumps(SH3))
+        m["node"] = {"modules": ["reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25", "reverse-proxy": m["node"]["reverse-proxy"],
+                     "firefox-sync": {"through_vpn": True}}
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(cli.main(["render", self.write("vpn-none", m), "-o", os.path.join(self.tmp, "vpn-none.bundle")]), 1)
+        self.assertIn("firefox-sync: through_vpn needs the VPN client (vpn-client) on this machine", err.getvalue())
+
     def test_an_exec_health_check_needs_no_shell(self):
         def health(test):
             unit, _env = quadlet.container_unit("s", {"image": "x", "healthcheck": {"test": test}}, {}, {"s": {}})
@@ -3575,6 +3756,49 @@ class TestFederation(unittest.TestCase):
         out = self.render("gate-other", dict(m, master=dict(m["master"], **{"vpn-server": dict(m["master"]["vpn-server"], federation={"kiwi2": self.PARTNER})})))
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
+
+    def test_what_the_masters_of_linked_networks_tell_each_other(self):
+        """fed-link: each linked network is told its own part over the link (kiwi-server's link_info), and nobody else asks."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        same = dict(self.PARTNER, mesh="10.8.0.0/16", domain=m["domain"], dns="10.8.0.1", **{"from": []},
+                    seen_as={"mesh": "10.208.0.0/16", "domain": "kiwi3." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"})
+        m["master"].setdefault("vpn-server", {}).update(federation={"kiwi2": self.PARTNER, "kiwi3": same}, link_info={"kiwi2": {"ca": "PEM <2>"}})
+        out = self.render("gate-link", m)
+        with open(os.path.join(out, "km-vpn-server", "fed-link", "fed-link.json")) as f:
+            self.assertEqual(json.load(f), [
+                {"name": "kiwi2", "at": self.PARTNER["dns"], "mesh": self.PARTNER["mesh"], "tell": {"ca": "PEM <2>"}},
+                {"name": "kiwi3", "at": "10.208.0.1", "mesh": "10.8.0.0/16", "tell": {}}])
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertIn("km-fed-link:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-link\n    network_mode: service:km-vpn-server", f.read())
+        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+            start = f.read()
+        rules = [x for x in start.splitlines() if x.startswith("iptables -I INPUT") and ("51824" in x or x.endswith("-i wg-fed -j DROP"))]
+        self.assertEqual(rules, ["iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT", "iptables -I INPUT 5 -i wg-fed -j DROP",
+                                 "iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP"])
+
+    def test_who_asks_over_the_link_is_the_network_whose_key_has_the_address(self):
+        """fed-link takes an address for the linked network WireGuard takes it from (start.sh's allowed-ips): also with one that is
+        the exit, whose key has every other address, one seen under another mesh, one inside another's, one that cannot be asked."""
+        import ipaddress
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        fed = {"exit": dict(self.PARTNER, exit=True, **{"from": []}),
+               "same": dict(self.PARTNER, mesh="10.8.0.0/16", dns="10.8.0.1", public_key="c2FtZS1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9", **{"from": []},
+                            seen_as={"mesh": "10.208.0.0/16", "domain": "same." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"}),
+               "bits": dict(self.PARTNER, mesh="10.20.0.1/16", dns="10.20.0.1", public_key="Yml0cy1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9", **{"from": []}),
+               "inside": dict(self.PARTNER, mesh="10.20.128.0/17", dns="", public_key="aW5zaWRlLXB1YmxpYy1rZXktbm90LXJlYWwtMDAwMDA9", **{"from": []})}
+        m["master"].setdefault("vpn-server", {})["federation"] = fed
+        out = os.path.join(self.render("gate-asks", m), "km-vpn-server")
+        with open(os.path.join(out, "start.sh")) as f:
+            peers = re.findall(r"^wg set wg-fed peer (\S+) .* allowed-ips (\S+)", f.read(), re.M)
+        self.assertEqual(len(peers), len(fed))
+        held = [(ipaddress.ip_network(net, strict=False), next(n for n, p in fed.items() if p["public_key"] == key.strip("'")))
+                for key, nets in peers for net in nets.strip("'").split(",")]
+        links = TestFedLink.module().Links(os.path.join(out, "fed-link", "fed-link.json"))
+        for address, who in (("10.10.0.1", "exit"), ("10.8.255.254", "same"), ("10.8.0.77", "same"), ("10.208.0.77", None), ("10.20.0.1", "bits"),
+                             ("10.20.200.1", "inside"), ("198.51.100.7", None)):
+            key = max((net.prefixlen, i, n) for i, (net, n) in enumerate(held) if ipaddress.ip_address(address) in net)[2]
+            self.assertIn(who, (key, None), address)         # (never another one's than the key's; the exit's other addresses are nobody's)
+            self.assertEqual((links.of(address) or {}).get("name"), who, address)
 
     def test_a_shared_node_answers_the_name_a_partner_of_the_same_domain_gives_it(self):
         m = json.loads(json.dumps(SH3))
@@ -5230,6 +5454,30 @@ esac
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["render", self.write("both", m), "-o", os.path.join(self.tmp, "both")]), 1)
         self.assertIn("control and control-spare are not for one machine: both run kn-control", err.getvalue())
+
+    def test_the_control_page_is_served_at_its_former_names(self):
+        """former_hostnames (kiwi-server fills it in): each a site of its own with the page's rules, in the lists the records, the
+        certificate and the access rules are made from; the same at its spare."""
+        m = json.loads(json.dumps(SH3))
+        m["node"].pop("preset", None)
+        for k in ("cloud", "vault"):
+            m["node"].pop(k, None)
+        for module, own in (("control", "control_hostname"), ("control-spare", "spare_hostname")):
+            m["node"]["modules"] = ["vpn-client", "reverse-proxy", module]
+            m["node"][module] = {own: "new.home", "controller_lans": ["192.168.0.0/24"], "former_hostnames": "old.home older.home"}
+            from unittest import mock
+            seen, real = [], modules.Renderer.render
+            with mock.patch.object(modules.Renderer, "render", lambda r, spec, *a, **k: (seen.append((r, spec)), real(r, spec, *a, **k))[1]):
+                conf = read(self.render("former-" + module, m), "kn-nginx/nginx.conf")
+
+            def site(name):
+                return conf.split("server_name %s;" % name, 1)[1].split("\n    server {", 1)[0].split("# Kiwi")[0].split("\n}")[0].rstrip()
+            self.assertIn("deny all;", site("new.home"))
+            self.assertEqual({site("old.home"), site("older.home")}, {site("new.home")})
+            renderer, spec = seen[0]
+            for names in (renderer.service_names(spec), renderer.admin_names(spec)):
+                self.assertLessEqual({"new.home", "old.home", "older.home"}, set(names))
+            m["node"].pop(module)
 
     def test_the_status_page_is_one_path_without_a_login(self):
         m = json.loads(json.dumps(SH3))
@@ -7326,6 +7574,133 @@ class TestLanGroups(unittest.TestCase):
         with open(os.path.join(out, "stack.sh")) as f:
             self.assertIn("KS_STACK_VLANS=('20 192.168.20.5/24 eth0' '30 192.168.30.5/24')", f.read())
 
+class TestFedLink(unittest.TestCase):
+    """What the masters of two linked networks tell each other (vpn-server/fed-link.py.j2)."""
+
+    @staticmethod
+    def module():
+        import importlib.util
+        import jinja2
+        path = os.path.join(os.path.dirname(__file__), "..", "modules", "vpn-server", "fed-link.py.j2")
+        with open(path) as f:
+            code = jinja2.Environment().from_string(f.read()).render()
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fedlink", loader=None))
+        exec(compile(code, path, "exec"), m.__dict__)
+        return m
+
+    def setUp(self):
+        self.m = self.module()
+
+    def test_each_is_told_its_own_part(self):
+        import base64
+        import http.client
+        import socket
+        import threading
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "fed-link.json")
+
+        def rows(tell):
+            with open(path + ".new", "w") as f:
+                json.dump([{"name": "other", "at": "127.0.0.9", "mesh": "10.10.0.0/16", "tell": {"ca": "not yours"}},
+                           {"name": "kiwi2", "at": "127.0.0.1", "mesh": "127.0.0.0/8", "tell": tell}], f)
+            os.replace(path + ".new", path)
+        rows({"ca": "one"})
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
+
+        def asked(what="/link"):
+            for _ in range(50):
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    c.request("GET", what)
+                    r = c.getresponse()
+                    return r.status, r.read()
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+        self.assertEqual(asked(), (200, b'{"ca": "one"}'))
+        self.assertEqual(asked("/fed-link.json")[0], 404)
+        rows({"ca": "two"})                                             # another content: said without a restart
+        self.assertEqual(asked(), (200, b'{"ca": "two"}'))
+        got = list(self.m.ask(path, port))                              # the one that does not answer is left out
+        self.assertEqual([(n, json.loads(base64.b64decode(b))) for n, b in got], [("kiwi2", {"ca": "two"})])
+        with socket.create_connection(("127.0.0.1", port)):             # one that says nothing holds up nobody else
+            self.assertEqual(asked()[0], 200)
+        with open(path, "w") as f:
+            json.dump([{"name": "other", "at": "127.0.0.9", "mesh": "10.10.0.0/16", "tell": {"ca": "not yours"}}], f)
+        self.assertEqual(asked()[0], 403)                               # an address of no linked network
+
+    def test_a_slow_one_costs_no_other_its_answer(self):
+        """One linked network answers, and asks, a byte at a time: the others' answers come at once, and what is slow ends."""
+        import http.client
+        import socket
+        import threading
+        self.m.ANSWER = 3
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "fed-link.json")
+        with open(path, "w") as f:
+            json.dump([{"name": "odd", "at": "", "mesh": "no mesh", "tell": {}},           # (one that cannot be read is left out)
+                       {"name": "slow", "at": "127.1.0.1", "mesh": "127.1.0.1/16", "tell": {}},
+                       {"name": "good", "at": "127.2.0.1", "mesh": "127.2.0.1/16", "tell": {"ca": "x"}}], f)
+        with socket.create_server(("127.2.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        threading.Thread(target=self.m.serve, args=(path, ("127.2.0.1", port)), daemon=True).start()
+        slow = socket.create_server(("127.1.0.1", port))
+        self.addCleanup(slow.close)
+
+        def trickle(c, head):
+            try:
+                c.sendall(head)
+                while True:
+                    c.sendall(b"X")
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+        def answers():
+            while True:
+                try:
+                    c = slow.accept()[0]
+                except OSError:
+                    return
+                c.recv(4096)
+                threading.Thread(target=trickle, args=(c, b"HTTP/1.0 200 OK\r\nContent-Length: 400000\r\n\r\n"), daemon=True).start()
+        threading.Thread(target=answers, daemon=True).start()
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.2.0.1", port), 1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        def ask_as(source):
+            c = http.client.HTTPConnection("127.2.0.1", port, timeout=8, source_address=(source, 0))
+            try:
+                c.request("GET", "/link")
+                return c.getresponse().status
+            finally:
+                c.close()
+        # the slow one asks many times at once, a byte at a time: the good one is answered at once, meanwhile
+        held = [socket.create_connection(("127.2.0.1", port), 5, source_address=("127.1.0.1", 0)) for _ in range(12)]
+        for c in held:
+            self.addCleanup(c.close)
+            threading.Thread(target=trickle, args=(c, b"GET /"), daemon=True).start()
+        time.sleep(0.5)
+        begun = time.time()
+        self.assertEqual(ask_as("127.2.0.1"), 200)
+        self.assertLess(time.time() - begun, 1.5)
+        # asked: the good one's answer is there at once, and the slow one's ends the whole at its time
+        begun, when = time.time(), []
+        self.m.Links.of = lambda self, a: {"name": "good", "tell": {}}      # (the asker's own address is another here)
+        for name, _said in self.m.ask(path, port):
+            when.append((name, time.time() - begun))
+        self.assertEqual([n for n, _t in when], ["good"])
+        self.assertLess(when[0][1], 1.5)
+        self.assertLess(time.time() - begun, 6)
+
+
 class TestFedDns(unittest.TestCase):
     """The link's DNS for a partner seen under another domain or mesh (vpn-server/fed-dns.py.j2)."""
 
@@ -7434,7 +7809,7 @@ GO_BACK = {
     "vault": [],
     "vip": ["kn-vip"],
     "vpn-client": ["kn-vpn-client"],
-    "vpn-server": ["kn-vpn-server", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
+    "vpn-server": ["kn-vpn-server", "kn-fed-link", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
     "xmpp": [],
 }
 GO_BACK_LABEL = "kiwi.update.go-back"
