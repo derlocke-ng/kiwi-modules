@@ -19,14 +19,17 @@ occ_set() { flock -w 600 /run/kn-cloud-config.lock {{ runtime }} exec --user "$W
 occ_secret() { {{ runtime }} exec -e KIWI_SECRET --user "$WWW_DATA" nextcloud-aio-nextcloud sh -c \
     'exec php /var/www/html/occ "$@" --clientsecret="$KIWI_SECRET"' occ "$@"; }
 
+up=
 for _ in {1..360}; do
     status=$(occ status --output=json 2>/dev/null || true)
     # ... and php-fpm answers: until then the image's own start script writes config.php with some hundred occ calls, and a
     # setting made in between was lost again (after a machine's restart, 22 Dec 2026)
     [[ $status == *'"installed":true'*'"maintenance":false'*'"needsDbUpgrade":false'* ]] \
-        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && break
+        && {{ runtime }} exec nextcloud-aio-nextcloud nc -z 127.0.0.1 9000 2>/dev/null && { up=yes; break; }
     sleep 5
 done
+# never beside the start script: both would write config.php (the unit runs this again)
+[[ -n $up ]] || { echo "kiwi: Nextcloud is not up: its sign-in with the accounts is set later" >&2; exit 1; }
 
 occ app:list --output=json 2>/dev/null | grep -q '"user_oidc"' || occ app:install user_oidc >/dev/null
 occ app:enable user_oidc >/dev/null

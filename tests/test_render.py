@@ -1739,6 +1739,22 @@ esac
         said = read(box, "log").split()
         self.assertEqual(said[:3], ["port"] * 3)
         self.assertEqual(set(said[3:]), {"set"})
+        # PHP never answers, or Nextcloud stays in maintenance: nothing is written, and the unit says so and tries again
+        self.assertIn("Restart=on-failure\nRestartSec=300\n", read(out, "host-units/kn-cloud-accounts.service"))
+        kept = self.render("ncwait1", self.folders_data(company=True))
+        for script in (sh, read(kept, "kiwi/cloud-retention.sh")):
+            for was, never in (('[ "$n" -ge 2 ]', "false"), ('"maintenance":false', '"maintenance":true')):
+                fake = read(box, "podman")
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake.replace(was, never))
+                with open(os.path.join(box, "log"), "w"):
+                    pass
+                r = subprocess.run(["bash", "-c", script.replace("{1..360}", "{1..3}")], capture_output=True, text=True,
+                                   env=dict(os.environ, PATH=box + ":" + os.environ["PATH"]))
+                self.assertEqual((r.returncode, "Nextcloud is not up" in r.stderr), (1, True), r.stderr)
+                self.assertNotIn("set", read(box, "log").split())
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake)
 
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
