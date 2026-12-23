@@ -4210,6 +4210,21 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
 
+    def test_the_links_address_has_its_ranges_size_on_a_second_master(self):
+        """One address, two interfaces (wg0 and the link): Pi-hole takes a range's size from the interface where it finds
+        the asked address first. With /32 on the link a second master answered with both addresses of every name (kiwi2,
+        23 Dec 2026). The first master, which answers in one range only, keeps /32."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": dict(self.PARTNER, **{"from": []})}
+        start = read(self.render("gate-link", m), "km-vpn-server/start.sh")
+        self.assertRegex(start, r"(?m)^ip addr add [0-9.]+/32 dev wg-fed$")
+        m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.11.0.0/16")
+        out = self.render("gate-link-b", m)
+        start = read(out, "km-vpn-server/start.sh")
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
+        self.assertRegex(start, r"(?m)^ip addr add 10\.8\.0\.2/16 dev wg-fed noprefixroute$")      # (the range itself: over wg0)
+        self.assertNotIn("/32 dev wg-fed", start)
+
     def test_what_the_masters_of_linked_networks_tell_each_other(self):
         """fed-link: each linked network is told its own part over the link (kiwi-server's link_info), and nobody else asks."""
         m = json.loads(json.dumps(MACHINES["gate"]))
