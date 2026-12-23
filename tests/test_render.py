@@ -2929,7 +2929,8 @@ trap 'test_clean' EXIT
                               "docker_dir": os.path.join(self.tmp, name + ".bundle"),
                               "reverse-proxy": {"public": True, "via": "10.8.0.1"}, "git": {"ssh_port": 2223, "git_hostname": "git.example.org"},
                               "sftp": {"sftp_password": "golden-sftp", "sftp_port": 2322}, "tang": {"rings": {"home": "7500", "house": "7502"}},
-                              "games": {"eula": True, "servers": {"w": {"game": "minecraft"}}}}, **node)}
+                              "games": {"eula": True, "servers": {"w": {"game": "minecraft"}}},
+                              on: {"vpn_ports": ["8080/tcp", "27015-27020/udp"]}}, **node)}
 
     def test_the_mesh_app_opens_the_same_ports_as_the_vpn_client(self):
         """One source for both: each way in that the VPN client's rules forward is in the mesh app's table, from the same
@@ -2942,7 +2943,7 @@ trap 'test_clean' EXIT
             m = re.match(r"iptables -t nat -A PREROUTING (?:-d \S+ )?(?:-s (\S+) )?(?:-d \S+ )?-p (\w+) (?:-m multiport )?--dports? (\S+) -j DNAT --to-destination (\S+)", line)
             for port in m.group(3).split(",") if m else []:
                 want.add((m.group(1) or "", m.group(2), port.replace(":", "-"), "" if m.group(4).split(":")[0] == gateway else m.group(4)))
-        self.assertGreater(len(want), 8, want)
+        self.assertGreater(len(want), 10, want)
         text = read(self.render("open2", self._ports_node("open2", "mesh")), "kiwi/vpn-ports.sh")
         # (80 and 443 are the proxy's published ports, and SSH's own port answers besides 22)
         opened = {(m.group(1) or "", m.group(2), p) for m in re.finditer(r"^ +(?:ip saddr (\S+) )?(\w+) dport \{ ([^}]*) \} accept comment", text, re.M)

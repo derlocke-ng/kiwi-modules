@@ -1231,9 +1231,9 @@ class Renderer:
         for r in client.get("extra_dnat_rules") or [] if not mesh else []:
             port, _, proto = str(r).split(":")[0].partition("/")
             add("vpn-client", proto or "tcp", [port])
-        for p in mesh.get("vpn_ports") or []:
+        for p in own.get("vpn_ports") or []:
             port, _, proto = str(p).partition("/")
-            add("mesh", proto, [port])
+            add("mesh" if mesh else "vpn-client", proto, [port])
         return out
 
     def exposure(self, spec):
