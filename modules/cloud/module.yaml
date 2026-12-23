@@ -173,17 +173,17 @@ settings:
       run: |-
         : "${OLD:?}"
         signs_in() { P=$1 su-exec www-data php -r 'require "/var/www/html/lib/base.php";
-          if (\OCP\Server::get(\OCP\IConfig::class)->getAppValue("encryption", "useMasterKey", "1") === "0") exit(4);
-          exit(\OCP\Server::get(\OCP\IUserManager::class)->checkPassword("admin", getenv("P")) ? 0 : 3);'; }
+          if (!\OCP\Server::get(\OCP\IUserManager::class)->checkPassword("admin", getenv("P"))) exit(3);
+          exit(\OCP\Server::get(\OCP\IConfig::class)->getAppValue("encryption", "useMasterKey", "1") === "0" ? 4 : 0);'; }
         signs_in "$OLD"
         case $? in
           0) OC_PASS=$NEW su-exec www-data php /var/www/html/occ user:resetpassword --password-from-env admin >/dev/null || exit 1 ;;
           3) ;;
-          4) echo "the files are encrypted for each user" >&2; exit 77 ;;
+          4) echo "the files are encrypted for each user: change the password of admin in Nextcloud" >&2; exit 1 ;;
           *) echo "Nextcloud does not answer" >&2; exit 1 ;;
         esac
         signs_in "$NEW"
-        case $? in 0) ;; 3) echo "admin has another password than the generated one" >&2; exit 77 ;; *) exit 1 ;; esac
+        case $? in 0|4) ;; 3) echo "admin has another password than the generated one" >&2; exit 77 ;; *) exit 1 ;; esac
     label: Admin password
     help: "The password of the Nextcloud user `admin`, set on the first start. Empty: generated from the network's seed. A password you gave admin in Nextcloud stays when the service secrets are rotated."
   - key: nextcloud_datadir

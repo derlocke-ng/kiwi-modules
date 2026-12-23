@@ -118,11 +118,13 @@ cloud() { # Nextcloud installed with SQLite in the image AIO runs; Talk's settin
     is "the TURN secret's command runs" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "Talk has it, and the server entered by hand stays" yes turn "$NEW"
     is "the signaling secret's command runs" yes rotate cloud cloud signaling_secret "$OLD" "$NEW"; is "Talk has it" yes signal "$NEW"
     is "twice is harmless" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "and it stays" yes turn "$NEW"
+    occ config:system:set dbpassword --value "$OLD" >/dev/null          # (a line that an installation with PostgreSQL has)
     for _ in 1 2; do is "config.php takes the database's password" yes rotate cloud cloud database_password "$OLD" "$NEW" 0; done
     is "and has it" yes podman exec -e P="$NEW" "$pod-cloud" php -r 'include "/var/www/html/config/config.php"; exit($CONFIG["dbpassword"] === getenv("P") ? 0 : 1);'
     is "Nextcloud still answers" yes occ status
     occ config:app:set encryption useMasterKey --value 0 >/dev/null
-    is "files encrypted for each user: the password keeps its value" yes theirs cloud cloud admin_password "$OWN" "$NEW"; is "and signs in" yes login "$OWN"
+    is "files encrypted for each user: the password keeps its value and counts as the old one" no rotate cloud cloud admin_password "$OWN" "$NEW"; is "and signs in" yes login "$OWN"
+    is "one of their own is theirs there too" yes theirs cloud cloud admin_password "$OLD" "$NEW"
 }
 
 [[ $# -gt 0 ]] || set -- paperless immich firefox-sync cloud
