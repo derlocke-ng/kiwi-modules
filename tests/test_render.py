@@ -1321,6 +1321,17 @@ class TestRender(unittest.TestCase):
         self.assertIn("/var/www/html/config/kiwi.config.php:ro", read(out, "docker-compose.yml"))
         self.assertIn("proxy_set_header X-Real-IP $remote_addr;", read(out, "kn-nginx/nginx.conf"))
 
+    def test_the_log_has_no_query(self):
+        """A link that logs somebody in (a password's reset, a share) was in the proxy's log, which more people read than may use it."""
+        conf = read(self.render("query1", SH3), "kn-nginx/nginx.conf")
+        form = conf[conf.index("log_format main"):].split(";")[0]
+        for whole in ('"$request"', "$request_uri", "$http_referer", "$args"):
+            self.assertNotIn(whole, form)
+        self.assertIn('"$kiwi_request"', form)
+        # nor in the container's log when such a request fails: the accounts' sites write that into the file only
+        for app in ("accounts", "accounts-public"):
+            self.assertIn("error_log /var/log/nginx/error.log warn;", modules.discover().get(app).nginx["extra_directives"])
+
     def test_a_cors_origin_must_be_only_an_origin(self):
         for bad in ("https://x.example/path", "http://x.example", 'https://x.example" $http_origin; #'):
             self.assertNotEqual(cli.main(["render", self.write("cors3", self.cloud_with("cors3", cors_origins=[bad])),
