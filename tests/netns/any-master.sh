@@ -238,7 +238,7 @@ Y
         || { no "$x: the mesh app did not render"; exit 1; }
 done
 app() { local x=$1; shift; at "$x" env PATH="$W/bin:$PATH" KIWI_MESH_NETWORKD="$W/$x/network" KIWI_MESH_NEAR="$W/none" KIWI_MESH_STATE="$W/$x/state" \
-    KIWI_MESH_AT="$W/$x/standby" KIWI_MESH_CLOCK="$W/$x/clock" KIWI_MESH_DOWN=6 KIWI_MESH_BACK=4 KIWI_MESH_PROBE=2 bash "$W/$x/out/kiwi/mesh.sh" "$@"; }
+    KIWI_MESH_AT="$W/$x/standby" KIWI_MESH_CLOCK="$W/$x/clock" KIWI_MESH_DOWN=6 KIWI_MESH_BACK=4 KIWI_MESH_PROBE=2 KIWI_MESH_STEADY=8 bash "$W/$x/out/kiwi/mesh.sh" "$@"; }
 for x in n m; do
     app $x > "$W/$x/mesh.log" 2>&1 || no "$x: mesh.sh failed: $(tail -n 2 "$W/$x/mesh.log")"
     app $x watch >> "$W/$x/watch.log" 2>&1 &
@@ -287,6 +287,37 @@ runs a up;   row 80 "a up again" "as a a yes yes"
 runs b up;   row 12  "b up again" "asb a a yes yes"
 runs a down; runs s down; row 80 "a and s down" "b b s yes yes"
 runs s up; runs a up; row 80 "both up again" "asb a a yes yes"
+echo "== 7 how long a new connection takes"
+opens() { # FROM ADDRESS: seconds until it is open, or what it says
+    at "$1" python3 -c 'import socket, sys, time
+t = time.time()
+try: socket.create_connection((sys.argv[1], 8000), 8); print("%.1f" % (time.time() - t))
+except OSError as e: print("no: %s" % e)' "$2"
+}
+way a I; row 40 "a cut, n's tunnel at the standby" "sb b s yes yes"
+opens m 10.8.0.5 > "$W/first"; sleep 2; under "$(opens m 10.8.0.5)" 0.5 "m to n, whose own way to a is cut: the first after $(cat "$W/first") s, the next after, s"
+sleep 2; under "$(opens m 10.8.0.5)" 0.5 "and the one after that, s"
+way a D; row 80 "a there again" "asb a a yes yes"
+opens m 10.8.0.5 >/dev/null; sleep 1; is "$(at m nft list set ip kiwi_mesh_try beside | grep -c elements)" 0 "n answers m the usual way again: remembered by m"
+# m at the first master only: b does not know where it is, and says so when it is asked for the lost first packet
+at m iptables-nft -I OUTPUT -d 203.0.113.2 -j DROP; at m iptables-nft -I INPUT -s 203.0.113.2 -j DROP
+MPUB=$(wg pubkey <<<"$MKEY"); at b wg set wg0 peer "$MPUB" remove; at b wg set wg0 peer "$MPUB" preshared-key /dev/null allowed-ips 10.8.0.6/32
+for x in a b; do at $x tc qdisc add dev inet root netem delay 15ms || no "no delay on $x's link"; done; sleep 2
+for i in 1 2 3; do
+    at m nft -f - <<<'table inet lose { chain i { type filter hook prerouting priority -500; tcp dport 8000 tcp flags & (syn | ack) == syn drop; }; }'
+    ( sleep 0.5; at m nft delete table inet lose ) &
+    under "$(opens n 10.8.0.6)" 2.5 "the first packet lost, the other master does not know the target: open after, s"
+done
+for x in a b; do at $x tc qdisc del dev inet root; done
+at m iptables-nft -D OUTPUT -d 203.0.113.2 -j DROP; at m iptables-nft -D INPUT -s 203.0.113.2 -j DROP
+echo "== 8 the standby master is the first master now, and the network has no other"
+runs a down; pkill -f "$W/n/out/kiwi/mesh.sh watch"; sleep 0.5
+is "$(at n nft list table inet kiwi_mesh_left | grep -q "ip saddr 203.0.113.3 " && echo yes)" yes "what comes from the standby is dropped while n is at the first master"
+sed -i '/standby_endpoints/d' "$W/n/n.yaml"; sed -i 's/^Endpoint = .*/Endpoint = 203.0.113.3:51820/' "$W/n/secrets/n.home.conf"; rm -rf "$W/n/out"
+( cd "$W/n" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" KIWI_MODULES_HOME="$SRC/modules" python3 -m kiwimodules render n.yaml -o out >/dev/null ) || no "it did not render"
+app n >> "$W/n/mesh.log" 2>&1; app n watch >> "$W/n/watch.log" 2>&1 &
+sleep 3; under "$(until_answers 12)" 5 "10.8.0.1 answers there after, s"
+is "$(at n nft list table inet kiwi_mesh_left 2>/dev/null | wc -l)" 0 "lines left of the rules that dropped it"
 for x in n m; do read -r said _ gap < "$W/long.$x"; is "$said" same "a connection $x opened before a was cut goes on, also when the tunnel moves"; under "$gap" 8 "its longest silence, s"; done
 grep -H "line [0-9]*:\|unbound\|command not found" "$W"/[nm]/watch.log "$W"/[nm]/mesh.log | grep -v Terminated && no "mesh.sh said something it should not"
 echo "      what n's watch said:"; sed 's/^/      /' "$W/n/watch.log"

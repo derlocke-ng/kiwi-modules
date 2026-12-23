@@ -1,7 +1,7 @@
 [Unit]
 Description=kiwi stack: the machine's place on the VPN (kernel WireGuard, systemd-networkd)
-Wants=network-online.target
-After=network-online.target systemd-networkd.service
+Wants=network-online.target kn-vpn-ports.service
+After=network-online.target systemd-networkd.service kn-vpn-ports.service
 Before=kiwi-stack.service
 
 [Service]

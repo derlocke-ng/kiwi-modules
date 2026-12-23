@@ -392,7 +392,7 @@ class Module:
 
     def as_dict(self):
         return {"name": self.name, "title": self.title, "summary": self.summary, "description": self.description,
-                "category": self.category, "node_types": self.node_types, "requires": self.requires,
+                "category": self.category, "node_types": self.node_types, "requires": self.requires, "in_vpn_client": self.in_vpn_client,
                 "optional": self.optional, "settings": [s.as_dict() for s in self.settings],
                 "logins": [x.as_dict() for x in self.logins], "source": self.source, "pages": self.pages, "accounts": self.accounts, "sites": self.sites()}
 
@@ -1233,6 +1233,47 @@ class Renderer:
                         rules.append(rule)
         return rules
 
+    def vpn_ways(self, spec, ordered, base):
+        """What of a node may be opened from the VPN, the same with the mesh app as with the VPN client: [{app, proto, ports
+        ("80", "27015-27020"), source ("": anybody), to (nftables' words where it goes elsewhere, else "")}]. The web server,
+        SSH, the apps' own rules (vpn_rules), what a person added."""
+        out = []
+
+        def add(app, proto, ports, source="", to=""):
+            way = {"app": app, "proto": proto, "ports": [str(p).replace(":", "-") for p in ports], "source": source, "to": to}
+            if way not in out:
+                out.append(way)
+        mesh, client = (self.module_context(spec, ordered, base, n) if n in ordered else {} for n in ("mesh", "vpn-client"))
+        own = mesh or client
+        if base["enable_vpn_dnat"]:
+            add("reverse-proxy", "tcp", [80, 443])
+        if own.get("mesh_ssh", True):
+            port = int(own.get("ssh_port") or 22)
+            add("ssh", "tcp", [22], to="redirect to :%d" % port if port != 22 else "")
+            if mesh and port != 22:
+                add("ssh", "tcp", [port])
+        for name in ordered:
+            for rule in self.vpn_rules(spec, [name], base):
+                w = rule.split()
+                word = lambda *names: next((w[i + 1] for i, x in enumerate(w[:-1]) if x in names), "")      # noqa: E731
+                if word("-A", "-I") not in ("PREROUTING", "INPUT") or word("-j") not in ("DNAT", "ACCEPT"):
+                    continue            # (no way in: a rule for what goes out)
+                proto, ports = word("-p"), word("--dport", "--dports")
+                if proto not in ("tcp", "udp") or not re.fullmatch(r"\d+(:\d+)?(,\d+(:\d+)?)*", ports):
+                    raise KiwiError("modules/%s firewall: a way in from the VPN names tcp or udp and its ports: %s" % (name, rule))
+                to = word("--to-destination")
+                # (to the machine itself: a published port, which answers at the VPN address by itself)
+                if to.split(":")[0] == base["docker_gateway"]:
+                    to = ""
+                add(name, proto, ports.split(","), word("-s"), "dnat ip to %s" % to if to else "")
+        for r in client.get("extra_dnat_rules") or [] if not mesh else []:
+            port, _, proto = str(r).split(":")[0].partition("/")
+            add("vpn-client", proto or "tcp", [port])
+        for p in own.get("vpn_ports") or []:
+            port, _, proto = str(p).partition("/")
+            add("mesh" if mesh else "vpn-client", proto, [port])
+        return out
+
     def exposure(self, spec):
         """What of this machine strangers reach through the master, when its proxy is public:
         (the names outside the fleet's domain, the ports modules ask to have handed on, as
@@ -1255,6 +1296,11 @@ class Renderer:
                     ports.append({"port": int(port), "to": int(to or port), "proxy_protocol": flag == "proxy",
                                   "proto": "udp" if flag == "udp" else "tcp"})
         return names, ports
+
+    def vpn_open(self, spec):
+        """What of this machine the VPN reaches (vpn_ways), for whoever shows it: kiwi-server's page of the machine."""
+        ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
+        return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, self.base_context(spec, ordered))]
 
     def login_jails(self, spec, ordered, base):
         """The wrong logins of this machine's modules, for fail2ban: each module says where its
@@ -1324,6 +1370,7 @@ class Renderer:
         own_page = (spec.module_config.get("reverse-proxy") or {}).get("machine_page") if "reverse-proxy" in ordered else ""
         base["enable_vpn_dnat"] = bool(base["proxy_ip"]) and (any(
             self.ms.get(n).needs_vpn_dnat for n in ordered if n not in ready) or bool(own_page))
+        base["vpn_ways"] = self.vpn_ways(spec, own, base) if "mesh" in own and spec.node_type != "master" else []
         if not spec.vpn_ip:
             at_mesh = [n for n in own if self.ms.get(n).needs_vpn_dnat] if base["enable_vpn_dnat"] else []
             if (spec.module_config.get("vpn-client") or {}).get("extra_dnat_rules"):

@@ -498,6 +498,16 @@ class TestRender(unittest.TestCase):
         self.assertEqual(has({"modules": ["mesh", "vpn-client", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
         # a provider's tunnel for the downloads, not in the list: the client comes beside the mesh app, not in its place
         self.assertEqual(has({"modules": ["mesh", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # the network's own client named beside the mesh app: one of them, the client
+        self.assertEqual(has({"modules": ["mesh", "reverse-proxy", "vpn-client"]}), (False, True, []))
+        # an app that goes out through the VPN client keeps it as well
+        self.assertEqual(has({"modules": ["mesh", "paste"], "paste": {"through_vpn": True}})[2] if "through_vpn" in str(
+            [x.key for x in modules.discover().get("paste").settings]) else ["paste"], ["paste"])
+        # and what the mesh app opens on the VPN stays open and closed with the client
+        mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
+                                           "node": {"modules": ["mesh", "xmpp"], "mesh": {"mesh_ssh": False, "vpn_ports": ["8080/tcp"]}}}))
+        resolver.resolve_settings(profiles.discover()["node"], mm, None)
+        self.assertEqual((mm.module_settings["vpn-client"]["mesh_ssh"], mm.module_settings["vpn-client"]["vpn_ports"]), (False, ["8080/tcp"]))
         # and its place on the VPN comes along
         mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
                                            "node": {"modules": ["mesh", "xmpp"], "mesh": {"config_a": "secrets/n.home.conf"}}}))
@@ -2917,7 +2927,7 @@ trap 'test_clean' EXIT
         stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
                  "wg": 'echo "$*" >> "$T/wg"', "timedatectl": "echo yes",
                  "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
-                 "nft": 'n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
+                 "nft": '[ "$1" != list ] || exit 0; n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
         for name, body in stubs.items():
             with open(os.path.join(t, "bin", name), "w") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
@@ -2978,6 +2988,56 @@ trap 'test_clean' EXIT
                                          KIWI_MESH_EVERY="1"), **env))
         self.assertEqual(r.stderr, "")
         return read(t, "log").splitlines(), r.stdout
+
+    def _ports_node(self, name, on, **node):
+        """A machine with every app that has a port of its own on the VPN, its VPN through `on` (mesh, vpn-client)."""
+        with open(os.path.join(self.tmp, "secrets", name + ".home.conf"), "w") as f:
+            f.write(WG % "10.8.0.7")
+        return {"name": name, "domain": "home", "role": "node", "master_ip": "10.8.0.1", "seed": "secrets/seed", "admin": {"ssh_port": 2222},
+                "node": dict({"modules": [on, "reverse-proxy", "git", "sftp", "tang", "games"], "pub_iface": "eth0",
+                              "docker_dir": os.path.join(self.tmp, name + ".bundle"),
+                              "reverse-proxy": {"public": True, "via": "10.8.0.1"}, "git": {"ssh_port": 2223, "git_hostname": "git.example.org"},
+                              "sftp": {"sftp_password": "golden-sftp", "sftp_port": 2322}, "tang": {"rings": {"home": "7500", "house": "7502"}},
+                              "games": {"eula": True, "servers": {"w": {"game": "minecraft"}}},
+                              on: {"vpn_ports": ["8080/tcp", "27015-27020/udp"]}}, **node)}
+
+    def test_the_mesh_app_opens_the_same_ports_as_the_vpn_client(self):
+        """One source for both: each way in that the VPN client's rules forward is in the mesh app's table, from the same
+        source and to the same place, and nothing else is."""
+        client = self.render("open1", self._ports_node("open1", "vpn-client"))
+        with open(os.path.join(client, "stack.sh")) as f:
+            gateway = re.search(r"\b(172\.\d+\.\d+\.1)\b", f.read() + read(client, "kn-vpn-client/post-rules.txt")).group(1)
+        want = set()
+        for line in read(client, "kn-vpn-client/post-rules.txt").splitlines():
+            m = re.match(r"iptables -t nat -A PREROUTING (?:-d \S+ )?(?:-s (\S+) )?(?:-d \S+ )?-p (\w+) (?:-m multiport )?--dports? (\S+) -j DNAT --to-destination (\S+)", line)
+            for port in m.group(3).split(",") if m else []:
+                want.add((m.group(1) or "", m.group(2), port.replace(":", "-"), "" if m.group(4).split(":")[0] == gateway else m.group(4)))
+        self.assertGreater(len(want), 10, want)
+        text = read(self.render("open2", self._ports_node("open2", "mesh")), "kiwi/vpn-ports.sh")
+        # (80 and 443 are the proxy's published ports, and SSH's own port answers besides 22)
+        opened = {(m.group(1) or "", m.group(2), p) for m in re.finditer(r"^ +(?:ip saddr (\S+) )?(\w+) dport \{ ([^}]*) \} accept comment", text, re.M)
+                  for p in m.group(3).split(", ")}
+        self.assertEqual(opened - {("", "tcp", "2222")}, {w[:3] for w in want})
+        led = {(m.group(1) or "", m.group(2), p, m.group(4)) for m in re.finditer(
+            r"^ +(?:ip saddr (\S+) )?meta nfproto ipv4 (\w+) dport \{ ([^}]*) \} dnat ip to (\S+)", text, re.M) for p in m.group(3).split(", ")}
+        self.assertEqual(led, {w for w in want if w[3] and w[2] not in ("80", "443")})
+        self.assertIn("tcp dport { 22 } redirect to :2222", text)
+
+    def test_what_a_person_opens_on_the_vpn(self):
+        out = self.render("open3", self._ports_node("open3", "mesh", mesh={"vpn_ports": ["8080/tcp", "27015-27020/udp"], "mesh_ssh": False}))
+        text = read(out, "kiwi/vpn-ports.sh")
+        table = text[text.index("chain open"):text.index("chain to")]
+        self.assertIn('tcp dport { 8080 } accept comment "mesh"', table)
+        self.assertIn('udp dport { 27015-27020 } accept comment "mesh"', table)
+        self.assertNotIn('"ssh"', table)
+        for wrong in ("8080", "80/icmp", "x/tcp", "8080/tcp } accept; #"):
+            with self.assertRaisesRegex(AssertionError, "1 != 0", msg=wrong):
+                self.render("open4", self._ports_node("open4", "mesh", mesh={"vpn_ports": [wrong]}))
+        # its unit is up before any network is, and an apply in which it is not ends with an error
+        unit = read(out, "host-units/kn-vpn-ports.service")
+        self.assertRegex(unit, r"(?m)^Before=network-pre.target kn-mesh.service kiwi-stack.service$")
+        self.assertRegex(unit, r"(?m)^\[X-Kiwi\]\nNeeded=yes$")
+        self.assertRegex(read(out, "host-units/kn-mesh.service"), r"(?m)^Wants=.*kn-vpn-ports.service$")
 
     def test_a_machine_has_one_address_on_every_master(self):
         """docs/design/one-address.md: both masters' interfaces carry the machine's one address, the VPN subnet is routed

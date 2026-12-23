@@ -143,6 +143,14 @@ def _implied_module_defaults(name, ordered):
     return {}
 
 
+def another_vpn(client, hostname):
+    """Is a machine's VPN client, by its settings, another VPN's than the network's own? The network's WireGuard config is
+    secrets/<hostname>.conf, or named so somewhere else."""
+    conf = str(client.get("wireguard_config") or "")
+    return (str(client.get("vpn_provider") or "custom") != "custom" or str(client.get("vpn_type") or "wireguard") != "wireguard"
+            or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
+
+
 def resolve_settings(role, host, modset=None):
     """Fill defaults, coerce and check the host's block for this role, and
     for a module role the block of every enabled module. File settings are
@@ -184,19 +192,27 @@ def resolve_settings(role, host, modset=None):
         elif "mesh" in wanted:
             # the mesh app is a node's VPN in the presets. A machine whose VPN client somebody set up (its block has settings)
             # keeps it, and one with an app that runs in the client's network
-            host.vpn_client_for = ms.on_vpn_client(wanted, role.node_type, [m for m in ("onion", "tor") if isinstance(raw.get(m), dict)
-                                                                            and raw[m].get("without_vpn")])
-            client = raw.get("vpn-client") if isinstance(raw.get("vpn-client"), dict) else {}
+            blocks = {m: raw[m] for m in ms.modules if isinstance(raw.get(m), dict)}
+            named, others = "vpn-client" in wanted, [m for m in wanted if m != "vpn-client"]
+            apps = ms.on_vpn_client(others, role.node_type, [m for m in ("onion", "tor") if (blocks.get(m) or {}).get("without_vpn")])
+            apps += [m for m in ms.resolve(others) if m not in apps and (blocks.get(m) or {}).get("through_vpn")]
+            client = blocks.get("vpn-client") or {}
             chosen = raw.get("modules") is None and client
-            if host.vpn_client_for and not chosen and str(client.get("vpn_provider") or "custom") != "custom":
-                # a VPN provider's tunnel for those apps: a client beside the mesh app, not in its place
-                host.vpn_client_for, wanted = [], ["vpn-client"] + wanted
-            if (host.vpn_client_for or chosen) and "vpn-client" not in wanted:
-                wanted = ["vpn-client" if m == "mesh" else m for m in wanted]
-                own = (raw.get("mesh") or {}).get("config_a") if isinstance(raw.get("mesh"), dict) else None
+            if not chosen and another_vpn(client, host.hostname):
+                # another VPN's tunnel for those apps: a client beside the mesh app, not in its place
+                if apps and not named:
+                    wanted = ["vpn-client"] + wanted
+            elif apps or chosen or named:
+                # (named beside the mesh app, too: one WireGuard key has one end)
+                host.vpn_client_for = apps
+                wanted = ["vpn-client" if m == "mesh" else m for m in others]
+                mesh = blocks.get("mesh") or {}
                 raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
-                if own and not client.get("wireguard_config"):       # the same place on the VPN
-                    raw["vpn-client"] = dict(client, wireguard_config=own)
+                # the same place on the VPN, and open there what the mesh app would open
+                same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
+                same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
+                if same:
+                    raw["vpn-client"] = dict(client, **same)
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")
@@ -211,7 +227,7 @@ def resolve_settings(role, host, modset=None):
                 raise KiwiError("%s.%s must be a mapping" % (where, name))
             block = deep_merge(deep_merge(_implied_module_defaults(name, ordered),
                                           role.defaults_for(name, host.role_settings)), block)
-            if name in ("fail2ban", "vpn-client") and "ssh_port" not in (raw.get(name) or {}):
+            if name in ("fail2ban", "vpn-client", "mesh") and "ssh_port" not in (raw.get(name) or {}):
                 # the jail and the rate limit watch the port sshd listens on
                 block["ssh_port"] = int((getattr(host, "admin", None) or {}).get("ssh_port") or 22)
             keys = {s.key for s in mod.settings} | {"container_ip"}
