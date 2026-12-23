@@ -7900,7 +7900,16 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(users()["both"], before["both"])
         self.assertEqual(run("end", E, self.A)[1], ["changed " + E, "changed " + self.A, "done"])       # now both are to end
         self.assertTrue(users()["both"][0])
+        # what a cut left there goes, what another run made just now stays (and nothing else in /tmp is looked at, 23 Dec 2026)
+        left, now = (tempfile.mkdtemp(prefix="kiwi-people.", dir="/tmp") for _ in range(2))
+        self.addCleanup(shutil.rmtree, left, True)
+        self.addCleanup(shutil.rmtree, now, True)
+        with open(os.path.join(left, "sql"), "w") as f:
+            f.write("x")
+        os.utime(left, (time.time() - 7200,) * 2)
+        self.assertNotIn("find /tmp", sh)
         self.assertEqual(run("begin", E)[1], ["changed " + E, "done"])      # one of them is back: so is the user
+        self.assertEqual((os.path.exists(left), os.path.exists(now)), (False, True))
         # ben linked his account to the user that anna's account made: hers ends, and he would lose it too
         run("begin", self.A, self.B)
         with open(links, "a") as f:
@@ -8652,6 +8661,7 @@ class TestFedLink(unittest.TestCase):
         threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
 
         def asked(what="/link"):
+            early = 0
             for _ in range(50):
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -8660,6 +8670,12 @@ class TestFedLink(unittest.TestCase):
                     return r.status, r.read()
                 except ConnectionRefusedError:
                     time.sleep(0.1)
+                except http.client.RemoteDisconnected:      # a question's place is given back just after its answer, and
+                    early += 1                              # one address has two (well before the silent one ends: WAIT)
+                    if early == 20:
+                        raise
+                    time.sleep(0.1)
+        self.assertGreater(self.m.WAIT, 3)
         self.assertEqual(asked(), (200, b'{"ca": "one"}'))
         self.assertEqual(asked("/fed-link.json")[0], 404)
         rows({"ca": "two"})                                             # another content: said without a restart
