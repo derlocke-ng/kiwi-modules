@@ -467,6 +467,37 @@ class TestRender(unittest.TestCase):
         self.assertIn("vpn-client", ms.resolve(["mesh", "vpn-client", "cloud"], "node"))        # asked for: stays
         self.assertIn("vpn-client", ms.resolve(["reverse-proxy", "cloud"], "node"))             # no mesh: as before
 
+    def test_the_presets_have_the_mesh_app_and_an_app_in_the_vpn_clients_network_keeps_the_client(self):
+        """docs/design/one-address.md: every node is on the VPN by the mesh app, with one master too. Tor, xmpp, the
+        downloader and BTCPay run in the VPN client's network: their machine has that client and not the mesh app (both
+        have one WireGuard key). Nobody's own choice goes."""
+        from kiwimodules import machine as machmod, profiles
+        with open(os.path.join(self.tmp, "secrets", "n.home.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n[Peer]\nPublicKey = p\nEndpoint = 1.2.3.4:51820\n")
+
+        def has(node, role="node"):
+            mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": role, "master_ip": "10.8.0.1", "seed": "secrets/seed",
+                                               role: dict({"pub_iface": "eth0", "dns": {"pihole_password": "golden-p"}}, **node)}))
+            resolver.resolve_settings(profiles.discover()[mm.role], mm, None)
+            return ("mesh" in mm.modules, "vpn-client" in mm.modules, mm.vpn_client_for)
+        for p in ("gateway", "cloud", "cloud-gateway", "minimal"):
+            self.assertEqual(has({"preset": p}), (True, False, []), p)
+        for role in ("node-gw", "node-cloud"):
+            self.assertEqual(has({}, role), (True, False, []), role)
+        for app in ("onion", "xmpp", "tor", "downloader", "btcpay"):
+            self.assertEqual(has({"modules": ["mesh", "reverse-proxy", app]}), (False, True, [app]), app)
+        for app in ("onion", "tor"):        # its owner lets Tor out without the VPN: nothing needs the client
+            self.assertEqual(has({"modules": ["mesh", "reverse-proxy", app], app: {"without_vpn": True}}), (True, False, []), app)
+        # what somebody set stays: a VPN client with settings, one named in the list, one beside the mesh app (another VPN's)
+        self.assertEqual(has({"preset": "minimal", "vpn-client": {"wireguard_config": "secrets/n.home.conf"}}), (False, True, []))
+        self.assertEqual(has({"modules": ["vpn-client", "reverse-proxy"]}), (False, True, []))
+        self.assertEqual(has({"modules": ["mesh", "vpn-client", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # and its place on the VPN comes along
+        mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
+                                           "node": {"modules": ["mesh", "xmpp"], "mesh": {"config_a": "secrets/n.home.conf"}}}))
+        resolver.resolve_settings(profiles.discover()["node"], mm, None)
+        self.assertIn(b"10.8.0.7", mm.module_files["vpn-client/wireguard_config"])
+
     def test_vpn_false_never_drops_the_vpn_client_a_module_sends_its_traffic_through(self):
         """The downloader, the gateway and BTCPay leave through the VPN client: on a machine with no
         VPN they need a commercial one listed, not a silent drop (their traffic would leave at home)."""

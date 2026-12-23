@@ -253,6 +253,8 @@ class Module:
         # what it sends out leaves through the VPN client: on a machine with no VPN (vpn: false) that
         # client is never left out silently; it must be a commercial VPN's, listed with the modules
         self.exit = bool(deps.get("exit"))
+        # on a node it runs in the VPN client's network: its machine stays on that client, never on the mesh app
+        self.in_vpn_client = self.exit or bool(deps.get("in_vpn_client"))
         self.optional = [str(d) for d in (deps.get("optional") or [])]
         self.templates = {str(k): str(v) for k, v in (meta.get("templates") or {}).items()}
         # its sites as people see them on the start and status pages: by the first part of the
@@ -423,6 +425,16 @@ class ModuleSet:
         if name not in self.modules:
             raise KiwiError("unknown module %r (have: %s)" % (name, ", ".join(self.modules)))
         return self.modules[name]
+
+    def on_vpn_client(self, names, node_type, apart=()):
+        """The apps for which a node whose list has the mesh app stays on the VPN client: those that run in its network
+        (onion, xmpp, tor, downloader, btcpay). With both, one WireGuard key has two ends and the master's peer moves
+        between them. Asked for by name beside the mesh app, the client stays too: it is another VPN's then. `apart`: apps
+        that go out without it (without_vpn)."""
+        names = [str(n) for n in names]
+        if node_type == "master" or "mesh" not in names or "vpn-client" in names:
+            return []
+        return [n for n in self.resolve(names) if self.get(n).in_vpn_client and n not in apart]
 
     def resolve(self, names, node_type=None, without=()):
         """Dependencies first, requested order otherwise. A required module

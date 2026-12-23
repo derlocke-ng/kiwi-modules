@@ -158,6 +158,7 @@ def resolve_settings(role, host, modset=None):
     _legacy_mtu(host, raw, where, role.name)
     host.modules, host.module_settings = [], {}
     host.waiting = []       # modules that are off and have settings in the file
+    host.vpn_client_for = []        # the apps for which it stays on the VPN client, though its list has the mesh app
     if role.stack:
         ms = modset or modmod.discover()
         wanted = raw.get("modules")
@@ -179,8 +180,18 @@ def resolve_settings(role, host, modset=None):
             if exit_only and provider == "custom" and vtype != "openvpn":
                 raise KiwiError("%s: vpn is false, so its vpn-client can only be a commercial VPN's (an exit for Tor "
                                 "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
-            if not exit_only:
-                wanted = [m for m in wanted if m != "vpn-client"]
+            wanted = [m for m in wanted if m != "mesh" and (exit_only or m != "vpn-client")]
+        elif "mesh" in wanted:
+            # the mesh app is a node's VPN in the presets. A machine whose VPN client somebody set up (its block has settings)
+            # keeps it, and one with an app that runs in the client's network
+            host.vpn_client_for = ms.on_vpn_client(wanted, role.node_type, [m for m in ("onion", "tor") if isinstance(raw.get(m), dict)
+                                                                            and raw[m].get("without_vpn")])
+            chosen = raw.get("modules") is None and isinstance(raw.get("vpn-client"), dict) and raw["vpn-client"]
+            if (host.vpn_client_for or chosen) and "vpn-client" not in wanted:
+                wanted = ["vpn-client" if m == "mesh" else m for m in wanted]
+                own = (raw.get("mesh") or {}).get("config_a") if isinstance(raw.get("mesh"), dict) else None
+                if own and not (raw.get("vpn-client") or {}).get("wireguard_config"):       # the same place on the VPN
+                    raw = dict(raw, **{"vpn-client": dict(raw.get("vpn-client") or {}, wireguard_config=own)})
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")

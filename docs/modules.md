@@ -14,7 +14,7 @@ for.
 | Profile | What it is |
 |---|---|
 | `master` | The entry point of the network: the WireGuard server, a second VPN hop through a commercial provider, Pi-hole as DNS and a Tor proxy for the mesh. |
-| `node` | A machine behind the VPN client. It takes a preset or any list of modules. |
+| `node` | A machine on the VPN. It takes a preset or any list of modules. |
 | `bare` | Only the admin user, SSH and automatic updates. No stack. |
 
 The profiles `node-gw` and `node-cloud` are the presets `gateway` and `cloud`
@@ -24,9 +24,16 @@ as profiles of their own. They are kept for files that already use them.
 
 | Preset | Modules |
 |---|---|
-| `gateway` | `vpn-client`, `dns`, `dhcp-relay`, `reverse-proxy`, `downloader`, `gateway`, `portainer`, `sftp` |
-| `cloud` | `vpn-client`, `reverse-proxy`, `cloud`, `vault`, `portainer` |
-| `minimal` | `vpn-client`, `reverse-proxy` |
+| `gateway` | `mesh`, `dns`, `dhcp-relay`, `reverse-proxy`, `gateway`, `portainer` |
+| `cloud` | `mesh`, `reverse-proxy`, `cloud`, `vault`, `portainer` |
+| `cloud-gateway` | both of the above |
+| `minimal` | `mesh`, `reverse-proxy` |
+
+A node is on the VPN through `mesh`. It has `vpn-client` in its place when
+
+- it runs `onion`, `xmpp`, `tor`, `downloader` or `btcpay`: these run in the VPN client's network (`tor` and `onion` not with
+  `without_vpn`). Such a machine has no direct connections to the others at its site and one master at a time;
+- its `vpn-client` block has settings, or its own `modules:` list names `vpn-client`.
 
 ## Modules
 
@@ -68,7 +75,7 @@ choose; nothing that keeps data does by default.
 | `xmpp` | node, master | Jabber (ejabberd): chats, rooms, files and message history. One service with up to three doors: the VPN (`jabber.<hostname>`), the Internet (`xmpp_domain`, a public name) and Tor (`onion: { services: { jabber: {} } }`: the page and port 5222 at the hidden address). `separate: true` runs two instead, an internal and a public one, that do not exchange messages. People make their own account in the app or at `/register`, each after a captcha. |
 | `downloader` | node | Transmission and JDownloader. They share the VPN client's network, so they have no connection without the tunnel. |
 | `sftp` | node | An SFTP server on its own port, to fetch downloads from the LAN or the mesh. |
-| `mesh` | node | The machine's one VPN address by the kernel's WireGuard: an interface to each master in use, the VPN subnet through the first one that answers, and the machines at the same site as direct WireGuard peers at their LAN addresses (`direct: false` turns that off; UDP port `site_port`, 51830). It follows a master whose name gets another address, and moves to a standby master after three minutes. An app that needs the VPN has it through `mesh`; only an exit app still brings `vpn-client`. |
+| `mesh` | node | The machine's one VPN address by the kernel's WireGuard: an interface to each master in use, the VPN subnet through the first one that answers, and the machines at the same site as direct WireGuard peers at their LAN addresses (`direct: false` turns that off; UDP port `site_port`, 51830). It follows a master whose name gets another address, and moves to a standby master after three minutes. An app that needs the VPN has it through `mesh`. On a machine with an app that runs in the VPN client's network, `vpn-client` takes its place (see above). |
 | `gateway` | node | Routes LAN clients that use this machine as their gateway through the VPN client, or with `mesh` through the machine's own WireGuard: the VPN subnet through the master that answers, a machine at the same site directly, the Internet through the first master (the second's while the first does not answer). |
 | `dhcp-relay` | node | Passes the LAN's DHCP requests on to Pi-hole, so that Pi-hole can be the LAN's DHCP server. |
 | `netboot` | node | Installs the machines of its LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, once, then it starts from its disk again. UEFI machines start through their operating system's signed shim and GRUB (Secure Boot on or off), BIOS machines through iPXE; a machine's own file goes over HTTPS only, checked against the network's CA. Proxy DHCP: the router keeps handing out the addresses, and every other device on the LAN gets no answer from it. Where Pi-hole hands out the leases on the same machine, Pi-hole answers the network boot instead. |
