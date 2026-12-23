@@ -13,6 +13,7 @@ set -u
 [ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,7p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/any-master.XXXXXX)
+mkdir -p /var/lib/kiwi-mesh; mount -t tmpfs none /var/lib/kiwi-mesh        # (no good rules of an earlier run)
 bad=0
 ok() { echo "ok    $*"; }
 no() { echo "FAIL  $*"; bad=1; }
