@@ -1,7 +1,7 @@
 [Unit]
 Description=kiwi stack: the machine's place on the VPN (kernel WireGuard, systemd-networkd)
-Wants=network-online.target
-After=network-online.target systemd-networkd.service
+Wants=network-online.target kn-vpn-ports.service
+After=network-online.target systemd-networkd.service kn-vpn-ports.service
 Before=kiwi-stack.service
 
 [Service]
@@ -14,3 +14,11 @@ ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-
 
 [Install]
 WantedBy=multi-user.target
+
+# when the machine leaves the mesh app (kiwi-stack): its interfaces are systemd-networkd's and would stay, with the WireGuard
+# key the VPN client has then
+[X-Kiwi]
+Gone=rm -f /etc/systemd/network/50-kiwi-mesh-[ab].* /etc/systemd/network/kiwi-mesh-[ab].*; networkctl reload; for i in a b; do ip link delete kiwi-mesh-$i; done; nft delete table inet kiwi_vpn_ports; rm -f /var/lib/kiwi-mesh/vpn-ports.nft
+{% if runtime == "docker" %}
+Gone=iptables -D DOCKER-USER -i kiwi-mesh-+ -m conntrack --ctstate DNAT -j ACCEPT
+{% endif %}

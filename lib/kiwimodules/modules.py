@@ -309,6 +309,8 @@ class Module:
         # what it sends out leaves through the VPN client: on a machine with no VPN (vpn: false) that
         # client is never left out silently; it must be a commercial VPN's, listed with the modules
         self.exit = bool(deps.get("exit"))
+        # on a node it runs in the VPN client's network: its machine stays on that client, never on the mesh app
+        self.in_vpn_client = self.exit or bool(deps.get("in_vpn_client"))
         self.optional = [str(d) for d in (deps.get("optional") or [])]
         self.templates = {str(k): str(v) for k, v in (meta.get("templates") or {}).items()}
         # its sites as people see them on the start and status pages: by the first part of the
@@ -441,7 +443,7 @@ class Module:
 
     def as_dict(self):
         return {"name": self.name, "title": self.title, "summary": self.summary, "description": self.description,
-                "category": self.category, "node_types": self.node_types, "requires": self.requires,
+                "category": self.category, "node_types": self.node_types, "requires": self.requires, "in_vpn_client": self.in_vpn_client,
                 "optional": self.optional, "settings": [s.as_dict() for s in self.settings],
                 "logins": [x.as_dict() for x in self.logins], "source": self.source, "pages": self.pages, "accounts": self.accounts, "sites": self.sites()}
 
@@ -488,6 +490,16 @@ class ModuleSet:
         if name not in self.modules:
             raise KiwiError("unknown module %r (have: %s)" % (name, ", ".join(self.modules)))
         return self.modules[name]
+
+    def on_vpn_client(self, names, node_type, apart=()):
+        """The apps for which a node whose list has the mesh app stays on the VPN client: those that run in its network
+        (onion, xmpp, tor, downloader, btcpay). With both, one WireGuard key has two ends and the master's peer moves
+        between them. Asked for by name beside the mesh app, the client stays too: it is another VPN's then. `apart`: apps
+        that go out without it (without_vpn)."""
+        names = [str(n) for n in names]
+        if node_type == "master" or "mesh" not in names or "vpn-client" in names:
+            return []
+        return [n for n in self.resolve(names) if self.get(n).in_vpn_client and n not in apart]
 
     def resolve(self, names, node_type=None, without=()):
         """Dependencies first, requested order otherwise. A required module
@@ -1327,6 +1339,57 @@ class Renderer:
                         rules.append(rule)
         return rules
 
+    def proxy_on_vpn(self, spec, ordered, base):
+        """Does the proxy answer at the mesh address: for a module's site, and for the machine's own page (its name and its
+        registry, which kiwi-server names) also when no module has one."""
+        own_page = (spec.module_config.get("reverse-proxy") or {}).get("machine_page") if "reverse-proxy" in ordered else ""
+        return bool(base["proxy_ip"]) and (any(self.ms.get(n).needs_vpn_dnat for n in ordered) or bool(own_page))
+
+    def vpn_ways(self, spec, ordered, base):
+        """What of a node may be opened from the VPN, the same with the mesh app as with the VPN client: [{app, proto, ports
+        ("80", "27015-27020"), source ("": anybody), to (nftables' words where it goes elsewhere, else "")}]. The web server,
+        SSH, the apps' own rules (vpn_rules), what a person added."""
+        out = []
+
+        def add(app, proto, ports, source="", to=""):
+            way = {"app": app, "proto": proto, "ports": [str(p).replace(":", "-") for p in ports], "source": source, "to": to}
+            if way not in out:
+                out.append(way)
+        mesh, client = (self.module_context(spec, ordered, base, n) if n in ordered else {} for n in ("mesh", "vpn-client"))
+        own = mesh or client
+        if base["enable_vpn_dnat"]:
+            add("reverse-proxy", "tcp", [80, 443])
+        if own.get("mesh_ssh", True):
+            port = int(own.get("ssh_port") or 22)
+            add("ssh", "tcp", [22], to="redirect to :%d" % port if port != 22 else "")
+            if mesh and port != 22:
+                add("ssh", "tcp", [port])
+        for name in ordered:
+            for rule in self.vpn_rules(spec, [name], base):
+                w = rule.split()
+                word = lambda *names: next((w[i + 1] for i, x in enumerate(w[:-1]) if x in names), "")      # noqa: E731
+                if word("-A", "-I") not in ("PREROUTING", "INPUT") or word("-j") not in ("DNAT", "ACCEPT"):
+                    continue            # (no way in: a rule for what goes out)
+                proto, ports = word("-p"), word("--dport", "--dports")
+                if proto not in ("tcp", "udp") or not re.fullmatch(r"\d+(:\d+)?(,\d+(:\d+)?)*", ports):
+                    raise KiwiError("modules/%s firewall: a way in from the VPN names tcp or udp and its ports: %s" % (name, rule))
+                to = word("--to-destination")
+                # (to the machine itself: a published port, which answers at the VPN address by itself)
+                if to.split(":")[0] == base["docker_gateway"]:
+                    to = ""
+                add(name, proto, ports.split(","), word("-s"), "dnat ip to %s" % to if to else "")
+        for r in client.get("extra_dnat_rules") or [] if not mesh else []:
+            port, _, proto = str(r).split(":")[0].partition("/")
+            add("vpn-client", proto or "tcp", [port])
+        for p in own.get("vpn_ports") or []:
+            port, _, proto = str(p).partition("/")
+            low, _, high = port.partition("-")
+            if not 0 < int(low) <= int(high or low) < 65536:        # (one wrong port, and none of the rules would load)
+                raise KiwiError("%s.vpn_ports: %s: ports are 1 to 65535, a range goes from the lower to the higher"
+                                % ("mesh" if mesh else "vpn-client", p))
+            add("mesh" if mesh else "vpn-client", proto, [port])
+        return out
+
     def exposure(self, spec):
         """What of this machine strangers reach through the master, when its proxy is public:
         (the names outside the fleet's domain, the ports modules ask to have handed on, as
@@ -1349,6 +1412,13 @@ class Renderer:
                     ports.append({"port": int(port), "to": int(to or port), "proxy_protocol": flag == "proxy",
                                   "proto": "udp" if flag == "udp" else "tcp"})
         return names, ports
+
+    def vpn_open(self, spec):
+        """What of this machine the VPN reaches (vpn_ways), for whoever shows it: kiwi-server's page of the machine."""
+        ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
+        base = self.base_context(spec, ordered)
+        base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, ordered, base)
+        return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, base)]
 
     def login_jails(self, spec, ordered, base):
         """The wrong logins of this machine's modules, for fail2ban: each module says where its
@@ -1415,11 +1485,9 @@ class Renderer:
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
         base["module_rules"] = self.vpn_rules(spec, own, base)
-        # the proxy answers at the mesh address for a module's site, and for the machine's own page
-        # (its name and its registry, which kiwi-server names) also when no module has one
-        own_page = (spec.module_config.get("reverse-proxy") or {}).get("machine_page") if "reverse-proxy" in ordered else ""
-        base["enable_vpn_dnat"] = bool(base["proxy_ip"]) and (any(
-            self.ms.get(n).needs_vpn_dnat for n in ordered if n not in ready) or bool(own_page))
+        base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, [n for n in ordered if n not in ready], base)
+        ways = self.vpn_ways(spec, own, base) if spec.node_type != "master" and {"mesh", "vpn-client"} & set(own) else []
+        base["vpn_ways"] = ways if "mesh" in own else []        # (the VPN client writes its own rules, its ports are checked here too)
         if not spec.vpn_ip:
             at_mesh = [n for n in own if self.ms.get(n).needs_vpn_dnat] if base["enable_vpn_dnat"] else []
             if (spec.module_config.get("vpn-client") or {}).get("extra_dnat_rules"):

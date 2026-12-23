@@ -63,9 +63,9 @@ default. `kiwi-modules profiles` prints the profiles and presets.
 
 ## Paths
 
-Paths in the machine file are relative to the file. The VPN client looks for
+Paths in the machine file are relative to the file. The VPN looks for
 the WireGuard configuration of the machine at `secrets/<hostname>.conf` when
-`vpn-client.wireguard_config` is not set. On a network managed with wg-easy,
+neither `mesh.config_a` nor `vpn-client.wireguard_config` is set. On a network managed with wg-easy,
 the master exports one such file per client.
 
 ## Generated secrets and the seed

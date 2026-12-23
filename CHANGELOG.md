@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **One address per machine (mesh 0.6.0, gateway 1.3.1):** both masters' interfaces carry it, and the VPN goes through the master that answers. Machines at one site are WireGuard peers at their LAN addresses and talk directly (`direct`, `site_port`). The mesh app moves to a standby master, follows a master's DNS name and waits for the clock at boot, as the VPN client does. A phone that changes the master while it only receives keeps its connection. Needs kiwi-server's part.
+- **One address through both masters (vpn-server 1.13.1, dns 1.5.0):** a machine's boot system answers at an address of its own (port 22) on every master. A second master translates its range for phones with the plain WireGuard app (`phones_subnet`). Every master answers names at 10.8.254.53, so a phone that moves between two masters keeps its name server. Needs kiwi-server's part.
+- **Plain WireGuard is the VPN server's default;** `wg_easy: true` brings wg-easy.
+- **The mesh app opens the same ports as the VPN client.** More ports with `vpn_ports`, on both (vpn-client 1.2.0).
+- **A new node is on the VPN by the mesh app:** the presets have `mesh` in place of `vpn-client`. A machine with onion, xmpp, tor, downloader or btcpay stays on the VPN client, and so does one whose VPN client has settings.
+- **Every app can go through the VPN** (`through_vpn`): what it opens on the Internet leaves through the machine's VPN client, or not at all.
+- **Public accounts**, a new app: accounts for people from the Internet, apart from your own. The network's own accounts app answers on the VPN only.
+- **Nextcloud, people by their account's id (accounts 1.8.0):** a renamed account keeps its files, and a new account with an old name starts empty. WebDAV by hand needs the id as the user name; the Nextcloud apps sign in on the web page as before.
+- **Nextcloud:** sign-in with the network's accounts works right after a restart of the machine.
+- **The apps' passwords follow a new seed** (kiwi-server's *Rotate service secrets*): the admin's password in Nextcloud, Immich and Paperless, while it is still the generated one. A password a person gave the admin stays theirs. Also Talk's TURN, signaling and recording secrets, the password of Nextcloud's full text search, and Firefox Sync's database password and server secret. The keys that encrypt data keep their value (2FAuth, Forgejo, the backups), and so do the admin passwords of BTCPay, OpenCloud, Portainer and Unsloth Studio, which are changed in the app.
+- **`rotate:` commands** get the value from before in `$OLD`, and end with 0 only when the new one works in the app.
+- **VPN server:** a machine that gets a new WireGuard key right after its master started again is no longer left out for up to two minutes.
+
 ## 0.222.0 — Public apps the short way on the VPN; the control page keeps its former names
 
 - **Public apps, the short way from the VPN:** PrivateBin, Paperless and BTCPay with a public name answer at `<app>-public.<machine>` on the VPN as well, without the way through the master.
