@@ -112,17 +112,48 @@ node:
 - Forgejo and Nextcloud take both, each as a way to sign in. A person from outside never
   becomes someone else by choosing their name: Nextcloud gives them a user ID of its own,
   and Forgejo asks for the password of a user who has the name already.
-- The public accounts give no rights: no admins, no desktop login. In Nextcloud people from
-  outside are in the group `public`, the network's own people in the group `network`. What
-  was for everyone there (`shared_folders`, `read_only_folders`, other external storage,
-  Talk) is for `network` once the public accounts are connected. To open a folder to people
-  from outside, name the group `public` for it in Nextcloud's external storage settings: a folder
-  made there without a group is `network`'s too. A
-  user made by hand in Nextcloud joins `network` with the next restart.
+- The public accounts give no rights: no admins, no desktop login.
+- In Nextcloud people from outside are in the group `public`, the network's own people in the
+  group `network`. A Nextcloud that has a group of one of these names already is not
+  connected: delete that group first.
+  - What was for everyone there (`shared_folders`, `read_only_folders`, other external
+    storage, Talk) is for `network` once the public accounts are connected. A folder an
+    admin makes later without a group is `network`'s too. To open a folder to people from
+    outside, name the group `public` for it in the external storage settings.
+  - People from outside receive what others share with them, and share nothing themselves,
+    not by link either. They are not offered other people's names.
+  - Nextcloud's address book of all accounts is switched off once, because it would show
+    people from outside each other's names and addresses. To have it back, run
+    `occ config:app:set dav system_addressbook_exposed --value=yes`.
+  - A user made by hand in Nextcloud joins `network` with the next restart, unless they are
+    or were in `public`. People who sign in with another provider of your own do not: add
+    them yourself.
 - In Forgejo a person from outside sees only the repositories they were added to. With
   `git.public_accounts_open: true` they see what every signed-in person sees: public
   repositories and profiles, also with `private` on, and those with the visibility
-  *limited*.
+  *limited*. Switched off again, it counts for each of them from their next sign-in.
+  - This is for people who come with a public account. With `git.registration: true` anyone
+    can make a user in Forgejo itself, and such a user is not limited.
+  - Whether a person is limited (*restricted*) follows the account they signed in with. An
+    admin's own setting of it lasts until that person's next sign-in.
+
+## A public name, and the way there from the VPN
+
+A public name leads through the master for everyone, also at home and on the VPN. Three
+apps with a public name therefore answer at a second name, which only the VPN knows and
+which leads to the machine directly:
+
+| App | Its name on the VPN |
+|---|---|
+| `paste` | `paste-public.<hostname>` |
+| `paperless` | `paperless-public.<hostname>` |
+| `btcpay` | `pay-public.<hostname>` |
+
+`paste.<hostname>` and the like still send the browser on to the public name. Sign in to
+Paperless with the network's accounts at the public name: the accounts app knows that
+address only. A link made at the second name (a paste, an invoice, a shared document) opens
+on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
+name. In your own module it is `vpn_name: NAME` in the `nginx` section.
 
 ## A hub
 

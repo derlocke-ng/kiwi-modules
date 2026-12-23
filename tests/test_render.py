@@ -1716,6 +1716,48 @@ esac
         self.assertIn("--mapping-uid=sub --mapping-display-name=name", read(out, "kiwi/cloud-accounts.sh"))
         self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
+    def test_the_accounts_settings_wait_for_nextclouds_own_start_script(self):
+        """While the image's start script runs, it writes config.php again and again: "occ status" answers long before that is
+        over, and a setting made then was lost after a machine's restart (22 Dec 2026)."""
+        out = self.render("ncwait", self.folders_data(accounts_client="nextcloud-sh3", accounts_secret="golden-accounts-secret",
+                                                      accounts_issuer="https://id.sh3.home/oauth2/openid/nextcloud-sh3"))
+        self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", read(out, "nextcloud-aio-nextcloud/kiwi.config.php"))
+        self.assertNotIn("allow_local", read(self.render("ncwait0", SH3), "nextcloud-aio-nextcloud/kiwi.config.php"))
+        box = os.path.join(out, "box")
+        os.makedirs(box)
+        for name, text in (("podman", """#!/bin/bash
+case "$*" in
+*" nc -z 127.0.0.1 9000") n=$(cat {0}/n 2>/dev/null || echo 0); echo $((n + 1)) > {0}/n; echo port >> {0}/log; [ "$n" -ge 2 ] ;;
+*" status "*) echo '{{"installed":true,"maintenance":false,"needsDbUpgrade":false}}' ;;
+*) echo set >> {0}/log; echo '"user_oidc"' ;;
+esac
+""".format(box)), ("sleep", "#!/bin/bash\n"), ("flock", "#!/bin/bash\nshift 3; exec \"$@\"\n")):
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(box, name), 0o755)
+        sh = read(out, "kiwi/cloud-accounts.sh").replace("/home/user/docker/kiwi/cloud-accounts.env", os.path.join(out, "kiwi/cloud-accounts.env"))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, env=dict(os.environ, PATH=box + ":" + os.environ["PATH"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = read(box, "log").split()
+        self.assertEqual(said[:3], ["port"] * 3)
+        self.assertEqual(set(said[3:]), {"set"})
+        # PHP never answers, or Nextcloud stays in maintenance: nothing is written, and the unit says so and tries again
+        self.assertIn("Restart=on-failure\nRestartSec=300\n", read(out, "host-units/kn-cloud-accounts.service"))
+        kept = self.render("ncwait1", self.folders_data(company=True))
+        for script in (sh, read(kept, "kiwi/cloud-retention.sh")):
+            for was, never in (('[ "$n" -ge 2 ]', "false"), ('"maintenance":false', '"maintenance":true')):
+                fake = read(box, "podman")
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake.replace(was, never))
+                with open(os.path.join(box, "log"), "w"):
+                    pass
+                r = subprocess.run(["bash", "-c", script.replace("{1..360}", "{1..3}")], capture_output=True, text=True,
+                                   env=dict(os.environ, PATH=box + ":" + os.environ["PATH"]))
+                self.assertEqual((r.returncode, "Nextcloud is not up" in r.stderr), (1, True), r.stderr)
+                self.assertNotIn("set", read(box, "log").split())
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake)
+
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-folders.service")))
@@ -4211,12 +4253,25 @@ class TestFederation(unittest.TestCase):
         self.assertLess(nc.index('"spreed", "allowed_groups", \'["network"]\''), nc.index("user_oidc:provider public-accounts"))
         self.assertLess(nc.index("CREATE OR REPLACE TRIGGER kiwi_not_for_everybody"), nc.index('setApplicableGroups(["network"])'))   # and later ones
         self.assertIn("the public accounts are not connected", nc)
+        # who is or was from outside is never added to network, also when their provider was deleted in Nextcloud: that goes by a mark
+        # of our own, not by what providers there are. Tried in the lab, with a Nextcloud
+        self.assertLess(nc.index('foreach ($public->getUsers() as $u) $c->setUserValue($u->getUID(), "kiwi", "public", "yes")'), nc.index("$network->addUser($u)"))
+        self.assertIn('$c->getUserValue($u->getUID(), "kiwi", "public", "") !== "") return;', nc)
+        self.assertIn('$known = $mark === "yes" || array_diff($ids, ["accounts"]) ? ["Database"]', nc)
+        # an admin's own group of that name is not taken over; public shares nothing and is offered nobody's name
+        self.assertLess(nc.index("$groups->groupExists($g)"), nc.index('$groups->createGroup("public")'))
+        for key in ("shareapi_exclude_groups_list", "shareapi_only_share_with_group_members_exclude_group_list"):
+            self.assertLess(nc.index('$c->setAppValue("core", "%s"' % key), nc.index("user_oidc:provider public-accounts"))
+        self.assertIn("nc -z 127.0.0.1 9000", nc)                               # and all of it once PHP answers
+        self.assertIn("allow_local_remote_servers", read(out, "nextcloud-aio-nextcloud/kiwi.config.php"))
         self.assertNotIn("PUBLIC-SECRET", nc)
         env = services["kn-git"]["environment"]
         self.assertIn("KIWI_PUBLIC_OIDC_CLIENT=git-public", env)
         self.assertIn("FORGEJO__oauth2_client__ACCOUNT_LINKING=login", env)
         self.assertRegex(read(out, "kn-git/start.sh"), r'provider public-accounts "\$KIWI_PUBLIC_OIDC_CLIENT" "\$public_oidc_secret" "\$KIWI_PUBLIC_OIDC_ISSUER" '
                          r'--required-claim-name kiwi_roles --required-claim-value public \\\n +--group-claim-name kiwi_roles --restricted-group public\n')
+        n["node"]["git"].update(accounts_client="git-in", accounts_issuer="https://id.sh3.home/oauth2/openid/git-in", accounts_secret="S")
+        self.assertIn("--admin-group admin --restricted-group nobody\n", read(self.render("accounts-two-both", n), "kn-git/start.sh"))
         n["node"]["git"]["public_accounts_open"] = True
         self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
 
@@ -4722,6 +4777,52 @@ esac
         n["node"]["reverse-proxy"] = {}
         with open(os.path.join(self.render("alias-none", n), "kn-nginx", "nginx.conf")) as f:
             self.assertNotIn("return 301 https://git.", f.read())
+
+    def test_a_public_app_answers_on_the_vpn_itself_too(self):
+        """Backlog 42. The public name leads through the master, at home as well."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "paste", "paperless", "btcpay", "git"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        n["node"]["reverse-proxy"] = dict(n["node"].get("reverse-proxy") or {}, public=True, via="10.8.0.1")
+        names = {"paste": ("paste_domain", "paste"), "paperless": ("paperless_domain", "paperless"), "btcpay": ("pay_hostname", "pay"),
+                 "git": ("git_hostname", "git")}
+
+        def nginx_of(case, end):
+            for mod, (key, word) in names.items():
+                n["node"][mod] = dict({k: v for k, v in (n["node"].get(mod) or {}).items() if k not in (key, "onion")},
+                                      **({key: word + end} if end else {}))
+            n["node"]["paperless"]["onion"] = {"paperless": "a" * 56 + ".onion"}
+            n["node"]["reverse-proxy"]["public"] = case.startswith("public")
+            out = self.render("near-" + case, n)
+            blocks = {re.search(r"server_name ([^;]+);", b).group(1): b
+                      for b in re.split(r"(?m)^    server \{$", read(out, "kn-nginx/nginx.conf")) if "server_name " in b}
+            env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-paperless"]["environment"]
+            return blocks, [e.split("=", 1)[1] for e in env if e.startswith("PAPERLESS_CSRF")]
+        blocks, origins = nginx_of("public", ".example.org")
+        for word in ("paste", "paperless", "pay"):
+            near, far = blocks[word + "-public.sh3.home"], blocks[word + ".example.org"]
+            self.assertIn("listen 443 ssl;", near)
+            self.assertNotIn("8443", near)                              # the VPN's door only, never the master's
+            self.assertNotIn("return 301", near)
+            self.assertNotIn("/acme/", near)                            # the machine's own certificate
+            pass_ = re.search(r"set \$\w+ [^;]+;|proxy_pass [^;]+;", far).group(0)
+            self.assertIn(pass_, near)
+            self.assertIn("return 301 https://%s.example.org" % word, blocks[word + ".sh3.home"])
+        self.assertNotIn("git-public.sh3.home", blocks)                 # one address of its own: only sent on
+        self.assertEqual(origins, ["https://paperless-public.sh3.home,http://%s.onion" % ("a" * 56)])
+        # a VPN group's rule for the public name counts here too: refused at one, refused at the other
+        n["node"]["reverse-proxy"]["access"] = {"names": {"paste.example.org": [], "pay.example.org": ["10.8.9.0/24"]},
+                                                "others": ["10.8.7.0/24"]}
+        blocks, _ = nginx_of("public-groups", ".example.org")
+        refused = {b: re.findall(r"deny (10\.8\.[79]\.\S+);", blocks[b]) for b in blocks}
+        for word, want in (("paste", []), ("pay", ["10.8.9.0/24"]), ("paperless", ["10.8.7.0/24"])):
+            self.assertEqual((refused[word + "-public.sh3.home"], refused[word + ".example.org"]), (want, want), word)
+        del n["node"]["reverse-proxy"]["access"]
+        # a name inside the network leads there directly already
+        for case, end in (("none", ""), ("inside", ".home")):
+            blocks, origins = nginx_of(case, end)
+            self.assertFalse([b for b in blocks if "-public" in b], case)
+            self.assertEqual(origins, ["http://%s.onion" % ("a" * 56)])
 
     def test_the_bundle_says_which_module_each_container_is_of(self):
         from kiwimodules import machine as machmod, modules as modmod, profiles
