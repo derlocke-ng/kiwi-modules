@@ -1715,6 +1715,48 @@ esac
         self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
         self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
+    def test_the_accounts_settings_wait_for_nextclouds_own_start_script(self):
+        """While the image's start script runs, it writes config.php again and again: "occ status" answers long before that is
+        over, and a setting made then was lost after a machine's restart (22 Dec 2026)."""
+        out = self.render("ncwait", self.folders_data(accounts_client="nextcloud-sh3", accounts_secret="golden-accounts-secret",
+                                                      accounts_issuer="https://id.sh3.home/oauth2/openid/nextcloud-sh3"))
+        self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", read(out, "nextcloud-aio-nextcloud/kiwi.config.php"))
+        self.assertNotIn("allow_local", read(self.render("ncwait0", SH3), "nextcloud-aio-nextcloud/kiwi.config.php"))
+        box = os.path.join(out, "box")
+        os.makedirs(box)
+        for name, text in (("podman", """#!/bin/bash
+case "$*" in
+*" nc -z 127.0.0.1 9000") n=$(cat {0}/n 2>/dev/null || echo 0); echo $((n + 1)) > {0}/n; echo port >> {0}/log; [ "$n" -ge 2 ] ;;
+*" status "*) echo '{{"installed":true,"maintenance":false,"needsDbUpgrade":false}}' ;;
+*) echo set >> {0}/log; echo '"user_oidc"' ;;
+esac
+""".format(box)), ("sleep", "#!/bin/bash\n"), ("flock", "#!/bin/bash\nshift 3; exec \"$@\"\n")):
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(box, name), 0o755)
+        sh = read(out, "kiwi/cloud-accounts.sh").replace("/home/user/docker/kiwi/cloud-accounts.env", os.path.join(out, "kiwi/cloud-accounts.env"))
+        r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, env=dict(os.environ, PATH=box + ":" + os.environ["PATH"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        said = read(box, "log").split()
+        self.assertEqual(said[:3], ["port"] * 3)
+        self.assertEqual(set(said[3:]), {"set"})
+        # PHP never answers, or Nextcloud stays in maintenance: nothing is written, and the unit says so and tries again
+        self.assertIn("Restart=on-failure\nRestartSec=300\n", read(out, "host-units/kn-cloud-accounts.service"))
+        kept = self.render("ncwait1", self.folders_data(company=True))
+        for script in (sh, read(kept, "kiwi/cloud-retention.sh")):
+            for was, never in (('[ "$n" -ge 2 ]', "false"), ('"maintenance":false', '"maintenance":true')):
+                fake = read(box, "podman")
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake.replace(was, never))
+                with open(os.path.join(box, "log"), "w"):
+                    pass
+                r = subprocess.run(["bash", "-c", script.replace("{1..360}", "{1..3}")], capture_output=True, text=True,
+                                   env=dict(os.environ, PATH=box + ":" + os.environ["PATH"]))
+                self.assertEqual((r.returncode, "Nextcloud is not up" in r.stderr), (1, True), r.stderr)
+                self.assertNotIn("set", read(box, "log").split())
+                with open(os.path.join(box, "podman"), "w") as f:
+                    f.write(fake)
+
     def test_without_shared_folders_there_is_no_unit(self):
         out = self.render("folders2", SH3)
         self.assertFalse(os.path.exists(os.path.join(out, "host-units", "kn-cloud-folders.service")))
