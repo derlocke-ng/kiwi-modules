@@ -2978,9 +2978,10 @@ trap 'test_clean' EXIT
         self.assertIn('tcp dport { 8080 } accept comment "mesh"', table)
         self.assertIn('udp dport { 27015-27020 } accept comment "mesh"', table)
         self.assertNotIn('"ssh"', table)
-        for wrong in ("8080", "80/icmp", "x/tcp", "8080/tcp } accept; #"):
-            with self.assertRaisesRegex(AssertionError, "1 != 0", msg=wrong):
-                self.render("open4", self._ports_node("open4", "mesh", mesh={"vpn_ports": [wrong]}))
+        for on in ("mesh", "vpn-client"):       # (a port that cannot be: nft would take none of the rules)
+            for wrong in ("8080", "80/icmp", "x/tcp", "8080/tcp } accept; #", "70000/tcp", "0/udp", "9002-9000/tcp", "9000-70000/tcp"):
+                with self.assertRaisesRegex(AssertionError, "1 != 0", msg=wrong):
+                    self.render("open4", self._ports_node("open4", on, **{on: {"vpn_ports": [wrong]}}))
         # its unit is up before any network is, and an apply in which it is not ends with an error
         unit = read(out, "host-units/kn-vpn-ports.service")
         self.assertRegex(unit, r"(?m)^Before=network-pre.target kn-mesh.service kiwi-stack.service$")

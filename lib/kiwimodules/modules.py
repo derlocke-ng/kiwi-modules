@@ -1239,6 +1239,10 @@ class Renderer:
             add("vpn-client", proto or "tcp", [port])
         for p in own.get("vpn_ports") or []:
             port, _, proto = str(p).partition("/")
+            low, _, high = port.partition("-")
+            if not 0 < int(low) <= int(high or low) < 65536:        # (one wrong port, and none of the rules would load)
+                raise KiwiError("%s.vpn_ports: %s: ports are 1 to 65535, a range goes from the lower to the higher"
+                                % ("mesh" if mesh else "vpn-client", p))
             add("mesh" if mesh else "vpn-client", proto, [port])
         return out
 
@@ -1336,7 +1340,8 @@ class Renderer:
         base["f2b_jails"] = self.login_jails(spec, own, base)
         base["module_rules"] = self.vpn_rules(spec, own, base)
         base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, [n for n in ordered if n not in ready], base)
-        base["vpn_ways"] = self.vpn_ways(spec, own, base) if "mesh" in own and spec.node_type != "master" else []
+        ways = self.vpn_ways(spec, own, base) if spec.node_type != "master" and {"mesh", "vpn-client"} & set(own) else []
+        base["vpn_ways"] = ways if "mesh" in own else []        # (the VPN client writes its own rules, its ports are checked here too)
         if not spec.vpn_ip:
             at_mesh = [n for n in own if self.ms.get(n).needs_vpn_dnat] if base["enable_vpn_dnat"] else []
             if (spec.module_config.get("vpn-client") or {}).get("extra_dnat_rules"):
