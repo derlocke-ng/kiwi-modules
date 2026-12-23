@@ -183,10 +183,14 @@ N
     wait_for=1; if ping -c 1 -W 0.7 127.0.0.1 >/dev/null 2>&1; then wait_for=0.7; fi
     # ---- the VPN subnet's route: through each master that answers, the first one first -----------------------------------
     declare -A away=([a]=0 [b]=0) miss=([a]=0 [b]=0) good=([a]=3 [b]=3) up=([a]=1 [b]=1) routed=([a]=on [b]=on)
-    route_to() {    # LETTER on|off: in the machine's tables, and in the master's own (what came through it is answered there)
+    # - The first master's tunnel at its standby master while the second one answers: the subnet stays with the second.
+    #   Every machine is there, and at the standby master only those that lost the first one too. (A machine that lost only
+    #   its own way to the first master would reach nobody through the standby.)
+    route_to() {    # LETTER on|off|aside: in the machine's tables, and in the master's own (what came through it is answered
+        # there). aside: in its own only
         local t
         for t in $TABLES ${WAY[$1]}; do
-            if [ "$2" = off ]; then ip route del table "$t" "$subnet" dev "kiwi-mesh-$1" 2>/dev/null || true
+            if [ "$2" = off ] || { [ "$2" = aside ] && [ "$t" != "${WAY[$1]}" ]; }; then ip route del table "$t" "$subnet" dev "kiwi-mesh-$1" 2>/dev/null || true
             elif [ "$t" = 128 ]; then ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true
             else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true; fi
         done
@@ -229,7 +233,32 @@ N
         if connect "$1" "$ip:$port"; then known[$1]=$ip; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
     }
     # ---- the first master and its standby masters ----------------------------------------------------------------------
-    down=0; back=0; wait_back=$BACK; returned=0; steady=0; probing=''
+    placed=$(standby); down=0; back=0; wait_back=$BACK; returned=0; steady=0; probing=''
+    # The first master and its standby masters have one WireGuard key. One that this machine left still has a session with it
+    # and shakes hands anew while something is left to send; WireGuard then follows that one, and the tunnel is where nobody
+    # chose it to be. So what comes to this tunnel from the others is dropped: ENDS' addresses, and the one it left.
+    left=''; shut=none
+    shut_out() {
+        local i ip port now='' rules=''
+        [ "$MANY" -ge 2 ] && command -v nft >/dev/null 2>&1 || return 0
+        port=$(wg show kiwi-mesh-a listen-port 2>/dev/null) || port=''
+        [[ $port =~ ^[1-9][0-9]*$ ]] || return 0
+        now=$(goes_to a); now=${now%:*}; ip=$(place a); if numbered "${ip%:*}"; then now=${ip%:*}; elif [ -n "${known[a]}" ]; then now=${known[a]}; fi
+        for (( i = 0; i <= MANY; i++ )); do
+            if [ "$i" = "$MANY" ]; then ip=$left; elif [ "$i" = "$placed" ]; then continue; else ip=${ENDS[$i]%:*}; ip=${ip%:*}; fi
+            [ -n "$ip" ] && [ "$ip" != "$now" ] && numbered "$ip" || continue
+            case $ip in \[*) rules+="ip6 saddr ${ip//[\[\]]/} udp dport $port drop;" ;; *) rules+="ip saddr $ip udp dport $port drop;" ;; esac
+        done
+        [ "$rules" != "$shut" ] || return 0
+        nft -f - <<N 2>/dev/null || return 0
+table inet kiwi_mesh_left
+delete table inet kiwi_mesh_left
+table inet kiwi_mesh_left {
+    chain in { type filter hook input priority raw; policy accept; $rules }
+}
+N
+        shut=$rules
+    }
     machine_answers() { # HOST SSH-PORT: its sshd greets
         local ip=$1; if ! numbered "$ip"; then ip=$(answers_of "$ip"); ip=${ip%% *}; fi
         [ -n "$ip" ] || return 1
@@ -239,14 +268,16 @@ N
     move_to() {     # INDEX in ENDS
         local to
         mkdir -p "${at%/*}" && echo "$1" > "$at.new" && mv -f "$at.new" "$at" || return 0
-        to=$(place a); known[a]=''; down=0; back=0
+        # (another machine: it counts once it has answered three times, until then the VPN goes through the second master)
+        left=$(goes_to a); left=${left%:*}
+        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; up[a]=0; shut_out
         echo "mesh: the first master's tunnel goes to $to now"
         if numbered "${to%:*}"; then connect a "$to" || true; else looking[a]=''; look_up a; fi
     }
     standbys() {    # every second
         local i got first=${ENDS[0]:-}
         [ "$MANY" -ge 2 ] && [ -e "$sys/kiwi-mesh-a" ] && command -v wg >/dev/null 2>&1 || return 0
-        i=$(standby)
+        i=$(standby); shut_out
         if [ "${miss[a]}" = 0 ]; then
             down=0; steady=$(( steady + 1 ))
             if [ "$i" = 0 ] && [ "$steady" -ge "$STEADY" ]; then wait_back=$BACK; returned=0; fi
@@ -446,13 +477,17 @@ N
             for x in a b; do
                 [ -e "$sys/kiwi-mesh-$x" ] || continue
                 o=b; if [ "$x" = b ]; then o=a; fi
-                want=on; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then want=off; fi
+                want=on; if [ "${up[$x]}" = 0 ] && [ "${up[$o]}" = 1 ] && [ -e "$sys/kiwi-mesh-$o" ]; then want=off
+                elif [ "$x" = a ] && [ "$placed" != 0 ] && [ "${up[b]}" = 1 ] && [ -e "$sys/kiwi-mesh-b" ]; then want=aside; fi
                 if [ "${routed[$x]}" != "$want" ]; then
-                    if [ "$want" = off ]; then echo "mesh: the master ${MASTER[$x]} did not answer twice: the VPN goes through ${MASTER[$o]}"
-                    else echo "mesh: the master ${MASTER[$x]} answers again: the VPN goes through it"; fi
+                    case ${routed[$x]}-$want in
+                        *-on) echo "mesh: the master ${MASTER[$x]} answers again: the VPN goes through it" ;;
+                        *-aside) echo "mesh: the standby master of ${MASTER[$x]} answers: the VPN stays with ${MASTER[$o]}" ;;
+                        on-off) echo "mesh: the master ${MASTER[$x]} did not answer twice: the VPN goes through ${MASTER[$o]}" ;;
+                    esac
                 fi
-                # (again every ten seconds, and every second while it is off: systemd-networkd puts its routes back)
-                if [ "${routed[$x]}" != "$want" ] || [ "$want" = off ] || (( tick % every == 0 )); then route_to "$x" "$want"; fi
+                # (again every ten seconds, and every second while it is not on: systemd-networkd puts its routes back)
+                if [ "${routed[$x]}" != "$want" ] || [ "$want" != on ] || (( tick % every == 0 )); then route_to "$x" "$want"; fi
                 routed[$x]=$want
             done
         fi
@@ -653,7 +688,8 @@ N
     # A phone or a machine that went to the other master is heard there with its next packet. One that only receives sends
     # none: WireGuard drops what comes from the master it left, so no ACK goes out, and both sides would wait for good.
     # So what a TCP connection sends while nothing came back for a second or two (`silent`: it is sent again anyway) goes
-    # through the other master as well. Whatever arrives is answered, and that answer sets the mark above.
+    # through the other master as well. Whatever arrives is answered, and that answer sets the mark above. The first packet
+    # of a connection too: a machine that lost only its own way to the first master is asked through that one by the others.
     # Not for a phone with the plain WireGuard app: it is seen in the second master's range, and has one master only.
     # (A copy goes to the master's address, which has a route of its own; the master sends it on to the packet's destination.)
     if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
@@ -663,7 +699,7 @@ delete table ip kiwi_mesh_try
 table ip kiwi_mesh_try {
     set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
     set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
-    set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
+    set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 900ms; }
     chain came {
         type filter hook prerouting priority mangle + 1; policy accept;
         iifname "kiwi-mesh-*" meta l4proto tcp ct id != @heard add @heard { ct id } delete @silent { ct id }
@@ -673,7 +709,7 @@ table ip kiwi_mesh_try {
         oifname != { "kiwi-mesh-a", "kiwi-mesh-b" } return
         ip daddr != $subnet return
         meta l4proto != tcp return
-        ct state != established return
+        ct state != { new, established } return
         ct id @heard return
         ct id != @silent add @silent { ct id } add @asked { ct id } return
         ct id @asked return

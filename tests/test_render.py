@@ -2955,7 +2955,7 @@ trap 'test_clean' EXIT
             with open(os.path.join(b, name), "w", encoding="utf-8") as fh:
                 fh.write("#!/bin/sh\n%s\n" % text)
             os.chmod(os.path.join(b, name), 0o755)
-        for job, deleted in (("restart", 0), ("stop", 4), ("", 4)):
+        for job, deleted in (("restart", 0), ("stop", 5), ("", 5)):
             asked = os.path.join(b, "asked" + job)
             subprocess.run(["bash", "-c", stop], env=dict(os.environ, PATH=b + ":" + os.environ["PATH"], JOB=job, ASKED=asked), check=True)
             self.assertEqual(len(read(b, "asked" + job).splitlines()) if os.path.exists(asked) else 0, deleted, job)
@@ -2992,6 +2992,7 @@ trap 'test_clean' EXIT
         off = self.render("one-off", self._mesh_node("one-off", direct=False, site_port=51999))
         self.assertNotIn("51999", read(off, "stack.sh"))
         self.assertIn("ExecStopPost=-/bin/sh -c 'ip link delete kiwi-mesh-site", read(out, "host-units/kn-mesh-watch.service"))
+        self.assertIn("PartOf=kn-mesh.service\n", read(out, "host-units/kn-mesh-watch.service"))
         # a machine without nft: it says what it does not get, and goes on (only the tools the script needs in its PATH)
         tools = os.path.join(t, "tools")
         os.makedirs(tools)

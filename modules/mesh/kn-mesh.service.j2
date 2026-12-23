@@ -10,7 +10,7 @@ RemainAfterExit=yes
 ExecStart=/bin/bash {{ docker_dir }}/kiwi/mesh.sh
 # (a machine that leaves the mesh app: its rules for the VPN's addresses on other cards and for the answers go with it. Not when
 # it only starts anew, as in an apply: a container's connection that began meanwhile stopped at the next change of its way)
-ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-mesh.service  *restart" && exit 0; nft delete table inet kiwi_mesh 2>/dev/null; nft delete table inet kiwi_mesh_way 2>/dev/null; nft delete table ip kiwi_mesh_try 2>/dev/null; nft delete table ip kiwi_mesh_src 2>/dev/null; ip rule del pref 151 2>/dev/null; ip rule del pref 152 2>/dev/null; true'
+ExecStop=-/bin/sh -c 'systemctl list-jobs --no-legend 2>/dev/null | grep -q "kn-mesh.service  *restart" && exit 0; nft delete table inet kiwi_mesh 2>/dev/null; nft delete table inet kiwi_mesh_way 2>/dev/null; nft delete table ip kiwi_mesh_try 2>/dev/null; nft delete table inet kiwi_mesh_left 2>/dev/null; nft delete table ip kiwi_mesh_src 2>/dev/null; ip rule del pref 151 2>/dev/null; ip rule del pref 152 2>/dev/null; true'
 
 [Install]
 WantedBy=multi-user.target
