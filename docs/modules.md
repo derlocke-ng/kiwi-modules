@@ -239,8 +239,7 @@ The Nextcloud apps for desktops and phones sign in on the web page and need no i
 ## When a person leaves
 
 An app that signs people in with the network's accounts keeps its own sessions, API tokens and
-SSH keys. They go on after the account is disabled. So five apps have a script in
-`~/docker/kiwi/people/`, which kiwi-server runs on the app's machine when an account is
+SSH keys. Five apps have a script for them in `~/docker/kiwi/people/`, which kiwi-server runs on the app's machine when an account is
 disabled, enabled or deleted, and when it leaves the group `admins`. It knows people by the id
 of their account.
 
