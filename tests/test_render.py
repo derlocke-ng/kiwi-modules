@@ -3532,6 +3532,49 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
 
+    def test_what_the_masters_of_linked_networks_tell_each_other(self):
+        """fed-link: each linked network is told its own part over the link (kiwi-server's link_info), and nobody else asks."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        same = dict(self.PARTNER, mesh="10.8.0.0/16", domain=m["domain"], dns="10.8.0.1", **{"from": []},
+                    seen_as={"mesh": "10.208.0.0/16", "domain": "kiwi3." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"})
+        m["master"].setdefault("vpn-server", {}).update(federation={"kiwi2": self.PARTNER, "kiwi3": same}, link_info={"kiwi2": {"ca": "PEM <2>"}})
+        out = self.render("gate-link", m)
+        with open(os.path.join(out, "km-vpn-server", "fed-link", "fed-link.json")) as f:
+            self.assertEqual(json.load(f), [
+                {"name": "kiwi2", "at": self.PARTNER["dns"], "mesh": self.PARTNER["mesh"], "tell": {"ca": "PEM <2>"}},
+                {"name": "kiwi3", "at": "10.208.0.1", "mesh": "10.8.0.0/16", "tell": {}}])
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertIn("km-fed-link:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-link\n    network_mode: service:km-vpn-server", f.read())
+        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+            start = f.read()
+        rules = [x for x in start.splitlines() if x.startswith("iptables -I INPUT") and ("51824" in x or x.endswith("-i wg-fed -j DROP"))]
+        self.assertEqual(rules, ["iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT", "iptables -I INPUT 5 -i wg-fed -j DROP",
+                                 "iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP"])
+
+    def test_who_asks_over_the_link_is_the_network_whose_key_has_the_address(self):
+        """fed-link takes an address for the linked network WireGuard takes it from (start.sh's allowed-ips): also with one that is
+        the exit, whose key has every other address, one seen under another mesh, one inside another's, one that cannot be asked."""
+        import ipaddress
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        fed = {"exit": dict(self.PARTNER, exit=True, **{"from": []}),
+               "same": dict(self.PARTNER, mesh="10.8.0.0/16", dns="10.8.0.1", public_key="c2FtZS1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9", **{"from": []},
+                            seen_as={"mesh": "10.208.0.0/16", "domain": "same." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"}),
+               "bits": dict(self.PARTNER, mesh="10.20.0.1/16", dns="10.20.0.1", public_key="Yml0cy1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDAwMDA9", **{"from": []}),
+               "inside": dict(self.PARTNER, mesh="10.20.128.0/17", dns="", public_key="aW5zaWRlLXB1YmxpYy1rZXktbm90LXJlYWwtMDAwMDA9", **{"from": []})}
+        m["master"].setdefault("vpn-server", {})["federation"] = fed
+        out = os.path.join(self.render("gate-asks", m), "km-vpn-server")
+        with open(os.path.join(out, "start.sh")) as f:
+            peers = re.findall(r"^wg set wg-fed peer (\S+) .* allowed-ips (\S+)", f.read(), re.M)
+        self.assertEqual(len(peers), len(fed))
+        held = [(ipaddress.ip_network(net, strict=False), next(n for n, p in fed.items() if p["public_key"] == key.strip("'")))
+                for key, nets in peers for net in nets.strip("'").split(",")]
+        links = TestFedLink.module().Links(os.path.join(out, "fed-link", "fed-link.json"))
+        for address, who in (("10.10.0.1", "exit"), ("10.8.255.254", "same"), ("10.8.0.77", "same"), ("10.208.0.77", None), ("10.20.0.1", "bits"),
+                             ("10.20.200.1", "inside"), ("198.51.100.7", None)):
+            key = max((net.prefixlen, i, n) for i, (net, n) in enumerate(held) if ipaddress.ip_address(address) in net)[2]
+            self.assertIn(who, (key, None), address)         # (never another one's than the key's; the exit's other addresses are nobody's)
+            self.assertEqual((links.of(address) or {}).get("name"), who, address)
+
     def test_a_shared_node_answers_the_name_a_partner_of_the_same_domain_gives_it(self):
         m = json.loads(json.dumps(SH3))
         m["node"]["reverse-proxy"] = dict(m["node"].get("reverse-proxy") or {}, federation={
@@ -7172,6 +7215,133 @@ class TestLanGroups(unittest.TestCase):
         with open(os.path.join(out, "stack.sh")) as f:
             self.assertIn("KS_STACK_VLANS=('20 192.168.20.5/24 eth0' '30 192.168.30.5/24')", f.read())
 
+class TestFedLink(unittest.TestCase):
+    """What the masters of two linked networks tell each other (vpn-server/fed-link.py.j2)."""
+
+    @staticmethod
+    def module():
+        import importlib.util
+        import jinja2
+        path = os.path.join(os.path.dirname(__file__), "..", "modules", "vpn-server", "fed-link.py.j2")
+        with open(path) as f:
+            code = jinja2.Environment().from_string(f.read()).render()
+        m = importlib.util.module_from_spec(importlib.util.spec_from_loader("fedlink", loader=None))
+        exec(compile(code, path, "exec"), m.__dict__)
+        return m
+
+    def setUp(self):
+        self.m = self.module()
+
+    def test_each_is_told_its_own_part(self):
+        import base64
+        import http.client
+        import socket
+        import threading
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "fed-link.json")
+
+        def rows(tell):
+            with open(path + ".new", "w") as f:
+                json.dump([{"name": "other", "at": "127.0.0.9", "mesh": "10.10.0.0/16", "tell": {"ca": "not yours"}},
+                           {"name": "kiwi2", "at": "127.0.0.1", "mesh": "127.0.0.0/8", "tell": tell}], f)
+            os.replace(path + ".new", path)
+        rows({"ca": "one"})
+        with socket.create_server(("127.0.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
+
+        def asked(what="/link"):
+            for _ in range(50):
+                try:
+                    c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                    c.request("GET", what)
+                    r = c.getresponse()
+                    return r.status, r.read()
+                except ConnectionRefusedError:
+                    time.sleep(0.1)
+        self.assertEqual(asked(), (200, b'{"ca": "one"}'))
+        self.assertEqual(asked("/fed-link.json")[0], 404)
+        rows({"ca": "two"})                                             # another content: said without a restart
+        self.assertEqual(asked(), (200, b'{"ca": "two"}'))
+        got = list(self.m.ask(path, port))                              # the one that does not answer is left out
+        self.assertEqual([(n, json.loads(base64.b64decode(b))) for n, b in got], [("kiwi2", {"ca": "two"})])
+        with socket.create_connection(("127.0.0.1", port)):             # one that says nothing holds up nobody else
+            self.assertEqual(asked()[0], 200)
+        with open(path, "w") as f:
+            json.dump([{"name": "other", "at": "127.0.0.9", "mesh": "10.10.0.0/16", "tell": {"ca": "not yours"}}], f)
+        self.assertEqual(asked()[0], 403)                               # an address of no linked network
+
+    def test_a_slow_one_costs_no_other_its_answer(self):
+        """One linked network answers, and asks, a byte at a time: the others' answers come at once, and what is slow ends."""
+        import http.client
+        import socket
+        import threading
+        self.m.ANSWER = 3
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        path = os.path.join(tmp, "fed-link.json")
+        with open(path, "w") as f:
+            json.dump([{"name": "odd", "at": "", "mesh": "no mesh", "tell": {}},           # (one that cannot be read is left out)
+                       {"name": "slow", "at": "127.1.0.1", "mesh": "127.1.0.1/16", "tell": {}},
+                       {"name": "good", "at": "127.2.0.1", "mesh": "127.2.0.1/16", "tell": {"ca": "x"}}], f)
+        with socket.create_server(("127.2.0.1", 0)) as s:
+            port = s.getsockname()[1]
+        threading.Thread(target=self.m.serve, args=(path, ("127.2.0.1", port)), daemon=True).start()
+        slow = socket.create_server(("127.1.0.1", port))
+        self.addCleanup(slow.close)
+
+        def trickle(c, head):
+            try:
+                c.sendall(head)
+                while True:
+                    c.sendall(b"X")
+                    time.sleep(0.2)
+            except OSError:
+                pass
+
+        def answers():
+            while True:
+                try:
+                    c = slow.accept()[0]
+                except OSError:
+                    return
+                c.recv(4096)
+                threading.Thread(target=trickle, args=(c, b"HTTP/1.0 200 OK\r\nContent-Length: 400000\r\n\r\n"), daemon=True).start()
+        threading.Thread(target=answers, daemon=True).start()
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.2.0.1", port), 1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+        def ask_as(source):
+            c = http.client.HTTPConnection("127.2.0.1", port, timeout=8, source_address=(source, 0))
+            try:
+                c.request("GET", "/link")
+                return c.getresponse().status
+            finally:
+                c.close()
+        # the slow one asks many times at once, a byte at a time: the good one is answered at once, meanwhile
+        held = [socket.create_connection(("127.2.0.1", port), 5, source_address=("127.1.0.1", 0)) for _ in range(12)]
+        for c in held:
+            self.addCleanup(c.close)
+            threading.Thread(target=trickle, args=(c, b"GET /"), daemon=True).start()
+        time.sleep(0.5)
+        begun = time.time()
+        self.assertEqual(ask_as("127.2.0.1"), 200)
+        self.assertLess(time.time() - begun, 1.5)
+        # asked: the good one's answer is there at once, and the slow one's ends the whole at its time
+        begun, when = time.time(), []
+        self.m.Links.of = lambda self, a: {"name": "good", "tell": {}}      # (the asker's own address is another here)
+        for name, _said in self.m.ask(path, port):
+            when.append((name, time.time() - begun))
+        self.assertEqual([n for n, _t in when], ["good"])
+        self.assertLess(when[0][1], 1.5)
+        self.assertLess(time.time() - begun, 6)
+
+
 class TestFedDns(unittest.TestCase):
     """The link's DNS for a partner seen under another domain or mesh (vpn-server/fed-dns.py.j2)."""
 
@@ -7280,7 +7450,7 @@ GO_BACK = {
     "vault": [],
     "vip": ["kn-vip"],
     "vpn-client": ["kn-vpn-client"],
-    "vpn-server": ["kn-vpn-server", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
+    "vpn-server": ["kn-vpn-server", "kn-fed-link", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
     "xmpp": [],
 }
 GO_BACK_LABEL = "kiwi.update.go-back"
