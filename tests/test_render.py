@@ -3123,6 +3123,14 @@ trap 'test_clean' EXIT
         self.assertRegex(unit, r"(?m)^\[X-Kiwi\]\nNeeded=yes$")
         self.assertRegex(read(out, "host-units/kn-mesh.service"), r"(?m)^Wants=.*kn-vpn-ports.service$")
 
+    def test_an_apply_ends_with_an_error_without_the_units_a_machine_cannot_do_without(self):
+        """kiwi-stack's Needed=yes (ks_units_missing): the machine's place on the VPN, what connects its tunnels and follows
+        the masters, and a gateway's routes. Until mesh 0.6.1 an apply in which kn-mesh did not start warned and ended well."""
+        mesh = self.render("needed", self._ports_node("needed", "mesh"))
+        gateway = self.render("gw2-needed", self._mesh_gateway())
+        for out, unit in ((mesh, "kn-mesh.service"), (mesh, "kn-mesh-watch.service"), (gateway, "kn-gateway.service")):
+            self.assertRegex(read(out, "host-units/" + unit), r"(?m)^\[X-Kiwi\]\n(?:[^\[\n].*\n)*Needed=yes$", unit)
+
     def test_a_machine_has_one_address_on_every_master(self):
         """docs/design/one-address.md: both masters' interfaces carry the machine's one address, the VPN subnet is routed
         through the first master first, each master is asked through its own tunnel, and the second master's range for
