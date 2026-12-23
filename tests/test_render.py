@@ -4711,6 +4711,52 @@ esac
         with open(os.path.join(self.render("alias-none", n), "kn-nginx", "nginx.conf")) as f:
             self.assertNotIn("return 301 https://git.", f.read())
 
+    def test_a_public_app_answers_on_the_vpn_itself_too(self):
+        """Backlog 42. The public name leads through the master, at home as well."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "paste", "paperless", "btcpay", "git"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        n["node"]["reverse-proxy"] = dict(n["node"].get("reverse-proxy") or {}, public=True, via="10.8.0.1")
+        names = {"paste": ("paste_domain", "paste"), "paperless": ("paperless_domain", "paperless"), "btcpay": ("pay_hostname", "pay"),
+                 "git": ("git_hostname", "git")}
+
+        def nginx_of(case, end):
+            for mod, (key, word) in names.items():
+                n["node"][mod] = dict({k: v for k, v in (n["node"].get(mod) or {}).items() if k not in (key, "onion")},
+                                      **({key: word + end} if end else {}))
+            n["node"]["paperless"]["onion"] = {"paperless": "a" * 56 + ".onion"}
+            n["node"]["reverse-proxy"]["public"] = case.startswith("public")
+            out = self.render("near-" + case, n)
+            blocks = {re.search(r"server_name ([^;]+);", b).group(1): b
+                      for b in re.split(r"(?m)^    server \{$", read(out, "kn-nginx/nginx.conf")) if "server_name " in b}
+            env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-paperless"]["environment"]
+            return blocks, [e.split("=", 1)[1] for e in env if e.startswith("PAPERLESS_CSRF")]
+        blocks, origins = nginx_of("public", ".example.org")
+        for word in ("paste", "paperless", "pay"):
+            near, far = blocks[word + "-public.sh3.home"], blocks[word + ".example.org"]
+            self.assertIn("listen 443 ssl;", near)
+            self.assertNotIn("8443", near)                              # the VPN's door only, never the master's
+            self.assertNotIn("return 301", near)
+            self.assertNotIn("/acme/", near)                            # the machine's own certificate
+            pass_ = re.search(r"set \$\w+ [^;]+;|proxy_pass [^;]+;", far).group(0)
+            self.assertIn(pass_, near)
+            self.assertIn("return 301 https://%s.example.org" % word, blocks[word + ".sh3.home"])
+        self.assertNotIn("git-public.sh3.home", blocks)                 # one address of its own: only sent on
+        self.assertEqual(origins, ["https://paperless-public.sh3.home,http://%s.onion" % ("a" * 56)])
+        # a VPN group's rule for the public name counts here too: refused at one, refused at the other
+        n["node"]["reverse-proxy"]["access"] = {"names": {"paste.example.org": [], "pay.example.org": ["10.8.9.0/24"]},
+                                                "others": ["10.8.7.0/24"]}
+        blocks, _ = nginx_of("public-groups", ".example.org")
+        refused = {b: re.findall(r"deny (10\.8\.[79]\.\S+);", blocks[b]) for b in blocks}
+        for word, want in (("paste", []), ("pay", ["10.8.9.0/24"]), ("paperless", ["10.8.7.0/24"])):
+            self.assertEqual((refused[word + "-public.sh3.home"], refused[word + ".example.org"]), (want, want), word)
+        del n["node"]["reverse-proxy"]["access"]
+        # a name inside the network leads there directly already
+        for case, end in (("none", ""), ("inside", ".home")):
+            blocks, origins = nginx_of(case, end)
+            self.assertFalse([b for b in blocks if "-public" in b], case)
+            self.assertEqual(origins, ["http://%s.onion" % ("a" * 56)])
+
     def test_the_bundle_says_which_module_each_container_is_of(self):
         from kiwimodules import machine as machmod, modules as modmod, profiles
         mm = machmod.load(self.write("owner", SH3))
