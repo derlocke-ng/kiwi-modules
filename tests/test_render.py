@@ -2952,7 +2952,8 @@ trap 'test_clean' EXIT
         b = tempfile.mkdtemp(dir=self.tmp)
         for name, text in (("nft", 'echo "$*" >> "$ASKED"'), ("ip", 'test "$1 $2" != "rule del"'),
                            ("systemctl", 'test -z "$JOB" || echo "71 kn-mesh.service $JOB running"')):
-            write(os.path.join(b, name), "#!/bin/sh\n%s\n" % text)
+            with open(os.path.join(b, name), "w", encoding="utf-8") as fh:
+                fh.write("#!/bin/sh\n%s\n" % text)
             os.chmod(os.path.join(b, name), 0o755)
         for job, deleted in (("restart", 0), ("stop", 4), ("", 4)):
             asked = os.path.join(b, "asked" + job)
