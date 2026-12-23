@@ -965,7 +965,7 @@ class Renderer:
         self.check_ports(services)
         self.check_listen_ports(spec, ordered, base, services, module_services)
         self.add_host_names(spec, base, services)
-        base["through_vpn_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
+        base["through_vpn_ips"], base["fixed_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
         # containers inside the VPN client's network namespace must be restarted
         # with it (kiwi-stack vpn-restart), or they keep a namespace that is gone
         vpn = "service:%s-vpn-client" % base["container_prefix"]
@@ -997,7 +997,7 @@ class Renderer:
     def through_vpn(self, spec, ordered, base, services, module_services):
         """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
         those addresses into the VPN client (the vpn-client module's through-vpn.sh). Names, ports and the way in stay as
-        they are. Returns the addresses."""
+        they are. Returns the addresses, and the other fixed ones of the stack."""
         prefix, network = base["container_prefix"], base["network_name"]
         net = _subnet(spec.docker_subnet)
         taken = {str(net.network_address + n) for n in (0, 1)} | {str(net.broadcast_address)} | set(base["container_ips"].values())
@@ -1031,7 +1031,8 @@ class Renderer:
                 body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
                 # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
                 body["x-kiwi-check"] = "/usr/bin/bash %s/kiwi/through-vpn.sh has %s" % (base["docker_dir"], cfg["ipv4_address"])
-        return out
+        fixed = {(b["networks"][network] or {}).get("ipv4_address") for b in services.values() if on(b or {})}
+        return out, sorted(str(ip) for ip in fixed if ip and ip not in out)
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:

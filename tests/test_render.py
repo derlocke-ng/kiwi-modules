@@ -3312,6 +3312,11 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) cat "$BOX/has" ;; esac
             self.assertEqual(run("", "start"), (0, [old] + ips, ips + [old]))               # nobody says who has it
             os.unlink(os.path.join(box, "away"))
             self.assertEqual(run("172.128.0.20 \n", "start"), (0, ips, ips))                # restarted: it goes
+            # switched off for an app whose address is fixed anyway: its container has it for good, and goes out as the others do
+            nginx = re.search(r"OTHERS=\((.*)\)", script).group(1).split()[0]
+            with open(os.path.join(box, "rules"), "a") as f:
+                f.write("32650 from %s lookup 129\n" % nginx)
+            self.assertEqual(run(nginx + " \n", "start"), (0, ips, ips))
             # an app that asks before its start puts back what somebody took away; an address that is no app's stays refused
             with open(os.path.join(box, "rules"), "w"):
                 pass

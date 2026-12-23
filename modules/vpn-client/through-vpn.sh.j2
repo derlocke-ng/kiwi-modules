@@ -8,6 +8,7 @@
 # Answers to who came in from outside (a published port) leave the way they came.
 set -u
 APPS=({{ through_vpn_ips | join(' ') }})
+OTHERS=({{ fixed_ips | join(' ') }})        # fixed addresses of the apps without it
 SUBNET="{{ docker_subnet }}"
 VPN_CLIENT="{{ vpn_client_ip }}"
 UNIT="{{ container_prefix }}-through-vpn.service"
@@ -42,7 +43,7 @@ closed() { # no way out but the VPN client's: needs neither it nor the stack's n
     # an address that is no app's any more: closed until no container has it
     for a in $have $(iptables -w -t mangle -S FORWARD 2>/dev/null | sed -n 's/^-A FORWARD -s \([0-9.]*\)\/32 .*-j KIWI_THROUGH_VPN$/\1/p'); do
         [[ " ${APPS[*]} ${kept[*]:-} " != *" $a "* ]] || continue
-        if in_use "$a"; then
+        if [[ " ${OTHERS[*]} " != *" $a "* ]] && in_use "$a"; then
             kept+=("$a"); [[ $have == *" $a "* ]] || ip rule add pref "$PREF" from "$a" lookup "$TABLE" || return 1
         elif [[ $have == *" $a "* ]]; then ip rule del pref "$PREF" from "$a"; fi
     done
