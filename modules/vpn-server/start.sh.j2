@@ -84,6 +84,12 @@ iptables -A INPUT -i wg0 -s {{ ip }} -p tcp --dport 80 -j ACCEPT
 iptables -A INPUT -i wg0 -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 80 -j DROP
 iptables -A INPUT -i wg0 -p tcp --dport 443 -j DROP
+{% set dns_cfg = module_config.get('dns') or {} %}
+{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string %}
+{% if has_dns and dns_cfg.get('network_mode') == 'vpn-server' and pihole_port not in ['80', '443', '51821'] %}
+# Pi-hole's own page
+iptables -A INPUT -i wg0 -p tcp --dport {{ pihole_port }} -j DROP
+{% endif %}
 {% endif %}
 
 {% set boot = mesh_subnet | boot_range %}
