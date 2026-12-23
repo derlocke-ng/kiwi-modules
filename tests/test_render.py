@@ -2954,6 +2954,23 @@ trap 'test_clean' EXIT
         self.assertEqual(led, {w for w in want if w[3] and w[2] not in ("80", "443")})
         self.assertIn("tcp dport { 22 } redirect to :2222", text)
 
+    def test_what_is_open_on_the_vpn_is_told_without_a_render(self):
+        """Renderer.vpn_open, for kiwi-server's page of a machine: the ways in of the rendered table, and the same for both apps."""
+        from kiwimodules import modules as modmod, profiles
+        said = {}
+        for on in ("mesh", "vpn-client"):
+            data = self._ports_node("told-" + on[:3], on)
+            mm = machine.load(self.write("told-" + on, data))
+            ms, profile = modmod.discover(), profiles.discover()[mm.role]
+            resolver.resolve_settings(profile, mm, ms)
+            said[on] = modmod.Renderer(ms).vpn_open(resolver.stack_spec(mm, profile, master_ip=mm.master_ip))
+        ways = {(w["app"], w["proto"], tuple(w["ports"])) for w in said["mesh"]}
+        self.assertLessEqual({("reverse-proxy", "tcp", ("80", "443")), ("ssh", "tcp", ("22",)), ("mesh", "tcp", ("8080",)),
+                              ("mesh", "udp", ("27015-27020",))}, ways)
+        self.assertIn("git", {a for a, _proto, _ports in ways})
+        apps = lambda on: {(w["app"], w["proto"], tuple(w["ports"]), w["source"]) for w in said[on] if w["app"] not in (on, "ssh")}     # noqa: E731
+        self.assertEqual(apps("mesh"), apps("vpn-client"))
+
     def test_what_a_person_opens_on_the_vpn(self):
         out = self.render("open3", self._ports_node("open3", "mesh", mesh={"vpn_ports": ["8080/tcp", "27015-27020/udp"], "mesh_ssh": False}))
         text = read(out, "kiwi/vpn-ports.sh")

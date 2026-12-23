@@ -1195,6 +1195,12 @@ class Renderer:
                         rules.append(rule)
         return rules
 
+    def proxy_on_vpn(self, spec, ordered, base):
+        """Does the proxy answer at the mesh address: for a module's site, and for the machine's own page (its name and its
+        registry, which kiwi-server names) also when no module has one."""
+        own_page = (spec.module_config.get("reverse-proxy") or {}).get("machine_page") if "reverse-proxy" in ordered else ""
+        return bool(base["proxy_ip"]) and (any(self.ms.get(n).needs_vpn_dnat for n in ordered) or bool(own_page))
+
     def vpn_ways(self, spec, ordered, base):
         """What of a node may be opened from the VPN, the same with the mesh app as with the VPN client: [{app, proto, ports
         ("80", "27015-27020"), source ("": anybody), to (nftables' words where it goes elsewhere, else "")}]. The web server,
@@ -1262,7 +1268,9 @@ class Renderer:
     def vpn_open(self, spec):
         """What of this machine the VPN reaches (vpn_ways), for whoever shows it: kiwi-server's page of the machine."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
-        return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, self.base_context(spec, ordered))]
+        base = self.base_context(spec, ordered)
+        base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, ordered, base)
+        return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, base)]
 
     def login_jails(self, spec, ordered, base):
         """The wrong logins of this machine's modules, for fail2ban: each module says where its
@@ -1327,11 +1335,7 @@ class Renderer:
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
         base["module_rules"] = self.vpn_rules(spec, own, base)
-        # the proxy answers at the mesh address for a module's site, and for the machine's own page
-        # (its name and its registry, which kiwi-server names) also when no module has one
-        own_page = (spec.module_config.get("reverse-proxy") or {}).get("machine_page") if "reverse-proxy" in ordered else ""
-        base["enable_vpn_dnat"] = bool(base["proxy_ip"]) and (any(
-            self.ms.get(n).needs_vpn_dnat for n in ordered if n not in ready) or bool(own_page))
+        base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, [n for n in ordered if n not in ready], base)
         base["vpn_ways"] = self.vpn_ways(spec, own, base) if "mesh" in own and spec.node_type != "master" else []
         if not spec.vpn_ip:
             at_mesh = [n for n in own if self.ms.get(n).needs_vpn_dnat] if base["enable_vpn_dnat"] else []
