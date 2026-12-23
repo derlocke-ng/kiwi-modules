@@ -8652,6 +8652,7 @@ class TestFedLink(unittest.TestCase):
         threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
 
         def asked(what="/link"):
+            early = 0
             for _ in range(50):
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -8660,6 +8661,12 @@ class TestFedLink(unittest.TestCase):
                     return r.status, r.read()
                 except ConnectionRefusedError:
                     time.sleep(0.1)
+                except http.client.RemoteDisconnected:      # a question's place is given back just after its answer, and
+                    early += 1                              # one address has two (well before the silent one ends: WAIT)
+                    if early == 20:
+                        raise
+                    time.sleep(0.1)
+        self.assertGreater(self.m.WAIT, 3)
         self.assertEqual(asked(), (200, b'{"ca": "one"}'))
         self.assertEqual(asked("/fed-link.json")[0], 404)
         rows({"ca": "two"})                                             # another content: said without a restart
