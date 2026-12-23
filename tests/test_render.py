@@ -4262,7 +4262,15 @@ class TestFederation(unittest.TestCase):
         self.assertLess(nc.index("$groups->groupExists($g)"), nc.index('$groups->createGroup("public")'))
         for key in ("shareapi_exclude_groups_list", "shareapi_only_share_with_group_members_exclude_group_list"):
             self.assertLess(nc.index('$c->setAppValue("core", "%s"' % key), nc.index("user_oidc:provider public-accounts"))
+        public = nc.split("user_oidc:provider public-accounts")[1]              # no address: names would be offered by it
+        self.assertIn('--scope="openid profile"', public)
+        self.assertNotIn("--mapping-email=email", public)
         self.assertIn("nc -z 127.0.0.1 9000", nc)                               # and all of it once PHP answers
+        # what comes later is closed before what is there is looked through: nothing falls in between. And the shared folders' own
+        # script makes no group: one that is there at the first connecting is an admin's
+        self.assertLess(nc.index("CREATE OR REPLACE TRIGGER"), nc.index("getAllStorages"))
+        n["node"]["cloud"]["shared_folders"] = {"Photos": "/srv/photos"}
+        self.assertNotIn("group", read(self.render("accounts-two-folders", n), "kiwi/cloud-folders.sh"))
         self.assertIn("allow_local_remote_servers", read(out, "nextcloud-aio-nextcloud/kiwi.config.php"))
         self.assertNotIn("PUBLIC-SECRET", nc)
         env = services["kn-git"]["environment"]
@@ -4274,39 +4282,6 @@ class TestFederation(unittest.TestCase):
         self.assertIn("--admin-group admin --restricted-group nobody\n", read(self.render("accounts-two-both", n), "kn-git/start.sh"))
         n["node"]["git"]["public_accounts_open"] = True
         self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
-
-    def test_a_new_shared_folder_is_never_open_to_the_public_accounts(self):
-        """Nextcloud makes external storage for everybody: with the public accounts connected it gets its group, then its path."""
-        public = {"public_accounts_client": "cloud-public", "public_accounts_secret": "S",
-                  "public_accounts_issuer": "https://id.example.org/oauth2/openid/cloud-public"}
-        cut = r'[{"mount_id":7,"mount_point":"\/Photos","configuration":{"datadir":"%s"},"applicable_groups":[]}]'
-        for name, more, there, want in (
-                ("folders-public", public, "[]", ["create /nowhere", "applicable 7 --add-group=network", "datadir /srv/photos"]),
-                # the power went between making it and its group: the group first, the path after it
-                ("folders-cut", public, cut % r"\/nowhere", ["applicable 7 --add-group=network", "datadir /srv/photos"]),
-                # one an admin opened to somebody else stays as it is
-                ("folders-there", public, cut % r"\/srv\/photos", ["datadir /srv/photos"]),
-                ("folders-own", {}, "[]", ["create /srv/photos", "datadir /srv/photos"])):
-            out = self.render(name, dict(SH3, node=dict(SH3["node"], cloud=dict(
-                SH3["node"]["cloud"], shared_folders={"Photos": "/srv/photos"}, read_only_folders={}, **more))))
-            log, fake = os.path.join(out, "log"), os.path.join(out, "podman")
-            with open(fake, "w") as f:
-                f.write("""#!/bin/bash
-a="$*"
-case "$a" in
-*" status "*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
-*external:list*) echo '%s' ;;
-*group:list*) echo '{}' ;;
-*external:create*) echo "create ${a##*datadir=}" >> %s; echo "Storage created with id 7" ;;
-*external:applicable*) echo "applicable ${a##*applicable }" >> %s ;;
-*external:config*) echo "datadir ${a##*datadir }" >> %s ;;
-esac
-""" % (there, log, log, log))
-            os.chmod(fake, 0o755)
-            sh = re.sub(r"(?m)^find .*$", "", read(out, "kiwi/cloud-folders.sh"))
-            r = subprocess.run(["bash", "-c", sh], capture_output=True, text=True, env=dict(os.environ, PATH=out + ":" + os.environ["PATH"]))
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(read(out, "log").splitlines(), want, name)
 
     def test_the_networks_own_accounts_stay_inside(self):
         n = json.loads(json.dumps(SH3))
@@ -6835,6 +6810,35 @@ class TestGit(unittest.TestCase):
                                                accounts_issuer="https://id.example.org/oauth2/openid/git-sh3"))
         env = dict(e.split("=", 1) for e in self.services(out)["kn-git"]["environment"])
         self.assertEqual(env["FORGEJO__oauth2_client__ACCOUNT_LINKING"], "login")
+
+    def test_a_changed_sign_in_starts_forgejo_again_once(self):
+        """Forgejo reads a client's secret when it starts, the start script changes it afterwards: until the next start
+        nobody could sign in."""
+        box = os.path.join(self.tmp, "forgejo")
+        os.makedirs(os.path.join(box, "bin"))
+        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") cat "$BOX/list" 2>/dev/null;; '
+                            '*add-oauth*) printf "ID Name\\n1\\taccounts\\tOAuth2\\ttrue\\n" > "$BOX/list";; '
+                            '*update-oauth*) [ ! -e "$BOX/broken" ];; esac')):
+            with open(os.path.join(box, "bin", name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(box, "bin", name), 0o755)
+        script = read(self.render("git-secret", self.node(accounts_client="git-sh3", accounts_secret="golden-oidc",
+                                                          accounts_issuer="https://id.example.org/oauth2/openid/git-sh3")), "kn-git/start.sh")
+        self.assertIn("kill -TERM 1;", script)
+        script = script.split("\nexec ")[0].replace("kill -TERM 1;", "echo AGAIN;").replace("/var/lib/gitea/", box + "/") + "\nwait\n"
+
+        def start(secret):
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60, env={
+                "PATH": os.path.join(box, "bin") + ":" + os.environ["PATH"], "BOX": box, "KIWI_OIDC_CLIENT": "git-sh3",
+                "KIWI_OIDC_SECRET": secret, "KIWI_OIDC_ISSUER": "https://id.example.org/oauth2/openid/git-sh3"})
+            self.assertNotIn(secret, r.stdout + r.stderr)
+            return "AGAIN" in r.stdout
+        self.assertEqual([start("one-secret"), start("one-secret")], [False, False])        # (a new one Forgejo takes as it runs)
+        self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
+        open(os.path.join(box, "broken"), "w").close()          # not changed: no start for nothing, and never one after the other
+        self.assertFalse(start("three-secret"))
+        os.unlink(os.path.join(box, "broken"))
+        self.assertEqual([start("three-secret"), start("three-secret")], [True, False])
 
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())

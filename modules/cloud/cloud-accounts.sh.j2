@@ -49,8 +49,9 @@ occ_set config:system:set allow_local_remote_servers --type=boolean --value=true
 # First, before anybody of them can sign in, and at every start: what is for everybody in Nextcloud becomes the group network's
 # (external storage, Talk), and the group public may not share and is offered nobody's name. An admin who wants people from
 # outside in a folder names the group public there: a folder that names somebody stays as it is
+closed=yes              # (else the network's own accounts still sign people in, and the public ones wait)
 occ app:enable files_external >/dev/null        # (its table has to be there; as it comes, only admins add folders)
-{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || { echo "kiwi: the public accounts are not connected: Nextcloud could not be closed to them (see above)" >&2; exit 1; }
+{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || closed=
 <?php
 require "/var/www/html/lib/base.php";
 \OC_App::loadApps();
@@ -114,6 +115,8 @@ if ($mark !== "yes") {
     $c->setAppValue("kiwi", "public_accounts", "yes");
 }
 PHP
+{% else %}
+closed=
 {% endif %}
 {% if accounts_client %}
 # a person is known by the account's id (its UUID), which stays the same for good: by the name, whoever got it next opened the
@@ -121,15 +124,17 @@ PHP
 occ_secret user_oidc:provider accounts --clientid={{ accounts_client }} \
     --discoveryuri={{ accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
     --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
-    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^({{ 'admin|network' if public_accounts_client else 'admin' }})$/' >/dev/null
+    --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex="/^(admin${closed:+|network})\$/" >/dev/null
 # the network's admins (the accounts' group admins) are in Nextcloud's group admin (with the public accounts beside them all of its
 # people in the group network too); only that is kept in step with the accounts, every other group stays Nextcloud's own
 {% endif %}
 {% if public_accounts_client %}
-# their only group is public (Nextcloud's folders and Talk are closed to it: above)
+# their only group is public (Nextcloud's folders and Talk are closed to it: above). No email address: Kanidm made it up, nobody
+# reads it, and Nextcloud would offer their names to each other by it
+[[ -n $closed ]] || { echo "kiwi: the public accounts are not connected: Nextcloud could not be closed to them (see above)" >&2; exit 1; }
 KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --clientid={{ public_accounts_client }} \
-    --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid email profile" \
-    --mapping-uid=sub --mapping-display-name=name --mapping-email=email --unique-uid=0 \
+    --discoveryuri={{ public_accounts_issuer }}/.well-known/openid-configuration --scope="openid profile" \
+    --mapping-uid=sub --mapping-display-name=name --mapping-email=kiwi_no_email --unique-uid=0 \
     --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
 {% else %}
 # no public accounts (any more): a new folder may be everybody's again. What the group network has stays its own
