@@ -23,9 +23,9 @@ drop_cut() {
     done < /etc/wireguard/cut-keys
 }
 drop_cut
-[ -e /run/kiwi-cut.pid ] && kill "$(cat /run/kiwi-cut.pid)" 2>/dev/null
-( while sleep 1; do drop_cut; done ) >/dev/null 2>&1 &
-echo $! > /run/kiwi-cut.pid
+# (the newest start's loop goes on and an older one ends by itself: a kept process number may be another program's by now)
+cut_loop="$$ $(cat /proc/uptime)"; echo "$cut_loop" > /run/kiwi-cut.loop
+( while sleep 1 && [ "$(cat /run/kiwi-cut.loop)" = "$cut_loop" ]; do drop_cut; done ) >/dev/null 2>&1 &
 {% endif %}
 sleep 2
 
