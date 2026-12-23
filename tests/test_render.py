@@ -3415,7 +3415,12 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((0, 0, 0, 0), (50, 0, 100, 0)), ["old", "old"])
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), (50, 20, 100, 101)), ["old", "new", "new", "new"])
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
-        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
+        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["new", "new"])          # ... and between two looks
+        # both between two looks and in the same second: the key without the address may send for 2 minutes and is not counted, so
+        # each has it in turn until one is heard
+        tie = [(50, 9, 100, 100)] * 3
+        self.assertEqual(looks((0, 0, 0, 0), *tie, (50, 20, 100, 100), (50, 20, 100, 100)), ["old", "new", "old", "new", "new", "new"])
+        self.assertEqual(looks((0, 0, 0, 0), *tie[:2], (60, 9, 100, 100), (60, 9, 100, 100)), ["old", "new", "old", "old", "old"])
         self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
         # a changed wg0.conf (wg syncconf) puts the address back on the first key: the machine keeps the one it had, also a quiet one
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), "conf", (50, 9, 100, 101)), ["old", "new", "new", "new"])
