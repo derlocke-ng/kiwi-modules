@@ -2793,8 +2793,8 @@ trap 'test_clean' EXIT
         out = self.relay_master("plain1", wg_easy=False)
         self.assertEqual(read(out, "km-vpn-server/wg0.conf"), conf)
         run = read(out, "km-vpn-server/run.sh")
-        self.assertIn('wg-quick up "$conf"', run)
-        self.assertIn('wg syncconf wg0 <(wg-quick strip "$conf")', run)
+        self.assertIn('wg-quick up "$from"', run)
+        self.assertIn('wg syncconf wg0 <(wg-quick strip "$(to_load)")', run)
         compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
         self.assertEqual((compose["entrypoint"], compose["command"]), ("/bin/bash", ["/etc/wireguard/run.sh"]))
         self.assertFalse([e for e in compose["environment"] if e.startswith(("PASSWORD=", "WG_"))])
@@ -3597,6 +3597,59 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
         self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
         self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
+
+    def test_a_peer_that_was_cut_off_is_never_loaded(self):
+        """cut-keys beside wg0.conf (kiwi-server device cut): run.sh loads wg0.conf without the peers it names; the same key
+        added again (another ID) works, and a list that is not one changes nothing. tests/netns/cut-key.sh: with the kernel."""
+        text = read(ROOT, "modules/vpn-server/run.sh.j2")
+        fns = "".join(re.search(r"(?ms)^%s\(\) \{.*?^\}$" % f, text).group(0) + "\n" for f in ("peers", "to_load", "drop"))
+        d = tempfile.mkdtemp(dir=self.tmp)
+        head = "# The VPN server of gate\n# PublicKey = SRV=\n[Interface]\nPrivateKey = P=\nPostUp = bash start.sh\n"
+
+        def peer(name, cid, key, address):
+            return "\n# %s (%s)\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s/32\n" % (name, cid, key, key.lower(), address)
+        following = "\n# Next = NODE= NEXT= 10.8.0.5/32\n[Peer]\nPublicKey = NEXT=\nPresharedKey = next=\n"
+        conf = head + peer("pc", "11-aa", "PC=", "10.8.0.4") + peer("fig", "22-bb", "NODE=", "10.8.0.5") + following + peer("tab", "33-cc", "TAB=", "10.8.0.6")
+
+        def load(listed, conf=conf):
+            """(the keys that are loaded, the keys that are taken off wg0)"""
+            for name, body in (("conf", conf), ("cut", listed)):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(body)
+            r = subprocess.run(["bash", "-uc", 'conf=%s/conf; cut=%s/cut; ready=%s/shm/wg0.conf; wg() { echo "off $4" >&2; }\n%s'
+                                'f=$(to_load); cat "$f"; rm -f "$ready"; drop' % (d, d, d, fns)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertTrue(r.stdout.startswith(head), r.stdout)
+            return re.findall(r"(?m)^PublicKey = (\S+)", r.stdout), re.findall(r"off (\S+)", r.stderr)
+        every = ["PC=", "NODE=", "NEXT=", "TAB="]
+        self.assertEqual(load(""), (every, []))
+        self.assertEqual(load("\n11-aa PC=\n"), (["NODE=", "NEXT=", "TAB="], ["PC="]))
+        self.assertEqual(load("33-cc TAB=\n\n11-aa PC=\n"), (["NODE=", "NEXT="], ["PC=", "TAB="]))
+        self.assertEqual(load("22-bb NODE=\n"), (["PC=", "TAB="], ["NODE=", "NEXT="]))        # (its next key with it)
+        self.assertEqual(load("11-aa PC=\n", conf.replace("(11-aa)", "(44-dd)")), (every, []))     # added again, with the key it had
+        self.assertEqual(load("11-aa PC=\n", conf.replace("PC=", "NEW=")), (["NEW="] + every[1:], []))      # another key for it
+        for junk in ("PC=\n", "11-aa\n", "\0\0\0", "11-aa PC", "* *\n", "[Peer]\n"):
+            self.assertEqual(load(junk), (every, []), junk)
+        # what is to be loaded did not come out whole (no room for it): all of wg0.conf, and those keys right after
+        os.makedirs(os.path.join(d, "shm", "wg0.conf"))
+        self.assertEqual(load("11-aa PC=\n"), (every, ["PC="]))
+
+    def test_with_wg_easy_a_peer_that_was_cut_off_is_taken_off_again(self):
+        out = self.relay_master("cut-easy")
+        script = read(out, "km-vpn-server/start.sh")
+        self.assertLess(script.index("\ndrop_cut\n"), script.index("\nsleep 2\n"))            # before anything takes time
+        d = tempfile.mkdtemp(dir=self.tmp)
+        with open(os.path.join(d, "wg0.conf"), "w") as f:
+            f.write("# Client: pc (11-aa)\n[Peer]\nPublicKey = PC=\n\n# Client: tab (33-cc)\n[Peer]\nPublicKey = TAB=\n")
+        with open(os.path.join(d, "cut-keys"), "w") as f:
+            f.write("\n11-aa PC=\n99-zz TAB=\n33-cc\n")
+        fn = re.search(r"(?ms)^drop_cut\(\) \{.*?^\}$", script).group(0).replace("/etc/wireguard", d)
+        r = subprocess.run(["sh", "-uc", 'wg() { echo "$*"; }\n%s\ndrop_cut' % fn], capture_output=True, text=True)
+        self.assertEqual((r.stdout, r.stderr), ("set wg0 peer PC= remove\n", ""))
+        os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"), exist_ok=True)
+        with open(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"), "w") as f:
+            f.write("[Interface]\n")
+        self.assertNotIn("drop_cut", read(self.relay_master("cut-plain", wg_easy=False), "km-vpn-server/start.sh"))
 
     def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
         """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""
