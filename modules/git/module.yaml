@@ -152,6 +152,24 @@ settings:
     group: Generated
     help: "Set by kiwi-server with accounts_client: the client's secret, from the network's secret store."
     default: ""
+  - key: public_accounts_open
+    type: bool
+    label: Public accounts see all
+    help: "Off: who signs in with a public account sees only the repositories they were added to. On: also the public ones and all that every signed-in person sees (visibility: limited), to open issues and pull requests there."
+    default: false
+  - key: public_accounts_client
+    group: Generated
+    help: "Set by kiwi-server when the public accounts log people in here too (kiwi-server accounts <network> --public connect <machine> git): the client's name there."
+    default: ""
+  - key: public_accounts_issuer
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: where Forgejo asks the public accounts about the person logging in."
+    default: ""
+  - key: public_accounts_secret
+    type: secret
+    group: Generated
+    help: "Set by kiwi-server with public_accounts_client: the client's secret, from the network's secret store."
+    default: ""
   - key: image
     group: Advanced
     help: "The container image of Forgejo, pinned by its major version, in its rootless form (the start script needs it). 15 is the long-term release, with fixes until July 2027. Forgejo cannot go back to an older version once a newer one has opened its data."
