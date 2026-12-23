@@ -7046,12 +7046,14 @@ class TestAccess(unittest.TestCase):
             return [x[len(head):] for x in start.splitlines() if x.startswith(head)]
         basics = ["-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", "-p udp --dport 53 -j ACCEPT",
                   "-p tcp --dport 53 -j ACCEPT", "-p icmp --icmp-type echo-request -j ACCEPT"]
-        admin = ["-p tcp --dport %s -j DROP" % p for p in ("51821", "80", "443")]
+        pages = ("51821", "80", "443", "8081")                  # (the web server, wg-easy's page, Pi-hole's own)
+        admin = ["-p tcp --dport %s -j DROP" % p for p in pages]
         tor = ["-p tcp --dport 9050 -j ACCEPT"]
         # the phones' one-time places: the names and ping, nothing else (no Tor either: no internet)
         self.assertEqual(master("10.8.6.0/24"), admin + basics + ["-j DROP"])
         # everything: all of the master as before, the admin pages by the switch
-        self.assertEqual(master("10.8.3.0/24"), [])
+        # (and open by name: start.sh closes them behind this chain with admin_from_mesh off; tests/netns/admin-groups.sh)
+        self.assertEqual(master("10.8.3.0/24"), ["-p tcp --dport %s -j ACCEPT" % p for p in pages])
         self.assertEqual(master("10.8.4.0/24"), admin)
         # every node (the master is none) or nothing: Tor, which is a way to the internet
         self.assertEqual(master("10.8.1.0/24"), admin + basics + tor + ["-j DROP"])
