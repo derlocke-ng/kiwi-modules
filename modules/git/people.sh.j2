@@ -18,10 +18,12 @@ nolook() { echo "Forgejo did not say who signs in with the accounts" >&2; exit 7
 # of their own. Forgejo writes the database out by itself: "ID USER" of each link. (Text that people wrote is in it too: a line
 # counts only outside quotes)
 links() {
-    w=$(mktemp -d); trap 'rm -rf "$w"' EXIT; mkdir "$w/data"
+    # (the whole database and Forgejo's own keys are in there for a moment: what a cut left goes first)
+    find /tmp -maxdepth 1 -name 'kiwi-people.*' -mmin +60 -exec rm -rf {} + || nolook
+    w=$(mktemp -d /tmp/kiwi-people.XXXXXX) || nolook; trap 'rm -rf "$w"' EXIT; mkdir "$w/data"
     sed "s|^APP_DATA_PATH *=.*|APP_DATA_PATH = $w/data|" "${GITEA_APP_INI:-/var/lib/gitea/custom/conf/app.ini}" > "$w/app.ini" || nolook
     forgejo dump -c "$w/app.ini" -q --type tar -R -L --skip-custom-dir --skip-lfs-data --skip-attachment-data --skip-package-data \
-        --skip-index --skip-repo-archives --tempdir "$w" --file "$w/dump.tar" >&2 || nolook
+        --skip-index --skip-repo-archives --tempdir "$w" --file "$w/dump.tar" >&2 </dev/null || nolook
     tar -xOf "$w/dump.tar" forgejo-db.sql > "$w/sql" || nolook
     grep -q '^CREATE TABLE.* `external_login_user` (`external_id` [^,]*, `user_id` ' "$w/sql" || nolook
     awk -v q="'" '
@@ -33,7 +35,7 @@ links() {
 }
 op=$1; shift
 case $op in end|begin|noadmin) ;; *) exit 2 ;; esac
-known=
+known= all=
 for id; do
     list=$(api GET "admin/users?limit=50&login_name=$id")
     got=$(printf '%s\n' "$list" | sed 's/},{"id":/}\n{"id":/g' | grep "\"login_name\":\"$id\"" || true)
@@ -57,7 +59,15 @@ for id; do
     noadmin) ! is is_admin || change '"admin": false' ;;
     begin) ! is prohibit_login || change '"prohibit_login": false' ;;
     end)
-        if is prohibit_login; then echo "already $id"; else change '"prohibit_login": true'; fi
+        if is prohibit_login; then echo "already $id"
+        else
+            # another account linked to this user besides the one that made it: that one keeps it, a person has to look. (Forgejo does
+            # not say so just now: the access ends all the same)
+            [ -n "$known" ] || { all=$(links) && known=1 || all=; }
+            user=$(printf '%s\n' "$got" | sed -n 's/^\[\{0,1\}{"id":\([0-9]*\),.*/\1/p')
+            for x in $(printf '%s\n' "$all" | sed -n "s/ $user\$//p"); do case " $id $* " in *" $x "*) ;; *) echo "open $id shared"; continue 2 ;; esac; done
+            change '"prohibit_login": true'
+        fi
         while :; do
             t=$(api GET "users/$login/tokens?limit=50")
             t=$(printf '%s\n' "$t" | sed 's/},{/}\n{/g' | sed -n 's/^\[\{0,1\}{"id":\([0-9]*\),.*/\1/p')

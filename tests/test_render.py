@@ -7693,6 +7693,27 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(run("end", E, self.A)[1], ["changed " + E, "changed " + self.A, "done"])       # now both are to end
         self.assertTrue(users()["both"][0])
         self.assertEqual(run("begin", E)[1], ["changed " + E, "done"])      # one of them is back: so is the user
+        # ben linked his account to the user that anna's account made: hers ends, and he would lose it too
+        run("begin", self.A, self.B)
+        with open(links, "a") as f:
+            f.write(link % ("'%s'" % self.B, 1))
+        before = users()
+        self.assertEqual(run("end", self.A), (0, ["open %s shared" % self.A, "done"]))
+        self.assertEqual(users(), before)
+        self.assertEqual(run("end", self.A, self.B)[1], ["changed " + self.A, "changed " + self.B, "done"])
+        self.assertTrue(users()["anna"][0] and users()["ben"][0])
+        # Forgejo does not say who is linked: an access of its own ends all the same
+        run("begin", self.A)
+        broken = "dump"
+        self.assertEqual(run("end", self.A), (0, ["changed " + self.A, "done"]))
+        broken = ""
+        # what a cut left of the database and Forgejo's keys goes with the next look; one that runs now stays
+        left = [tempfile.mkdtemp(prefix="kiwi-people.", dir="/tmp") for _ in range(2)]
+        for d in left:
+            self.addCleanup(shutil.rmtree, d, True)
+        os.utime(left[0], (1, 1))
+        run("end", self.C)
+        self.assertEqual([os.path.exists(d) for d in left], [False, True])
         # it could not look: never a "done", and asked again
         for broken in ("dump", "table", "users"):
             code, said = run("end", D)
