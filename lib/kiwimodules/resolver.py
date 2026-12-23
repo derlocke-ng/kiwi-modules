@@ -69,6 +69,20 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
 _WG_ADDRESS = re.compile(r"^\s*Address\s*=\s*([0-9.]+)(?:/\d+)?", re.M)
 
 
+def _one_end_per_key(host, module_files, where):
+    """The mesh app and a VPN client beside it have a WireGuard key each: with one key, the master would send each packet to
+    whichever of the two it heard last. (vpn_app takes a config named otherwise for another VPN's.)"""
+    if not {"mesh", "vpn-client"} <= set(host.modules):
+        return
+    of = lambda name: {k.decode() for k in re.findall(rb"(?mi)^\s*PrivateKey\s*=\s*(\S+)", module_files.get(name) or b"")}      # noqa: E731
+    vals = host.module_settings["vpn-client"]        # (a provider's tunnel has its key here and reads no config)
+    client = of("vpn-client/wireguard_config") if (vals.get("vpn_provider") or "custom") == "custom" else set()
+    client |= {str(vals.get("wireguard_private_key") or "")} - {""}
+    if client & (of("mesh/config_a") | of("mesh/config_b")):
+        raise KiwiError("%s: mesh and vpn-client have the same WireGuard key, and a key is for one of them: take `mesh` out of its "
+                        "modules, or give vpn-client a config of its own" % where)
+
+
 def _mesh_address_from_wireguard(host, module_files, where):
     """A node's vpn_ip is the Address of the WireGuard config wg-easy issued
     for it: fill it in when it is empty, warn when the two disagree (the DNAT
@@ -244,6 +258,7 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+        _one_end_per_key(host, module_files, where)
         _mesh_address_from_wireguard(host, module_files, where)
         _no_daily_restart_on_own_master(host, raw, module_files)
         if no_vpn:

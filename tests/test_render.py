@@ -475,6 +475,7 @@ class TestRender(unittest.TestCase):
         downloader and BTCPay run in the VPN client's network: their machine has that client and not the mesh app (both
         have one WireGuard key). Nobody's own choice goes."""
         from kiwimodules import machine as machmod, profiles
+        from kiwimodules.util import KiwiError
         with open(os.path.join(self.tmp, "secrets", "n.home.conf"), "w") as f:
             f.write("[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n[Peer]\nPublicKey = p\nEndpoint = 1.2.3.4:51820\n")
 
@@ -498,6 +499,15 @@ class TestRender(unittest.TestCase):
         self.assertEqual(has({"modules": ["mesh", "vpn-client", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
         # a provider's tunnel for the downloads, not in the list: the client comes beside the mesh app, not in its place
         self.assertEqual(has({"modules": ["mesh", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # a config under another name counts as another VPN's; the network's own one, copied under that name, is refused: one key
+        with open(os.path.join(self.tmp, "secrets", "other.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = other\nAddress = 10.66.0.7/24\n[Peer]\nPublicKey = p\nEndpoint = 1.2.3.5:51820\n")
+        other = {"modules": ["mesh", "reverse-proxy", "onion"], "vpn-client": {"wireguard_config": "secrets/other.conf"}}
+        self.assertEqual(has(other), (True, True, []))
+        shutil.copy(os.path.join(self.tmp, "secrets", "n.home.conf"), os.path.join(self.tmp, "secrets", "other.conf"))
+        with self.assertRaisesRegex(KiwiError, "mesh and vpn-client have the same WireGuard key"):
+            has(other)
+        self.assertEqual(has(dict(other, modules=["vpn-client", "reverse-proxy", "onion"])), (False, True, []))
         # the network's own client named beside the mesh app: one of them, the client
         self.assertEqual(has({"modules": ["mesh", "reverse-proxy", "vpn-client"]}), (False, True, []))
         # an app that goes out through the VPN client keeps it as well
