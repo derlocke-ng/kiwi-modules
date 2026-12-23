@@ -4,6 +4,7 @@
 
 - **Two masters in use have a link to each other (vpn-server 1.15.0, mesh 0.6.3):** a machine or device that only one of them reaches is reached through the other one too, by the same VPN groups. The link is WireGuard on UDP 51823, which has to be open at one of the two masters at least. Needs kiwi-server 2.423.0.
 - **Access rules reach a page with a name of its own (vpn-server):** a VPN group or a linked network that is given such a page, the control page for one, gets it. A phone joins with its QR code from outside the LAN again.
+- **Forgejo, when a person leaves:** its script no longer gives up when another file in /tmp goes at that moment.
 
 ## 0.227.0 — A device that is cut off stays off
 
