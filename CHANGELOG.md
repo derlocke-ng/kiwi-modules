@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.222.0 — Public apps the short way on the VPN; the control page keeps its former names
+
+- **Public apps, the short way from the VPN:** PrivateBin, Paperless and BTCPay with a public name answer at `<app>-public.<machine>` on the VPN as well, without the way through the master.
+- **Control, former names:** the control page is served at its names from before while a desktop still uses them (kiwi-server fills in `former_hostnames`).
+- **VPN server, linked networks (vpn-server 1.11.0):** the two masters tell each other over the link what each needs to know of the other: its CA, the certificates it signed for the other network's machines, which CA of the other one it knows. A small server in the VPN server's network (`fed-link`, port 51824) answers on the link only, and tells each linked network its own part and no other. Nothing secret. kiwi-server fills it in (`link_info`) and reads the answers.
+- **Accounts 1.7.1:** Nextcloud follows at the next sign-in when Admin is turned on or off at an account.
+- **fail2ban, a restart keeps sshd's log:** `kn-sshd-log.service` emptied the file fail2ban reads at each of its starts, so a restart of the unit took the failed logins of the last hours from fail2ban's sight (kiwi-stack restarted it at every update). It is emptied only once it has grown past 5 MB, or when its first entry is older than `fail2ban.logs_days` (a day where that is not set).
+- **A misspelt `each:` is an error:** a module whose `each:` names no setting, or one without entries, is refused; it made nothing before and said nothing.
+- **Docs:** the way back from Immich 4 to Immich 3.
+
 ## 0.221.0 — The offsite copy keeps its history through a power cut; user names stay with their person
 
 - **Accounts 1.7.0, a user name stays with its person:** everyone could change their own user name on Kanidm's page, and Nextcloud knows people by it: whoever took the name of a person who had left opened that person's files. People change it themselves only with `self_rename` on now. Their display name stays theirs: Kanidm has one rule for both, so it has a page of its own, `https://<accounts name>/display-name`, also in each person's list of apps. The sign-up page's container serves it (kiwi-server's control image) and runs without a sign-up page too.
