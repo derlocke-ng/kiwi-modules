@@ -187,8 +187,12 @@ at a ip link set wg0 down
 under "$(until_goes 203.0.113.3 30)" 18 "the tunnel goes to the standby master after, s"
 is "$(grep -c "the next return to the master waits" "$W/watch.log")" 1 "it came back too soon: the next return waits longer (said)"
 sleep 14; is "$(goes)" 203.0.113.3:51820 "after the first wait it is still with"
+under "$(until_goes 203.0.113.12 15)" 12 "after the longer one it tries the master again, s"
+under "$(until_goes 203.0.113.3 20)" 6 "whose VPN still does not answer: at the standby master again after, s"
+under "$(until_answers 12)" 3 "which answers after, s"
 at a ip link set wg0 up
-under "$(until_goes 203.0.113.12 30)" 15 "and back after the longer one, s"
+under "$(until_goes 203.0.113.12 50)" 45 "and back once the master's VPN is there, s"
+under "$(until_answers 12)" 3 "it answers after, s"
 grep -H "line [0-9]*:\|unbound\|command not found" "$W/watch.log" "$W/mesh.log" | grep -v Terminated && no "mesh.sh said something it should not"
 sed 's/^/      /' "$W/watch.log"
 echo "== 6 two masters in use and a standby of the first: who answers, where the subnet lies, who is reached"
@@ -308,8 +312,19 @@ for i in 1 2 3; do
     ( sleep 0.5; at m nft delete table inet lose ) &
     under "$(opens n 10.8.0.6)" 2.5 "the first packet lost, the other master does not know the target: open after, s"
 done
-for x in a b; do at $x tc qdisc del dev inet root; done
 at m iptables-nft -D OUTPUT -d 203.0.113.2 -j DROP; at m iptables-nft -D INPUT -s 203.0.113.2 -j DROP
+for i in $(seq 60); do at m ping -c 1 -W 1 10.8.0.2 >/dev/null 2>&1 && break; done; [ "$i" -lt 60 ] || no "b does not get m back"     # (a new handshake)
+# the other way round: m's own way to a is cut, and a's VPN server was started again since
+lost() { at m iptables-nft -I OUTPUT -d "${PLACE[$1]}" -j DROP; at m iptables-nft -I INPUT -s "${PLACE[$1]}" -j DROP
+         at "$1" wg set wg0 peer "$MPUB" remove; at "$1" wg set wg0 peer "$MPUB" preshared-key /dev/null allowed-ips 10.8.0.6/32; }      # MASTER
+lost a; sleep 4
+under "$(opens n 10.8.0.6)" 2.5 "the first master itself does not know the target, the other one does: open after, s"
+sleep 2; under "$(opens n 10.8.0.6)" 0.5 "and the next one after, s"
+lost b; sleep 1; t0=${EPOCHREALTIME/[.,]/}; said=$(opens n 10.8.0.6)
+is "${said##*] }" "No route to host" "neither master knows the target: n is told"
+under "$(awk -v t=$(( ${EPOCHREALTIME/[.,]/} - t0 )) 'BEGIN {printf "%.1f", t / 1000000}')" 2.5 "after, s"
+for i in a b; do at m iptables-nft -D OUTPUT -d "${PLACE[$i]}" -j DROP; at m iptables-nft -D INPUT -s "${PLACE[$i]}" -j DROP; done
+for x in a b; do at $x tc qdisc del dev inet root; done
 echo "== 8 the standby master is the first master now, and the network has no other"
 runs a down; pkill -f "$W/n/out/kiwi/mesh.sh watch"; sleep 0.5
 is "$(at n nft list table inet kiwi_mesh_left | grep -q "ip saddr 203.0.113.3 " && echo yes)" yes "what comes from the standby is dropped while n is at the first master"
