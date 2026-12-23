@@ -3301,7 +3301,8 @@ trap 'test_clean' EXIT
         off_a = ["ip route del table %s 10.8.0.0/16 dev kiwi-mesh-a" % t_ for t_ in ("main", "151")]
         plan(["here", "gone", "gone", "gone", "here", "here", "here"], ["here"])
         did, said = self._watch(out, t, 8, {}, KIWI_MESH_EVERY="100")
-        routes = [x for x in did if x == "look" or " route " in x]
+        # (each master's own address, a /32: the test after the next)
+        routes = [x for x in did if x == "look" or " route " in x and "/32 " not in x]
         self.assertEqual(routes, on["a"] + on["b"] + ["look", "look"] + (off_a + ["look"]) * 4 + on["a"] + ["look", "look"], said)
         self.assertIn("the master 10.8.0.1 did not answer twice: the VPN goes through 10.8.0.2", said)
         self.assertIn("the master 10.8.0.1 answers again: the VPN goes through it", said)
@@ -3315,6 +3316,24 @@ trap 'test_clean' EXIT
         self.assertIn("ip route del table main 10.8.0.0/16 dev kiwi-mesh-b", did)
         self.assertIn("ip route del table 152 10.8.0.0/16 dev kiwi-mesh-b", did)     # (what came through it is answered as the rest)
         self.assertNotIn(off_a[0], did)
+
+    def test_a_master_that_does_not_answer_is_asked_through_the_other(self):
+        """The masters pass each other's own address on (their link): a machine that one of them does not answer opens its
+        address through the other one's tunnel, and through its own again once it answers. With neither answering it stays."""
+        out = self.render("over", self._mesh_node("over"))
+        t = os.path.join(self.tmp, "over-run")
+        os.makedirs(t)
+
+        def ways(a, b, looks, address):
+            for ip, states in (("10.8.0.1", a), ("10.8.0.2", b)):
+                with open(os.path.join(t, "plan." + ip), "w") as f:
+                    f.write("".join(x + "\n" for x in states))
+            did, said = self._watch(out, t, looks, {}, KIWI_MESH_EVERY="100")
+            return [re.search(r" dev kiwi-mesh-([ab]) ", x).group(1) for x in did if x.startswith("ip route replace %s/32 " % address)]
+        self.assertEqual(ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.2")[-2:], ["a", "b"])
+        self.assertNotIn("b", ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.1"))
+        self.assertEqual(ways(["gone"], ["here"], 5, "10.8.0.1")[-1], "b")
+        self.assertNotIn("b", ways(["gone"], ["gone"], 5, "10.8.0.1"))
 
     def test_the_master_a_machine_does_not_reach_is_on_record(self):
         """The state file kiwi-server reads with each look names a master that does not answer here while the other one does,
@@ -7218,6 +7237,61 @@ class TestAccess(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn(said, err.getvalue())
 
+    OTHER = {"name": "gate-b", "address": "10.8.0.2", "endpoint": "203.0.113.2:51823", "public_key": "B" * 42 + "A="}
+
+    def test_two_masters_in_use_have_a_link(self):
+        """docs/design/two-masters.md (kiwi-server): with another master in use the VPN server has wg-masters beside wg0, its
+        script, its data (0600) and its port; what start.sh says of wg0 for the master's own ports it says of the link too, its
+        chain comes before the groups', and nothing starts without it. With one master nothing of it exists."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        one = self.render("gate-alone", m)
+        for rel in ("km-vpn-server/start.sh", "docker-compose.yml"):
+            for word in ("masters", "MASTERS", "51823", "rp_filter"):
+                self.assertNotIn(word, read(one, rel), rel)
+        self.assertFalse(os.path.exists(os.path.join(one, "km-vpn-server", "masters.sh")))
+        self.assertFalse(os.path.exists(os.path.join(one, "km-vpn-server", "masters.conf")))
+        psk = "C" * 42 + "A="
+        m["master"]["vpn-server"].update(other_master=dict(self.OTHER), other_master_psk=psk)
+        out = self.render("gate-of-two", m)
+        for rel in ("start.sh", "masters.sh"):
+            self.assertEqual(subprocess.run(["bash", "-n", os.path.join(out, "km-vpn-server", rel)]).returncode, 0, rel)
+        conf = read(out, "km-vpn-server/masters.conf")
+        self.assertEqual([x for x in conf.splitlines() if not x.startswith("#")],
+                         ["name gate-b", "address 10.8.0.2", "endpoint 203.0.113.2:51823", "key " + self.OTHER["public_key"], "psk " + psk])
+        self.assertEqual(os.stat(os.path.join(out, "km-vpn-server", "masters.conf")).st_mode & 0o777, 0o600)
+        for rel in ("km-vpn-server/start.sh", "km-vpn-server/masters.sh", "docker-compose.yml"):
+            self.assertNotIn(psk, read(out, rel), rel)
+        compose = read(out, "docker-compose.yml")
+        self.assertRegex(compose, r"(?m)^ +- [0-9.:]*51823:51823/udp$")
+        self.assertIn("- net.ipv4.conf.all.rp_filter=2\n", compose)
+        start = read(out, "km-vpn-server/start.sh")
+        mine = [x for x in start.splitlines() if x.startswith("iptables ") and " INPUT " in x and "-i wg0" in x]
+        self.assertTrue(mine)
+        for line in mine:
+            self.assertIn(line.replace("-i wg0", "-i wg-masters"), start)
+        self.assertEqual(start.count("iptables -I FORWARD 1 $way -j KIWI_MASTERS"), 1)
+        self.assertGreater(start.index("iptables -N KIWI_MASTERS"), start.rindex("iptables -A FORWARD -j KIWI_GROUPS_FWD"))
+        self.assertGreater(start.index("bash /etc/wireguard/masters.sh"), start.index("iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then"))
+        # nothing passes while its chain is filled anew; a loop that was killed starts again and first takes its old routes away;
+        # a peer of the link carries this master's own peers, never the VPN subnet; the VPN server is well with wg0 only
+        filled = start.index("iptables -N KIWI_MASTERS")
+        self.assertLess(start.index("iptables -I FORWARD 1 $way wg-masters -j DROP"), filled)
+        self.assertGreater(start.index("iptables -D FORWARD $way wg-masters -j DROP"), start.index("iptables -I FORWARD 1 $way -j KIWI_MASTERS"))
+        self.assertIn("( until bash /etc/wireguard/masters.sh; do sleep 5; done )", start)
+        loop = read(out, "km-vpn-server/masters.sh")
+        self.assertLess(loop.index('ip link delete "$link"'), loop.index("ip link add"))
+        self.assertNotRegex(loop, r'allowed-ips "?\$subnet')
+        self.assertIn("wg show wg0 | grep -q interface", compose)
+        # the second key while the other one's is rotated; and no half of it
+        m["master"]["vpn-server"]["other_master"]["next_key"] = "D" * 42 + "A="
+        self.assertIn("\nnext %s\n" % ("D" * 42 + "A="), read(self.render("gate-rotated", m), "km-vpn-server/masters.conf"))
+        del m["master"]["vpn-server"]["other_master"]["endpoint"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["render", self.write("gate-half", m), "-o", os.path.join(self.tmp, "gate-half.bundle")])
+        self.assertEqual(code, 1)
+        self.assertIn("vpn-server.other_master names the other master's", err.getvalue())
+
     def test_jabber_and_tor_on_the_master_stay_for_the_groups_that_had_them(self):
         """Jabber on the master (5222, 5223) for a group with every app or every node, or the port named; Tor's SOCKS
         port where its torrc puts it, for a group with the internet; no Tor in the VPN server's network: no port."""
@@ -7262,7 +7336,8 @@ class TestAccess(unittest.TestCase):
             "guests": {"subnet": "10.8.1.0/24", "reach": ["nodes"], "peers": False},
             "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True},
             "ssh": {"subnet": "10.8.7.0/24", "reach": ["gate:22"]}})
-        rules = [x for x in start.splitlines() if re.match(r"iptables -[AI] INPUT ", x)]
+        # (the groups' rules stand in it one by one, in place of the jump to their chain)
+        rules = [x for x in start.splitlines() if re.match(r"iptables -[AI] INPUT ", x) and not x.endswith(" -j KIWI_GROUPS_IN")]
         self.assertTrue(rules)
         ports = [22, 53, 123, 443, 5222, 8081, 9050, 51821]
         sources = {"kiwi-join": "10.8.6.2", "guests": "10.8.1.2", "devices": "10.8.3.2", "ssh": "10.8.7.2", "node": "10.8.0.25"}
