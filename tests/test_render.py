@@ -2945,7 +2945,19 @@ trap 'test_clean' EXIT
             "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nTable=152\n"))
         # whoever sends as an address of the VPN on another card is dropped before anything looks at the packet
         self.assertIn('iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop', read(t, "nft.1"))
-        self.assertIn("ExecStop=-/bin/sh -c 'nft delete table inet kiwi_mesh", read(out, "host-units/kn-mesh.service"))
+        unit = read(out, "host-units/kn-mesh.service")
+        self.assertIn("nft delete table inet kiwi_mesh 2>/dev/null;", unit)
+        # started anew it keeps them: its ExecStop, run with a systemctl that says so and an nft that writes down what it is asked
+        stop = re.search(r"(?m)^ExecStop=-(.*)$", unit).group(1)
+        b = tempfile.mkdtemp(dir=self.tmp)
+        for name, text in (("nft", 'echo "$*" >> "$ASKED"'), ("ip", 'test "$1 $2" != "rule del"'),
+                           ("systemctl", 'test -z "$JOB" || echo "71 kn-mesh.service $JOB running"')):
+            write(os.path.join(b, name), "#!/bin/sh\n%s\n" % text)
+            os.chmod(os.path.join(b, name), 0o755)
+        for job, deleted in (("restart", 0), ("stop", 4), ("", 4)):
+            asked = os.path.join(b, "asked" + job)
+            subprocess.run(["bash", "-c", stop], env=dict(os.environ, PATH=b + ":" + os.environ["PATH"], JOB=job, ASKED=asked), check=True)
+            self.assertEqual(len(read(b, "asked" + job).splitlines()) if os.path.exists(asked) else 0, deleted, job)
         # what a container or a LAN client sends into the VPN: its source set before the masquerade rules (priority 100),
         # which lose an open connection when its way out becomes another interface
         self.assertIn('type nat hook postrouting priority 99; policy accept;\n        oifname "kiwi-mesh-*" ip saddr != 10.8.0.7 snat to 10.8.0.7\n',

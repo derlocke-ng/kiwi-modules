@@ -88,7 +88,7 @@ while read -r dst src metric table; do
         $( [ "$table" = - ] || echo "table $table" )
 done
 S
-printf '#!/bin/bash\ncase "$*" in *firewalld*) exit 1 ;; esac\nexit 0\n' > "$W/bin/systemctl"
+printf '#!/bin/bash\ncase "$*" in *firewalld*) exit 1 ;; list-jobs*) echo "7 kn-mesh.service ${JOB:-stop} running" ;; esac\nexit 0\n' > "$W/bin/systemctl"
 cat > "$W/bin/install" <<'S'
 #!/bin/bash
 a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2 ;; *) a+=("$1"); shift ;; esac; done
@@ -330,6 +330,29 @@ get x 10.8.0.6 8000 13 > "$W/back" &
 sleep 2; lan_cut I; sleep 4; lan_cut D; sleep 4; was=$(forwarded); sleep 2; now=$(forwarded); wait $!
 is "$(cut -d' ' -f1 "$W/back")" same "x reads from y while the LAN stops passing the direct connection, and passes it again"
 under "$(( now - was ))" 6 "packets the masters forwarded in 2 s of that transfer, 4 s after the LAN passed it again"
+
+echo "== 8b kn-mesh.service starts anew in the middle of an apply (kiwi-stack: before the containers), the watch after it"
+again() {   # NAME: systemctl restart kn-mesh.service
+    at "$1" env JOB=restart PATH="$W/bin:$PATH" bash -c "$(sed -n "s/^ExecStop=-//p" "$W/$1/out/host-units/kn-mesh.service")"
+    [ -z "${2:-}" ] || "${@:2}"
+    run "$1" bash "$W/$1/out/kiwi/mesh.sh" >> "$W/$1/mesh.log" 2>&1 || no "$1: mesh.sh failed when it started again"
+}
+between() { get cx 10.8.0.6 8000 15 > "$W/ap.window" & jobs_ap+=" $!"; sleep 0.2; }     # a container's connection that begins while the unit is stopped
+get x 10.8.0.6 8000 20 > "$W/ap.direct" & jobs_ap="$!"
+get x 10.8.0.9 8001 20 > "$W/ap.master" & jobs_ap+=" $!"
+get d 10.8.0.5 8000 20 > "$W/ap.asked" & jobs_ap+=" $!"
+get cx 10.8.0.6 8000 20 > "$W/ap.cdirect" & jobs_ap+=" $!"
+get cx 10.8.0.9 8001 20 > "$W/ap.cmaster" & jobs_ap+=" $!"
+sleep 3; again x between; sleep 7
+kill "$(cat "$W/x/watch.pid")"; pkill -f "$W/x/out/kiwi/mesh.sh watch" 2>/dev/null
+while pgrep -f "$W/x/out/kiwi/mesh.sh watch" >/dev/null; do sleep 0.1; done       # (systemd waits for it too)
+run x bash "$W/x/out/kiwi/mesh.sh" watch >> "$W/x/watch.log" 2>&1 & echo $! > "$W/x/watch.pid"
+wait $jobs_ap; sleep 1
+for c in "direct x reads from its neighbour y" "master x reads from d, through a master" "asked d reads from x" \
+         "cdirect a container reads from y" "cmaster a container reads from d" "window a container's connection that began meanwhile"; do
+    read -r said n gap < "$W/ap.${c%% *}"; is "$said" same "${c#* }"; under "$gap" 2.5 "its longest silence, s"
+done
+is "$(until_dev x 10.8.0.6 kiwi-mesh-site 15 | grep -c never)" 0 "x has y directly again (0: yes)"
 
 echo "== 9 the watch ends, the machine restarts, the file is torn"
 kill -9 "$(cat "$W/x/watch.pid")"; pkill -9 -f "$W/x/out/kiwi/mesh.sh watch" 2>/dev/null
