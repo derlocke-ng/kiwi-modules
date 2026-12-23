@@ -118,6 +118,7 @@ node:
   pub_iface: lan
   wg_mtu: 1380
   mesh:
+    vpn_ports: [8000-8001/tcp, 9000/udp]      # (a program of the machine is closed on the VPN: a person opens the port, as here)
     config_b: secrets/$n.home@b.conf
     master_b: ${AT[b]}
     mesh_b: 10.9.0.0/16
