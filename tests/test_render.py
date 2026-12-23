@@ -51,7 +51,7 @@ MACHINES = {
              "role": "master", "master": {
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
+                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
                  "dns": {"pihole_password": "golden-pihole-master"}, "reverse-proxy": dict(TLS)},
              "seed": "secrets/seed"},
     "m1": {"name": "m1", "domain": "home", "role": "node", "node": {
@@ -67,7 +67,7 @@ MACHINES = {
                  "modules": ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"],
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_host": "vpn.example.org"}, "reverse-proxy": dict(TLS),
+                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org"}, "reverse-proxy": dict(TLS),
                  "nostr-relay": {"relay_name": "Golden relay"},
                  "hub": {"public_relays": ["wss://nos.lol"], "public_mounts": ["uplink"], "account_mounts": ["tradingpost"],
                          "space_relays": ["outpost=wss://relay.hub1.home"]}},
@@ -6867,6 +6867,99 @@ class TestAccess(unittest.TestCase):
         answers = "-A KIWI_GROUPS_FWD -d 10.8.0.25 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n"
         self.assertEqual(rules.count(answers), 1)
         self.assertLess(rules.index(answers), rules.index("-j DROP"))
+        # ... and the answers of a connection that was open through the other master when that one went away: this one
+        # never saw it start (tests/netns/one-address-master.sh: the transfer stops without). No SYN: nothing is opened
+        self.assertIn(answers + "-A KIWI_GROUPS_FWD -d 10.8.0.25 -p tcp ! --syn -j ACCEPT\n", rules)
+
+    def test_a_machine_that_waits_at_boot_has_an_address_of_its_own(self):
+        """NAME-boot (kiwi-server's docs/design/one-address.md): a machine's boot system is reached at an address of its
+        own, port 22, on every master: the place in the last /20 of the VPN subnet that its tunnel's port has after
+        61000. From the control node and the admin groups only; everything else there is refused. No port at the master's
+        own address any more."""
+        self.assertEqual(modules.boot_range("10.8.0.0/16"), "10.8.240.0/20")
+        self.assertEqual(modules.boot_range("10.59.0.0/16"), "10.59.240.0/20")
+        self.assertEqual(modules.boot_range("192.168.1.0/24"), "")              # (a home network standing in for the VPN: none)
+        self.assertEqual(modules.boot_address(61005, "10.8.0.0/16"), "10.8.240.5")
+        self.assertEqual(modules.boot_address("62284", "10.8.0.0/16"), "10.8.245.4")     # (10.8.5.4)
+        self.assertEqual(modules.boot_address(63048, "10.8.0.0/16"), "10.8.248.0")       # the masters' own, after the machines'
+        for port in (61000, 60999, 65095, "x", None):
+            self.assertEqual(modules.boot_address(port, "10.8.0.0/16"), "", port)
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["vpn-server"].update(unlock_tunnels=[61005, 63048], admin_from_mesh=False, groups={
+            "devices": {"subnet": "10.8.3.0/24", "reach": ["all"], "admin": True},
+            "family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}})
+        m["dns_records"] = RECORDS + [["10.8.0.25", "control.sh3.home"]]
+        out = self.render("gate-boot", m)
+        start = read(out, "km-vpn-server/start.sh")
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
+        gw = re.search(r"-d 10\.8\.240\.5 -j DNAT --to-destination ([0-9.]+):61005\n", start).group(1)
+        self.assertIn("iptables -t nat -A KIWI_BOOT -p tcp -d 10.8.248.0 -j DNAT --to-destination %s:63048\n" % gw, start)
+        into = [x for x in start.splitlines() if x.endswith("-j KIWI_BOOT")]
+        self.assertEqual(into, ["iptables -t nat -A PREROUTING -i wg0 -s %s -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT" % src
+                                for src in ("10.8.0.25", "10.8.3.0/24")])       # the control node, the admin group; not family
+        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d %s -p tcp -m multiport --dports 61005,63048 -m conntrack --ctstate DNAT "
+                      "--ctorigdstport 22 -j ACCEPT\n" % gw, start)
+        self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset\n", start)
+        self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", start)              # (the ports at the master's own address: gone)
+        self.assertNotIn("KIWI_BOOT", read(self.render("gate-no-boot", MACHINES["gate"]), "km-vpn-server/start.sh"))
+
+    def test_every_master_answers_names_at_one_address(self):
+        """One address for the DNS server (kiwi-server's docs/design/one-address.md): 10.8.254.53 on each master's wg0, names
+        and ping only. A second master's has the size of the VPN subnet: its DNS answers by the range asked in."""
+        self.assertEqual(modules.names_address("10.8.0.0/16"), "10.8.254.53")
+        self.assertEqual(modules.names_address("10.59.0.0/19"), "10.59.30.53")
+        self.assertEqual(modules.names_address("192.168.1.0/24"), "")
+        self.assertEqual(modules.boot_address(61000 + 2048 + 15, "10.8.0.0/16"), "10.8.248.15")     # the last boot name: below it
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        start = read(self.render("gate-names", m), "km-vpn-server/start.sh")
+        self.assertIn("ip addr add 10.8.254.53/32 dev wg0 2>/dev/null || true\n", start)
+        self.assertIn("iptables -I INPUT 1 -i wg0 -d 10.8.254.53 -p $proto ! --dport 53 -j REJECT; done\n", start)
+        m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.9.0.0/16")
+        start = read(self.render("gate-names-b", m), "km-vpn-server/start.sh")
+        self.assertIn("ip addr add 10.8.254.53/16 dev wg0 2>/dev/null || true\n", start)
+        self.assertLess(start.index("ip addr add 10.8.0.2/16"), start.index("ip addr add 10.8.254.53/16"))  # (its own first)
+        m["master"]["dns"] = dict(m["master"].get("dns") or {}, network_mode="")
+        self.assertNotIn("254.53", read(self.render("gate-names-c", m), "km-vpn-server/start.sh"))      # (its DNS is not in there)
+
+    def test_a_second_master_translates_its_range_for_phones(self):
+        """One address per machine: a phone with the plain WireGuard app tells two masters apart by range only. The
+        second master translates its range (phones_subnet) to the VPN subnet, the phone appears to a machine at its own
+        place in that range, the master answers there itself, a config it issues asks its DNS there, and its Pi-hole
+        answers by the range a question came in on. The first master has nothing of it."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        one = self.render("gate-one", m)
+        self.assertNotIn("NETMAP", read(one, "km-vpn-server/start.sh"))
+        self.assertNotIn("localise-queries", read(one, "docker-compose.yml"))
+        m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.9.0.0/16", unlock_tunnels=[61005])
+        out = self.render("gate-b", m)
+        start = read(out, "km-vpn-server/start.sh")
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
+        lines = ["ip addr add 10.8.0.2/16 dev wg0 2>/dev/null || true", "ip addr del 10.8.0.2/24 dev wg0 2>/dev/null || true",
+                 "ip addr add 10.9.0.2/16 dev wg0 2>/dev/null || true",
+                 "iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.2 -j RETURN",
+                 "iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.0/16 -j NETMAP --to 10.8.0.0/16",
+                 "iptables -t nat -A POSTROUTING -o wg0 -s 10.8.0.0/16 -m conntrack --ctstate DNAT --ctorigdst 10.9.0.0/16 -j NETMAP --to 10.9.0.0/16"]
+        self.assertIn("\n".join(lines) + "\n", start)
+        # what the master asks itself (its host and containers at the stack address, 127.0.0.1 beside the VPN server) counts as
+        # asked at its own address: one address for a name, never the one in the range for phones, which is dead from here
+        self.assertIn("  iptables -t nat -A PREROUTING ! -i wg0 -p $proto --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination 10.8.0.2\n"
+                      "  iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p $proto --dport 53 -j DNAT --to-destination 10.8.0.2\n", start)
+        # a machine's boot name at its place in that range too, before the translation takes the packet
+        boot = "iptables -t nat -A KIWI_BOOT -p tcp -d 10.9.240.5 -j DNAT --to-destination"
+        self.assertIn(boot, start)
+        self.assertLess(start.index("-d 10.9.240.0/20 -p tcp --dport 22 -j KIWI_BOOT"), start.index("-j NETMAP"))
+        compose = read(out, "docker-compose.yml")
+        self.assertIn("WG_DEFAULT_DNS=10.9.0.2", compose)
+        self.assertIn("local-ttl=30;localise-queries", compose)
+        # a range that is the VPN subnet, or a master outside the VPN subnet: refused
+        for change, said in (({"phones_subnet": "10.8.0.0/16"}, "a range of its own"), ({"server_ip": "10.7.0.2"}, "has no place in its range")):
+            bad = json.loads(json.dumps(m))
+            bad["master"]["vpn-server"].update(change)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code = cli.main(["render", self.write("gate-b-bad", bad), "-o", os.path.join(self.tmp, "gate-b-bad.bundle")])
+            self.assertEqual(code, 1)
+            self.assertIn(said, err.getvalue())
 
     def test_jabber_and_tor_on_the_master_stay_for_the_groups_that_had_them(self):
         """Jabber on the master (5222, 5223) for a group with every app or every node, or the port named; Tor's SOCKS
