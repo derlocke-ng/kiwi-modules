@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.226.0 — Mesh app and gateway: a failed start is an error
+
+- **Mesh app and gateway (mesh 0.6.2, gateway 1.3.2):** an apply in which one of them does not start ends with an error; until now it was a warning.
+- **Two masters (mesh 0.6.2):** a machine records which of the two gives it no answer, and since when. kiwi-server 2.421.0 shows it.
+
 ## 0.225.0 — The proxy's log has no queries
 
 - **The proxy's log has no queries (reverse-proxy 1.5.8):** the access log names the path of a request and of the page before it, never what stands behind the `?`. A link that signs somebody in or resets a password can no longer be read there.
