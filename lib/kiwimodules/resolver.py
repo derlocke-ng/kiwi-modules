@@ -151,6 +151,32 @@ def another_vpn(client, hostname):
             or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
 
 
+def vpn_app(ms, wanted, raw, node_type, hostname):
+    """What takes a node whose list `wanted` has the mesh app onto the VPN: (the list, the apps for which the VPN client is in
+    the mesh app's place, the settings `raw`). A machine whose VPN client somebody set up or named keeps it, and one with an
+    app that runs in the client's network or goes out through it: one WireGuard key has one end."""
+    if "mesh" not in wanted or node_type == "master":
+        return wanted, [], raw
+    blocks = {m: raw[m] for m in ms.modules if isinstance(raw.get(m), dict)}
+    named, others = "vpn-client" in wanted, [m for m in wanted if m != "vpn-client"]
+    apps = ms.on_vpn_client(others, node_type, [m for m in ("onion", "tor") if (blocks.get(m) or {}).get("without_vpn")])
+    apps += [m for m in ms.resolve(others) if m not in apps and (blocks.get(m) or {}).get("through_vpn")]
+    client = blocks.get("vpn-client") or {}
+    chosen = raw.get("modules") is None and client
+    if not chosen and another_vpn(client, hostname):        # another VPN's tunnel for those apps: beside the mesh app
+        return (["vpn-client"] + wanted if apps and not named else wanted), [], raw
+    if not (apps or chosen or named):
+        return wanted, [], raw
+    mesh = blocks.get("mesh") or {}
+    raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
+    # the same place on the VPN, and open there what the mesh app would open
+    same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
+    same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
+    if same:
+        raw["vpn-client"] = dict(client, **same)
+    return ["vpn-client" if m == "mesh" else m for m in others], apps, raw
+
+
 def resolve_settings(role, host, modset=None):
     """Fill defaults, coerce and check the host's block for this role, and
     for a module role the block of every enabled module. File settings are
@@ -190,29 +216,7 @@ def resolve_settings(role, host, modset=None):
                                 "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
             wanted = [m for m in wanted if m != "mesh" and (exit_only or m != "vpn-client")]
         elif "mesh" in wanted:
-            # the mesh app is a node's VPN in the presets. A machine whose VPN client somebody set up (its block has settings)
-            # keeps it, and one with an app that runs in the client's network
-            blocks = {m: raw[m] for m in ms.modules if isinstance(raw.get(m), dict)}
-            named, others = "vpn-client" in wanted, [m for m in wanted if m != "vpn-client"]
-            apps = ms.on_vpn_client(others, role.node_type, [m for m in ("onion", "tor") if (blocks.get(m) or {}).get("without_vpn")])
-            apps += [m for m in ms.resolve(others) if m not in apps and (blocks.get(m) or {}).get("through_vpn")]
-            client = blocks.get("vpn-client") or {}
-            chosen = raw.get("modules") is None and client
-            if not chosen and another_vpn(client, host.hostname):
-                # another VPN's tunnel for those apps: a client beside the mesh app, not in its place
-                if apps and not named:
-                    wanted = ["vpn-client"] + wanted
-            elif apps or chosen or named:
-                # (named beside the mesh app, too: one WireGuard key has one end)
-                host.vpn_client_for = apps
-                wanted = ["vpn-client" if m == "mesh" else m for m in others]
-                mesh = blocks.get("mesh") or {}
-                raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
-                # the same place on the VPN, and open there what the mesh app would open
-                same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
-                same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
-                if same:
-                    raw["vpn-client"] = dict(client, **same)
+            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname)
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")
