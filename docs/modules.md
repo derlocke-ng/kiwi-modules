@@ -121,7 +121,8 @@ node:
     admin makes later without a group is `network`'s too. To open a folder to people from
     outside, name the group `public` for it in the external storage settings.
   - People from outside receive what others share with them, and share nothing themselves,
-    not by link either. They are not offered other people's names.
+    not by link either. Nextcloud gets no email address of them and offers them nobody's
+    name, except of somebody in `public` who enters an address in their own profile.
   - Nextcloud's address book of all accounts is switched off once, because it would show
     people from outside each other's names and addresses. To have it back, run
     `occ config:app:set dav system_addressbook_exposed --value=yes`.
