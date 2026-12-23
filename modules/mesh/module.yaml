@@ -80,7 +80,7 @@ settings:
     type: list
     group: Advanced
     label: More ports on the VPN
-    help: "Ports of this machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp."
+    help: "Ports of this machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp. With firewalld, a program of the machine itself needs its port open there as well."
     default: []
     pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
   - key: mesh_ssh

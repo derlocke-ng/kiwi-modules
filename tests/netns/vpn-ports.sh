@@ -22,6 +22,7 @@ seed: secrets/seed
 node:
   modules: [mesh, dns, reverse-proxy, gateway, git, sftp, tang, games]
   docker_dir: /root/stack
+  runtime: ${RUNTIME:-podman}
   pub_iface: lan0
   mesh: $2
   dns: { pihole_password: p }
@@ -188,8 +189,29 @@ if [ "$before" = "$(m nft -s list table inet kiwi_vpn_ports)" ]; then ok "the ru
 m nft delete table inet kiwi_vpn_ports; broken "after a restart"
 row open a 10.8.0.9 $M tcp 443 "the last good rules"; row closed a 10.8.0.9 $M tcp 8099 "the last good rules"
 m nft delete table inet kiwi_vpn_ports; rm -rf "$T/last"; broken "a first load"
-row open a 10.8.0.9 $M tcp 2222 "SSH only"; row closed a 10.8.0.9 $M tcp 443 "SSH only"; row closed a 10.8.0.9 $M tcp 8099 "SSH only"
+row open a 10.8.0.9 $M tcp 2222 "SSH only"; row open a 10.8.0.9 $M tcp 22 "SSH only, passed on to its port"; row closed a 10.8.0.9 $M tcp 443 "SSH only"; row closed a 10.8.0.9 $M tcp 8099 "SSH only"
 row open m - 10.8.0.1 tcp 443 "the machine still asks"
+m nft delete table inet kiwi_vpn_ports; rm -rf "$T/last"
+sed '0,/established,related accept/s//established,related accpt/' "$T/b3/kiwi/vpn-ports.sh" > "$T/broken.sh"; broken "a first load, SSH switched off"
+for x in 22 2222 443; do row closed a 10.8.0.9 $M tcp $x "nothing is open"; done
 m bash "$P"; row open a 10.8.0.9 $M tcp 443 "good rules again"
+# at boot nothing but /run can be written yet; and a disk that takes nothing more
+m nft delete table inet kiwi_vpn_ports
+if TMPDIR=/proc/none m unshare -m --propagation private bash -c 'cat "$1" > /run/ports.sh; mount -t tmpfs -o ro none /tmp; bash /run/ports.sh' _ "$P"; then ok "a start while the disk is read-only: it loads"; else bad "a start while the disk is read-only: it does not load"; fi
+row open a 10.8.0.9 $M tcp 443 "after that start"; row closed a 10.8.0.9 $M tcp 8099 "after that start"
+
+echo "--- Docker, whose FORWARD lets through what its containers publish"
+RUNTIME=docker render "$T/b4" '{}'
+m iptables -P FORWARD DROP; m iptables -N DOCKER; m iptables -A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+m iptables -A FORWARD -o br0 -j DOCKER; m iptables -A FORWARD -i br0 -j ACCEPT
+for x in "$proxy 80" "$proxy 443" "$sftp 22" "$git 2222"; do m iptables -A DOCKER -d "${x% *}/32" ! -i br0 -o br0 -p tcp --dport "${x#* }" -j ACCEPT; done
+m iptables -A DOCKER ! -i br0 -o br0 -j DROP
+m bash "$T/b4/kiwi/vpn-ports.sh"; m bash "$T/b4/kiwi/vpn-ports.sh"
+m iptables -C FORWARD -j DOCKER-USER 2>/dev/null || m iptables -I FORWARD -j DOCKER-USER          # (Docker's, at its start)
+[ "$(m iptables -S DOCKER-USER | grep -c kiwi-mesh)" = 1 ] && ok "one rule in DOCKER-USER" || bad "not one rule in DOCKER-USER"
+row open a 10.8.0.9 $M tcp 443 "the web server"; row open a 10.8.0.1 $M tcp 8443 "a public site, handed on by the master"
+row closed a 10.8.0.9 $M tcp 8443 "a public site, not from the master"; row closed a 10.8.0.9 "$proxy" tcp 8443 "the container, at its own address"
+m bash -c "$(sed -n 's/^Gone=//p' "$T/b4/host-units/kn-mesh.service" | tail -n 1)"
+[ "$(m iptables -S DOCKER-USER | grep -c kiwi-mesh)" = 0 ] && ok "the rule goes with the mesh app" || bad "the rule stays without the mesh app"
 echo "-- $( [ $fails = 0 ] && echo "all as it should be" || echo "$fails wrong")"
 [ $fails = 0 ]
