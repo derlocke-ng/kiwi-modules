@@ -31,9 +31,11 @@ templates:
 outputs:
   start: { path: "{{ container_prefix }}-git/start.sh", mode: 0755 }
   # ends a person's access here, and an admin's rights (kiwi-server accounts)
-  people: { path: "kiwi/people/git.sh", mode: 0700, when: accounts_client }
+  people: { path: "kiwi/people/git.sh", mode: 0700, when: any_accounts }
 
 derived:
+  # who signs people in here beside Forgejo itself: the accounts app, the public accounts, or both
+  any_accounts: "{{ accounts_client or public_accounts_client }}"
   git_host: "{{ git_hostname or 'git.' ~ hostname }}"
   admin_address: "{{ admin_email or 'admin@' ~ hostname }}"
 

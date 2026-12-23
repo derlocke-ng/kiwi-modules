@@ -6897,6 +6897,10 @@ class TestPeople(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout), (75, ""), app)
         n = {"modules": ["vpn-client", "reverse-proxy", *self.APPS], "reverse-proxy": dict(TLS)}
         self.assertFalse(os.path.exists(os.path.join(self.render("people0", dict(SH3, node=n)), "kiwi/people")))
+        for app in ("cloud", "git"):                    # signed in with the public accounts only
+            n[app] = {"public_accounts_client": app + "-out", "public_accounts_issuer": "https://id.example.org/oauth2/openid/" + app,
+                      "public_accounts_secret": "golden-oidc"}
+        self.assertEqual(sorted(os.listdir(os.path.join(self.render("people1", dict(SH3, node=n)), "kiwi/people"))), ["cloud.sh", "git.sh"])
 
     def test_forgejo_ends_exactly_the_people_it_is_told(self):
         sh = read(self.scripts(), "kiwi/people/git.sh")
