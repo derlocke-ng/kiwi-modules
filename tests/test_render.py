@@ -5082,6 +5082,30 @@ esac
             self.assertEqual(cli.main(["render", self.write("both", m), "-o", os.path.join(self.tmp, "both")]), 1)
         self.assertIn("control and control-spare are not for one machine: both run kn-control", err.getvalue())
 
+    def test_the_control_page_is_served_at_its_former_names(self):
+        """former_hostnames (kiwi-server fills it in): each a site of its own with the page's rules, in the lists the records, the
+        certificate and the access rules are made from; the same at its spare."""
+        m = json.loads(json.dumps(SH3))
+        m["node"].pop("preset", None)
+        for k in ("cloud", "vault"):
+            m["node"].pop(k, None)
+        for module, own in (("control", "control_hostname"), ("control-spare", "spare_hostname")):
+            m["node"]["modules"] = ["vpn-client", "reverse-proxy", module]
+            m["node"][module] = {own: "new.home", "controller_lans": ["192.168.0.0/24"], "former_hostnames": "old.home older.home"}
+            from unittest import mock
+            seen, real = [], modules.Renderer.render
+            with mock.patch.object(modules.Renderer, "render", lambda r, spec, *a, **k: (seen.append((r, spec)), real(r, spec, *a, **k))[1]):
+                conf = read(self.render("former-" + module, m), "kn-nginx/nginx.conf")
+
+            def site(name):
+                return conf.split("server_name %s;" % name, 1)[1].split("\n    server {", 1)[0].split("# Kiwi")[0].split("\n}")[0].rstrip()
+            self.assertIn("deny all;", site("new.home"))
+            self.assertEqual({site("old.home"), site("older.home")}, {site("new.home")})
+            renderer, spec = seen[0]
+            for names in (renderer.service_names(spec), renderer.admin_names(spec)):
+                self.assertLessEqual({"new.home", "old.home", "older.home"}, set(names))
+            m["node"].pop(module)
+
     def test_the_status_page_is_one_path_without_a_login(self):
         m = json.loads(json.dumps(SH3))
         m["node"]["modules"] = ["vpn-client", "reverse-proxy", "control"]
