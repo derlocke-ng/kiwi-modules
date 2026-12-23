@@ -3316,6 +3316,31 @@ trap 'test_clean' EXIT
         self.assertIn("ip route del table 152 10.8.0.0/16 dev kiwi-mesh-b", did)     # (what came through it is answered as the rest)
         self.assertNotIn(off_a[0], did)
 
+    def test_the_master_a_machine_does_not_reach_is_on_record(self):
+        """The state file kiwi-server reads with each look names a master that does not answer here while the other one does,
+        and since when: once it answers again, or with neither answering, nothing. With direct connections or without."""
+        t = os.path.join(self.tmp, "away-run")
+        os.makedirs(t)
+        for name, node in (("away1", {}), ("away2", {"direct": False})):
+            out = self.render(name, self._mesh_node(name, **node))
+            port = "" if node else "port 51830\n"
+
+            def seen(a, b, looks=7, out=out):
+                for ip, states in (("10.8.0.1", a), ("10.8.0.2", b)):
+                    with open(os.path.join(t, "plan." + ip), "w") as f:
+                        f.write("".join(x + "\n" for x in states))
+                for n in range(1, looks + 1):
+                    with open(os.path.join(t, "at.%d" % n), "w") as f:
+                        f.write('#!/bin/bash\ncat "$T/state" > "$T/seen.%d" 2>/dev/null || true\n' % n)
+                    os.chmod(os.path.join(t, "at.%d" % n), 0o755)
+                self._watch(out, t, looks, {}, KIWI_MESH_EVERY="100")
+                return [re.sub(r"(?m)^(away \S+) (\d+)$", lambda m: "%s %s" % (m.group(1), abs(int(m.group(2)) - time.time()) < 60),
+                               read(t, "seen.%d" % n)) for n in range(1, looks + 1)]
+            away = "away 10.8.0.2 True\n" + port
+            self.assertEqual(seen(["here"], ["here", "gone", "gone", "here"]), [port, port, away, away, away, port, port], name)
+            self.assertEqual(seen(["gone"], ["here"])[-1], "away 10.8.0.1 True\n" + port, name)
+            self.assertEqual(seen(["gone"], ["gone"])[-1], port, name)
+
     def test_the_machines_at_one_site_are_peers_as_the_file_says(self):
         """docs/design/one-address.md, direct connections: the peers of kiwi-mesh-site are the neighbours in the file
         kiwi-server's agent keeps, each with its key, the pair's pre-shared key, its VPN address and the address where it
