@@ -4466,7 +4466,7 @@ class TestFederation(unittest.TestCase):
         r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "accounts-public.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
-        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup"})
+        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup", "people"})
         self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group"})
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
