@@ -4268,8 +4268,9 @@ class TestFederation(unittest.TestCase):
 
     def test_a_master_links_to_a_partner_and_lets_in_only_what_is_shared(self):
         m = json.loads(json.dumps(MACHINES["gate"]))
-        m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": self.PARTNER}
-        m["dns_records"] = RECORDS
+        own = dict(self.PARTNER, share=self.PARTNER["share"] + ["control.m1", "wiki.sh4", "wiki.shop"])  # (pages with own names)
+        m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": own}
+        m["dns_records"] = RECORDS + [["10.8.0.25", "shop.home"]]
         out = self.render("gate-fed", m)
         with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
             start = f.read()
@@ -4280,6 +4281,9 @@ class TestFederation(unittest.TestCase):
         self.assertRegex(start, r"-A KIWI_FED -s 10\.10\.3\.0/24 -d [0-9.]+ -p tcp --dport 22 -j ACCEPT")    # a port
         self.assertRegex(start, r"-A KIWI_FED -s 10\.10\.3\.0/24 -d [0-9.]+ -j ACCEPT")                      # a node
         self.assertIn("# share nowhere: no such name in this fleet, left out", start)
+        self.assertIn("-A KIWI_FED -s 10.10.3.0/24 -d 10.8.0.6 -p tcp --dport 443 -j ACCEPT", start)
+        self.assertIn("# share wiki.sh4: no such name in this fleet, left out", start)
+        self.assertIn("# share wiki.shop: no such name in this fleet, left out", start)     # (a page is no machine)
         self.assertIn("-t nat -A POSTROUTING -s 10.10.0.0/16 -o wg0 -j SNAT --to-source 10.8.255.1", start)
         self.assertLess(start.index("-A KIWI_FED -s"), start.index("-A KIWI_FED -j DROP"))
         with open(os.path.join(out, "docker-compose.yml")) as f:
@@ -7047,10 +7051,10 @@ class TestAccess(unittest.TestCase):
     """Who on the VPN may reach what: a group's reach names nodes, one service or one port."""
     setUp, tearDown, render, write = TestRender.setUp, TestRender.tearDown, TestRender.render, TestRender.write
 
-    def start_of(self, name, groups):
+    def start_of(self, name, groups, dns_records=None):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"]["vpn-server"]["groups"] = groups
-        m["dns_records"] = RECORDS
+        m["dns_records"] = dns_records or RECORDS
         out = self.render(name, m)
         path = os.path.join(out, "km-vpn-server", "start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", path]).returncode, 0)
@@ -7093,6 +7097,21 @@ class TestAccess(unittest.TestCase):
         self.assertFalse(any("--dport" in x and "FORWARD" in x for x in f))
         self.assertIn("iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.99 -j ACCEPT", f)          # an address as written
         self.assertIn("iptables -A FORWARD -s 10.8.5.0/24 -d 10.8.0.6 -j DROP", f)             # the other nodes, one by one
+
+    def test_a_group_reaches_a_page_with_a_name_of_its_own(self):
+        """The control page is control.home on whatever machine: control.sh3 in a rule is that machine's web address, not a
+        name nobody knows (23 Dec 2026: a phone's one-time key reached nothing, so its QR code did not join)."""
+        self.assertFalse([n for _a, n in RECORDS if n.startswith("control.")])
+        start = self.start_of("gate-own-name", {
+            "kiwi-join": {"subnet": "10.8.6.0/24", "reach": ["control.sh3"], "peers": False, "internet": False, "admin": False},
+            "typo": {"subnet": "10.8.7.0/24", "reach": ["control.sh4", "wiki.sh3:22", "wiki.shop"], "peers": False}},
+            dns_records=RECORDS + [["10.8.0.25", "shop.home"]])
+        g = [x for x in start.splitlines() if "-A FORWARD -s 10.8.6.0/24" in x and "10.8.0.25" in x]
+        self.assertEqual(g, ["iptables -A FORWARD -s 10.8.6.0/24 -d 10.8.0.25 -p tcp --dport %s -j ACCEPT" % p for p in (80, 443)])
+        self.assertNotIn("reach control.sh3: no such name", start)
+        for wrong in ("control.sh4", "wiki.sh3:22", "wiki.shop"):   # no such machine; a port belongs to a machine; shop is a page
+            self.assertIn("# reach %s: no such name in this fleet, left out" % wrong, start)
+        self.assertFalse([x for x in start.splitlines() if "-s 10.8.7.0/24 -d 10.8.0.25" in x and "ACCEPT" in x])
 
     def test_apps_are_the_web_pages_of_every_node_and_nothing_else(self):
         start = self.start_of("gate-apps", {"family": {"subnet": "10.8.5.0/24", "reach": ["apps"]}})
@@ -7938,7 +7957,16 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(users()["both"], before["both"])
         self.assertEqual(run("end", E, self.A)[1], ["changed " + E, "changed " + self.A, "done"])       # now both are to end
         self.assertTrue(users()["both"][0])
+        # what a cut left there goes, what another run made just now stays (and nothing else in /tmp is looked at, 23 Dec 2026)
+        left, now = (tempfile.mkdtemp(prefix="kiwi-people.", dir="/tmp") for _ in range(2))
+        self.addCleanup(shutil.rmtree, left, True)
+        self.addCleanup(shutil.rmtree, now, True)
+        with open(os.path.join(left, "sql"), "w") as f:
+            f.write("x")
+        os.utime(left, (time.time() - 7200,) * 2)
+        self.assertNotIn("find /tmp", sh)
         self.assertEqual(run("begin", E)[1], ["changed " + E, "done"])      # one of them is back: so is the user
+        self.assertEqual((os.path.exists(left), os.path.exists(now)), (False, True))
         # ben linked his account to the user that anna's account made: hers ends, and he would lose it too
         run("begin", self.A, self.B)
         with open(links, "a") as f:
@@ -8690,6 +8718,7 @@ class TestFedLink(unittest.TestCase):
         threading.Thread(target=self.m.serve, args=(path, ("127.0.0.1", port)), daemon=True).start()
 
         def asked(what="/link"):
+            early = 0
             for _ in range(50):
                 try:
                     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -8698,6 +8727,12 @@ class TestFedLink(unittest.TestCase):
                     return r.status, r.read()
                 except ConnectionRefusedError:
                     time.sleep(0.1)
+                except http.client.RemoteDisconnected:      # a question's place is given back just after its answer, and
+                    early += 1                              # one address has two (well before the silent one ends: WAIT)
+                    if early == 20:
+                        raise
+                    time.sleep(0.1)
+        self.assertGreater(self.m.WAIT, 3)
         self.assertEqual(asked(), (200, b'{"ca": "one"}'))
         self.assertEqual(asked("/fed-link.json")[0], 404)
         rows({"ca": "two"})                                             # another content: said without a restart
