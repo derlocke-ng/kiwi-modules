@@ -1713,6 +1713,8 @@ esac
         for script in ("cloud-accounts.sh", "cloud-retention.sh"):
             self.assertIn("occ_set() { flock -w 600 /run/kn-cloud-config.lock ", read(out, "kiwi/" + script), script)
         self.assertIn("occ_set config:system:set user_oidc soft_auto_provision", read(out, "kiwi/cloud-accounts.sh"))
+        # a person is their account's id there: a name can change, or be somebody else's next
+        self.assertIn("--mapping-uid=sub --mapping-display-name=name", read(out, "kiwi/cloud-accounts.sh"))
         self.assertIn("occ_set config:system:set allow_local_remote_servers --type=boolean --value=true", read(out, "kiwi/cloud-accounts.sh"))
 
     def test_the_accounts_settings_wait_for_nextclouds_own_start_script(self):
@@ -4435,6 +4437,100 @@ class TestFederation(unittest.TestCase):
         self.assertNotIn("kn-signup", yaml.safe_load(read(out, "docker-compose.yml"))["services"])
         self.assertNotIn("/display-name", read(out, "kn-nginx/nginx.conf"))
 
+    def test_the_public_accounts_are_a_second_app_without_rights(self):
+        """Backlog 205 (kiwi-server's docs/design/two-accounts.md): strangers sign up in a Kanidm of their own."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts", "accounts-public", "git", "cloud"]
+        n["node"].pop("preset", None)
+        n["node"]["reverse-proxy"] = dict(n["node"]["reverse-proxy"], public=True, via="10.8.0.1")
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}
+        n["node"]["git"] = {"public_accounts_client": "git-public", "public_accounts_issuer": "https://id.example.org/oauth2/openid/git-public",
+                            "public_accounts_secret": "PUBLIC-SECRET"}
+        n["node"]["cloud"] = dict(n["node"].get("cloud") or {}, **n["node"]["git"])
+        out = self.render("accounts-two", n)
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        inside, outside = [json.dumps([services["kn-" + s] for s in names]) for names in (("accounts", "signup"), ("accounts-public", "signup-public"))]
+        self.assertNotIn("kn-accounts-public", inside)
+        self.assertNotIn("signup-public", inside)
+        self.assertNotRegex(outside, r"kn-(accounts|signup)\b(?!-public)")              # neither has a folder of the other
+        self.assertNotEqual(*[services[s]["networks"]["knet-node"]["ipv4_address"] for s in ("kn-accounts", "kn-accounts-public")])
+        self.assertIn('origin = "https://id.example.org"', read(out, "kn-accounts-public/server.toml"))
+        self.assertIn('origin = "https://id.sh3.home"', read(out, "kn-accounts/server.toml"))
+        self.assertIn("kiwi/accounts-public.sh setup", read(out, "host-units/kn-accounts-public-setup.service"))
+        # its script knows no rights: nobody becomes an admin, logs in to a computer or is in a group
+        sh, own = read(out, "kiwi/accounts-public.sh"), read(out, "kiwi/accounts.sh")
+        for word in ("admins", "computers", "tech", "jabber", "kiwi_not_admin", "immich_role", "posix", "email profile groups"):
+            self.assertNotIn(word, sh.replace("idm_admins", "").replace("idm_people_admins", ""), word)
+            self.assertIn(word, own)
+        self.assertEqual(re.findall(r'update-claim-map "\$c" (.*?) >', sh), ["kiwi_roles idm_all_persons public"])   # where they come from
+        r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "accounts-public.sh")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
+        self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup"})
+        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group"})
+        # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
+        nc = read(out, "kiwi/cloud-accounts.sh")
+        self.assertNotIn("user_oidc:provider accounts ", nc)
+        self.assertRegex(nc, r"(?s)user_oidc:provider public-accounts .*--mapping-uid=sub .*--unique-uid=0 .*--group-whitelist-regex='/\^public\$/'")
+        # what is for everybody in Nextcloud is the network's own people's before the first of them can sign in
+        self.assertLess(nc.index('setApplicableGroups(["network"])'), nc.index("user_oidc:provider public-accounts"))
+        self.assertLess(nc.index('"spreed", "allowed_groups", \'["network"]\''), nc.index("user_oidc:provider public-accounts"))
+        self.assertLess(nc.index("CREATE OR REPLACE TRIGGER kiwi_not_for_everybody"), nc.index('setApplicableGroups(["network"])'))   # and later ones
+        self.assertIn("the public accounts are not connected", nc)
+        # who is or was from outside is never added to network, also when their provider was deleted in Nextcloud: that goes by a mark
+        # of our own, not by what providers there are. Tried in the lab, with a Nextcloud
+        self.assertLess(nc.index('foreach ($public->getUsers() as $u) $c->setUserValue($u->getUID(), "kiwi", "public", "yes")'), nc.index("$network->addUser($u)"))
+        self.assertIn('$c->getUserValue($u->getUID(), "kiwi", "public", "") !== "") return;', nc)
+        self.assertIn('$known = $mark === "yes" || array_diff($ids, ["accounts"]) ? ["Database"]', nc)
+        # an admin's own group of that name is not taken over; public shares nothing and is offered nobody's name
+        self.assertLess(nc.index("$groups->groupExists($g)"), nc.index('$groups->createGroup("public")'))
+        for key in ("shareapi_exclude_groups_list", "shareapi_only_share_with_group_members_exclude_group_list"):
+            self.assertLess(nc.index('$c->setAppValue("core", "%s"' % key), nc.index("user_oidc:provider public-accounts"))
+        public = nc.split("user_oidc:provider public-accounts")[1]              # no address: names would be offered by it
+        self.assertIn('--scope="openid profile"', public)
+        self.assertNotIn("--mapping-email=email", public)
+        self.assertIn("nc -z 127.0.0.1 9000", nc)                               # and all of it once PHP answers
+        # what comes later is closed before what is there is looked through: nothing falls in between. And the shared folders' own
+        # script makes no group: one that is there at the first connecting is an admin's
+        self.assertLess(nc.index("CREATE OR REPLACE TRIGGER"), nc.index("getAllStorages"))
+        n["node"]["cloud"]["shared_folders"] = {"Photos": "/srv/photos"}
+        self.assertNotIn("group", read(self.render("accounts-two-folders", n), "kiwi/cloud-folders.sh"))
+        self.assertIn("allow_local_remote_servers", read(out, "nextcloud-aio-nextcloud/kiwi.config.php"))
+        self.assertNotIn("PUBLIC-SECRET", nc)
+        env = services["kn-git"]["environment"]
+        self.assertIn("KIWI_PUBLIC_OIDC_CLIENT=git-public", env)
+        self.assertIn("FORGEJO__oauth2_client__ACCOUNT_LINKING=login", env)
+        self.assertRegex(read(out, "kn-git/start.sh"), r'provider public-accounts "\$KIWI_PUBLIC_OIDC_CLIENT" "\$public_oidc_secret" "\$KIWI_PUBLIC_OIDC_ISSUER" '
+                         r'--required-claim-name kiwi_roles --required-claim-value public \\\n +--group-claim-name kiwi_roles --restricted-group public\n')
+        n["node"]["git"].update(accounts_client="git-in", accounts_issuer="https://id.sh3.home/oauth2/openid/git-in", accounts_secret="S")
+        self.assertIn("--admin-group admin --restricted-group nobody\n", read(self.render("accounts-two-both", n), "kn-git/start.sh"))
+        n["node"]["git"]["public_accounts_open"] = True
+        self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
+
+    def test_the_networks_own_accounts_stay_inside(self):
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        proxy = n["node"]["reverse-proxy"]
+
+        def said(name, modules=("accounts",), proxy=proxy, **settings):
+            node = dict(n["node"], modules=["vpn-client", "reverse-proxy", *modules], **{modules[-1]: settings})
+            node["reverse-proxy"] = proxy
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = cli.main(["render", self.write(name, dict(n, node=node)), "-o", os.path.join(self.tmp, name + ".bundle")])
+            return "" if rc == 0 else err.getvalue()
+        public = dict(proxy, public=True, via="10.8.0.1")
+        self.assertIn("accounts: id.example.org is for the VPN only, never for the Internet: give it a name under home",
+                      said("inside-1", proxy=public, accounts_hostname="id.example.org"))
+        self.assertIn("accounts-public app", said("inside-2", proxy=public, accounts_hostname="id.example.org"))
+        self.assertIn("give it a name under home", said("inside-8", accounts_hostname="id.example.org"))      # whatever the proxy says
+        self.assertIn("never for Tor: take it out of the reverse proxy's onion services", said("inside-3", proxy=dict(proxy, onion={"id.sh3.home": "a" * 56 + ".onion"})))
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}                      # beside a public one: fine
+        self.assertEqual(said("inside-4", ("accounts-public", "accounts"), public, accounts_hostname="login.home"), "")
+        self.assertEqual(said("inside-5", ("accounts-public", "accounts"), public), "")
+        for name, host in (("inside-6", ""), ("inside-7", "id.sh3.home")):
+            self.assertIn("a public name", said(name, ("accounts-public",), accounts_hostname=host))
     def test_the_control_pages_sign_in_takes_its_three_groups(self):
         """kiwi-server's roles (admins, operators, viewers): its control page's sign-in lets the members of all three in,
         and the two new groups are there to be picked. The stand-in answers for the groups it was told to have."""
@@ -4531,7 +4627,7 @@ esac
         with open(mark) as f:
             was = f.read()
         with open(mark, "w") as f:                              # 0.215.0 had run here: its wrong list is set right by the next call
-            f.write(was.replace("admins4", "admins2"))
+            f.write(was.replace("admins5", "admins2"))
         self.assertEqual(run("list"), ["group set-members kiwi_not_admin anna ben"])
         self.assertEqual(run("member", "admins", "mira", "off"), ["group set-members kiwi_not_admin anna ben mira"])
         self.assertEqual(run("member", "admins", "anna", "on"), ["group set-members kiwi_not_admin ben mira"])
@@ -4553,13 +4649,13 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
 
-        def setup_of(settings, group, stuck=False, down=False):
+        def setup_of(settings, group, stuck=False, down=False, app="accounts"):
             """What `accounts.sh setup` tells a Kanidm whose rule has these members."""
-            n["node"]["accounts"] = settings
+            n["node"][app] = settings
             base = tempfile.mkdtemp(dir=self.tmp)
-            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/accounts.sh")
-            os.makedirs(os.path.join(base, "kn-accounts", "data")); os.makedirs(os.path.join(base, "kn-accounts", "signup"))
-            with open(os.path.join(base, "kn-accounts", "signup", "token"), "w") as f:
+            sh = read(self.render("names-" + os.path.basename(base), n), "kiwi/%s.sh" % app)
+            os.makedirs(os.path.join(base, "kn-" + app, "data")); os.makedirs(os.path.join(base, "kn-" + app, "signup"))
+            with open(os.path.join(base, "kn-" + app, "signup", "token"), "w") as f:
                 f.write("t")
             with open(os.path.join(base, "in"), "w") as f:
                 f.write(group)
@@ -4595,6 +4691,12 @@ esac
         # no answer is not "nobody may": it left the rule open, without a word (a review, 22 Dec 2026)
         for settings in ({}, {"self_rename": True}):
             self.assertEqual(setup_of(settings, "idm_all_persons", down=True)[0][0], 1, settings)
+        # the public accounts' script the same
+        n["node"]["modules"].append("accounts-public")
+        first, _again, members = setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", app="accounts-public")
+        self.assertEqual((first[:2], members), ((0, ["group remove-members idm_people_self_name_write idm_all_persons"]), ""))
+        self.assertEqual(setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", down=True, app="accounts-public")[0][0], 1)
+        n["node"]["modules"].remove("accounts-public"); del n["node"]["accounts-public"]
         first, again, members = setup_of({"self_rename": True}, "")
         self.assertEqual((first[:2], members), ((0, ["group add-members idm_people_self_name_write idm_all_persons"]), "idm_all_persons"))
         self.assertFalse([x for x in first[2] if "create-public" in x])
@@ -4602,7 +4704,7 @@ esac
         self.assertIn("KIWI_NAME_CLIENT=kiwi-display-name", su["environment"])
 
     def test_the_name_of_a_deleted_account_stays_noted(self):
-        """Nextcloud knows people by their name: whoever took the name of one who had left opened that one's files (22 Dec 2026)."""
+        """Who takes a name that somebody had is told: Forgejo and Immich refuse a second person of that name (22 Dec 2026)."""
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
@@ -4617,12 +4719,12 @@ esac
 people=%s/people; log=%s/log
 case "$*" in
     *recover-account*) echo '{"new_password": "x"}' ;;
-    *"person get "*) grep -qx "${*: -1}" "$people" && echo "name: ${*: -1}" ;;
+    *"person get "*) p=${*: -1}; grep -qx "$p" "$people" && { [ -s "$people.$p" ] || cat /proc/sys/kernel/random/uuid > "$people.$p"; echo "name: $p"; echo "uuid: $(cat "$people.$p")"; } ;;
     *"person delete "*)
         grep -qx "${*: -1}" "$people" || { echo "no such entry"; exit 1; }
         echo "delete ${*: -1} noted: $(grep -c "^${*: -1} " %s)" >> "$log"
         [ ! -e %s/cut ] || kill -9 0
-        sed -i "/^${*: -1}$/d" "$people"; echo "Successfully deleted" ;;
+        sed -i "/^${*: -1}$/d" "$people"; rm -f "$people.${*: -1}"; echo "Successfully deleted" ;;
     *"person create "*) grep -oP "person create \\K[^ ]+" <<< "$*" >> "$people" ;;
     *create-reset-token*) echo "token=abc-1" ;;
 esac
@@ -4641,16 +4743,21 @@ esac
 
         def notes():
             with open(noted) as f:
-                return f.read()
+                return re.sub(r" [0-9a-f-]{36}(?=\n)", "", f.read())        # (each line ends with the account's id)
         self.assertEqual(run("create", "mira"), {"name": "mira", "link": "https://id.sh3.home/ui/reset?token=abc-1", "used": ""})
         run("delete", "gone", code=3)                       # no such account: nothing is noted
         self.assertFalse(os.path.exists(noted))
         run("delete", "mira"); run("delete", "mira-b"); run("create", "mira", "Mira B"); run("delete", "mira")
         today = time.strftime("%Y-%m-%d", time.gmtime())
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        # both who were called mira, by their ids: the apps' data of each is found by it
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
+        earlier = run("earlier", "mira")["earlier"]
+        self.assertEqual([x["until"] for x in earlier], [today, today])
+        self.assertEqual(len({x["id"] for x in earlier}), 2)
+        self.assertEqual(run("earlier", "mir"), {"name": "mir", "earlier": []})
         self.assertEqual(os.stat(noted).st_mode & 0o777, 0o600)
         run("delete", "mira", code=3)                       # gone already: its note stays
-        self.assertEqual(notes(), "mira-b %s\nmira %s\n" % (today, today))
+        self.assertEqual(notes(), "mira %s\nmira-b %s\nmira %s\n" % (today, today, today))
         self.assertEqual(run("create", "mira", "Mira B", "", "--no-link"), {"name": "mira", "link": "", "used": today})
         self.assertEqual(run("create", "mir")["used"], "")
         run("delete", "mira"); run("forget", "mira")        # nothing of theirs is left anywhere: nor the name here
@@ -4668,7 +4775,7 @@ esac
             run("forget", name)
         self.assertEqual(os.path.getsize(noted), 0)
         with open(os.path.join(base, "log")) as f:
-            self.assertEqual({line.split(": ")[1].strip() for line in f}, {"1"})
+            self.assertNotIn("0", {line.split(": ")[1].strip() for line in f})
         # the note cannot be written: the account stays
         os.remove(noted); os.mkdir(noted)
         run("delete", "mir", code=4)
@@ -6952,6 +7059,35 @@ class TestGit(unittest.TestCase):
         env = dict(e.split("=", 1) for e in self.services(out)["kn-git"]["environment"])
         self.assertEqual(env["FORGEJO__oauth2_client__ACCOUNT_LINKING"], "login")
 
+    def test_a_changed_sign_in_starts_forgejo_again_once(self):
+        """Forgejo reads a client's secret when it starts, the start script changes it afterwards: until the next start
+        nobody could sign in."""
+        box = os.path.join(self.tmp, "forgejo")
+        os.makedirs(os.path.join(box, "bin"))
+        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") cat "$BOX/list" 2>/dev/null;; '
+                            '*add-oauth*) printf "ID Name\\n1\\taccounts\\tOAuth2\\ttrue\\n" > "$BOX/list";; '
+                            '*update-oauth*) [ ! -e "$BOX/broken" ];; esac')):
+            with open(os.path.join(box, "bin", name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(box, "bin", name), 0o755)
+        script = read(self.render("git-secret", self.node(accounts_client="git-sh3", accounts_secret="golden-oidc",
+                                                          accounts_issuer="https://id.example.org/oauth2/openid/git-sh3")), "kn-git/start.sh")
+        self.assertIn("kill -TERM 1;", script)
+        script = script.split("\nexec ")[0].replace("kill -TERM 1;", "echo AGAIN;").replace("/var/lib/gitea/", box + "/") + "\nwait\n"
+
+        def start(secret):
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=60, env={
+                "PATH": os.path.join(box, "bin") + ":" + os.environ["PATH"], "BOX": box, "KIWI_OIDC_CLIENT": "git-sh3",
+                "KIWI_OIDC_SECRET": secret, "KIWI_OIDC_ISSUER": "https://id.example.org/oauth2/openid/git-sh3"})
+            self.assertNotIn(secret, r.stdout + r.stderr)
+            return "AGAIN" in r.stdout
+        self.assertEqual([start("one-secret"), start("one-secret")], [False, False])        # (a new one Forgejo takes as it runs)
+        self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
+        open(os.path.join(box, "broken"), "w").close()          # not changed: no start for nothing, and never one after the other
+        self.assertFalse(start("three-secret"))
+        os.unlink(os.path.join(box, "broken"))
+        self.assertEqual([start("three-secret"), start("three-secret")], [True, False])
+
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
         svc = self.services(out)["kn-git"]
@@ -7323,8 +7459,8 @@ class TestLogins(unittest.TestCase):
         from kiwimodules import modules as modmod
         ms = modmod.discover()
         self.assertEqual(sorted(m.name for m in ms.modules.values() if m.logins),
-                         ["accounts", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless", "portainer",
-                          "sftp", "vault", "vpn-server", "xmpp"])
+                         ["accounts", "accounts-public", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless",
+                          "portainer", "sftp", "vault", "vpn-server", "xmpp"])
         for mod in ms.modules.values():
             secrets = {s.key for s in mod.settings if s.type == "secret"}
             names = {s.key for s in mod.settings} | set(mod.derived)
