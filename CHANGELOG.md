@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.224.0 — When a person leaves, and one address per name
+
+- **When a person leaves (accounts 1.10.0):** Nextcloud, Forgejo, Immich, Paperless and Vaultwarden each bring a script that ends, opens or lowers a person's access by the id of their account. kiwi-server runs it when an account is disabled, enabled, deleted or leaves `admins` (from 2.419.0). No script deletes data (cloud 2.8.0, git 1.3.0, immich 1.7.0, paperless 1.5.0, vault 1.3.0).
+- **VPN server 1.13.2:** a second master with a linked network answers a name with one address again, not with the one of its range for phones as well.
+
 ## 0.223.0 — One address per machine, every app through the VPN, public accounts
 
 - **One address per machine (mesh 0.6.0, gateway 1.3.1):** both masters' interfaces carry it, and the VPN goes through the master that answers. Machines at one site are WireGuard peers at their LAN addresses and talk directly (`direct`, `site_port`). The mesh app moves to a standby master, follows a master's DNS name and waits for the clock at boot, as the VPN client does. A phone that changes the master while it only receives keeps its connection. Needs kiwi-server's part.
