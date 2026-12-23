@@ -117,7 +117,8 @@ settings:
             user.set_password(os.environ["NEW"])
             user.save()
         if not (user and user.check_password(os.environ["NEW"])):
-            sys.exit("the user admin is gone or has another password than the generated one")
+            print("the user admin is gone or has another password than the generated one", file=sys.stderr)
+            sys.exit(77)
         '
     label: Admin password
     help: "The password of the Paperless user `admin`, set on the first start. Empty: generated from the seed."

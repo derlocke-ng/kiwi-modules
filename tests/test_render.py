@@ -6983,7 +6983,7 @@ class TestRotateAttribute(unittest.TestCase):
         for other in ({(email, "their own")}, {("me@photos.lab", "o")}, set()):
             valid.clear(); valid.update(other)
             r = rotate()
-            self.assertEqual((r.returncode, valid), (1, other))
+            self.assertEqual((r.returncode, valid), (77, other))        # (only a person can change it)
             self.assertIn("another address or password", r.stderr)
 
     def test_no_value_on_a_command_line(self):

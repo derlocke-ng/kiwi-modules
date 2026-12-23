@@ -32,6 +32,7 @@ is() { # WHAT yes|no COMMAND...
     local what=$1 want=$2 got=no; shift 2; "$@" >/dev/null 2>&1 && got=yes
     if [[ $got == "$want" ]]; then echo "ok   $app: $what"; else echo "FAIL $app: $what"; fails=$((fails + 1)); fi
 }
+theirs() { local rc=0; rotate "$@" || rc=$?; [[ $rc == 77 ]]; }      # only a person can change it
 account() { # CONTAINER MODULE KEY   — `login PASSWORD` and `set_own` are the app's
     is "the password of before signs in" yes login "$OLD"
     is "the command runs" yes rotate "$1" "$2" "$3" "$OLD" "$NEW"
@@ -41,7 +42,7 @@ account() { # CONTAINER MODULE KEY   — `login PASSWORD` and `set_own` are the 
     is "and changes nothing" yes login "$NEW"
     set_own
     is "a password of their own signs in" yes login "$OWN"
-    is "the command leaves it and says so" no rotate "$1" "$2" "$3" "$NEW" "$OLD"
+    is "the command leaves it and says that it is theirs" yes theirs "$1" "$2" "$3" "$NEW" "$OLD"
     is "and it still signs in" yes login "$OWN"
     is "without the value of before it changes nothing and says so" no rotate "$1" "$2" "$3" "" "$NEW"
 }
@@ -70,7 +71,7 @@ paperless() {
     until_ok podman exec "$pod-paperless" curl -fsS -o /dev/null -d username=admin -d "password=$OLD" http://127.0.0.1:8000/api/token/
     account paperless paperless admin_password
     django "$OLD" 'import os; from django.contrib.auth.models import User; u = User.objects.get(username="admin"); u.set_password(os.environ["P"]); u.username = "boss"; u.save()'
-    is "the admin has another name: the command says so" no rotate paperless paperless admin_password "$OLD" "$NEW"
+    is "the admin has another name: the command says so" yes theirs paperless paperless admin_password "$OLD" "$NEW"
     database paperless-db paperless db_password paperless paperless
 }
 
@@ -90,7 +91,7 @@ immich() {
     account immich immich admin_password
     local t; t=$(login "$OWN" | python3 -c 'import json,sys; print(json.load(sys.stdin)["accessToken"])')
     ask /users/me '{"email":"boss@photos.lab"}' "$t" PUT >/dev/null
-    is "the admin has another address: the command says so" no rotate immich immich admin_password "$OWN" "$NEW"
+    is "the admin has another address: the command says so" yes theirs immich immich admin_password "$OWN" "$NEW"
     is "and the password is the one it had" yes ask /auth/login "{\"email\":\"boss@photos.lab\",\"password\":\"$OWN\"}"
     database immich-db immich db_password immich immich
 }
@@ -121,7 +122,7 @@ cloud() { # Nextcloud installed with SQLite in the image AIO runs; Talk's settin
     is "and has it" yes podman exec -e P="$NEW" "$pod-cloud" php -r 'include "/var/www/html/config/config.php"; exit($CONFIG["dbpassword"] === getenv("P") ? 0 : 1);'
     is "Nextcloud still answers" yes occ status
     occ config:app:set encryption useMasterKey --value 0 >/dev/null
-    is "files encrypted for each user: the password keeps its value" no rotate cloud cloud admin_password "$OWN" "$NEW"; is "and signs in" yes login "$OWN"
+    is "files encrypted for each user: the password keeps its value" yes theirs cloud cloud admin_password "$OWN" "$NEW"; is "and signs in" yes login "$OWN"
 }
 
 [[ $# -gt 0 ]] || set -- paperless immich firefox-sync cloud

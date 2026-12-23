@@ -147,7 +147,7 @@ settings:
             if (!r.ok) throw "the new password was refused: " + r.status;
           }
           token = await signIn(NEW);
-          if (!token) throw "the admin has another address or password than the generated ones, or password logins are off";
+          if (!token) { console.error("the admin has another address or password than the generated ones, or password logins are off"); process.exit(77); }
           await post("/auth/logout", {}, token);
         })().catch(e => { console.error(String(e)); process.exit(1); });'
     label: Admin password
