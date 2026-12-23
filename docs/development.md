@@ -75,11 +75,11 @@ seed. kiwi-server's command `rotate seed` uses it.
 A command must work whatever the value is at that moment, and it must be safe
 to run twice. It ends with 0 only when `$NEW` works in the app: kiwi-server then
 forgets the value from before. The admin password of an app is changed only while
-the account still has `$OLD`: a password a person gave it in the app stays
-theirs, the command says so and ends with 77, and the secret keeps its value.
-77 means that only a person can change this one, in the app: kiwi-server names
-it and does not try again until the next new seed. Any other code is tried
-again. A command passes both values on through the environment or its input, not
+the account still has `$OLD`. When neither value signs in (another password,
+name or address, or password logins off) the command changes nothing, says so
+and ends with 77. kiwi-server then runs it with the older values it knows, and
+after the last one it names the app and does not try again until the next new
+seed. Any other code is tried again. A command passes both values on through the environment or its input, not
 as arguments of a program.
 `tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
