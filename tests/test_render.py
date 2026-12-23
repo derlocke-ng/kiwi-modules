@@ -4085,7 +4085,7 @@ class TestFederation(unittest.TestCase):
             compose = yaml.safe_load(f)
         server = compose["services"]["km-vpn-server"]
         ip = server["networks"]["knet-master"]["ipv4_address"]
-        self.assertIn("wg.gate.home:%s" % ip, server["extra_hosts"])     # nginx lives in this namespace
+        self.assertIn("pihole.gate.home:%s" % ip, server["extra_hosts"])     # nginx lives in this namespace
 
     def test_a_moving_address_on_the_hosts_network(self):
         """vip (basics-twice.md): keepalived on the host's network, configured from its environment."""
