@@ -132,6 +132,9 @@ def _jinja():
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters["wg_key"] = wg_key
     env.filters["parallel"] = parallel
+    env.filters["boot_address"] = boot_address
+    env.filters["boot_range"] = boot_range
+    env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -162,9 +165,11 @@ def _expression(env, text):
 
 
 def mesh_subnets(spec, ordered):
-    """The VPN subnets this machine is reached from: the network's, and with the mesh app the second master's in use
-    (docs/design/two-masters.md). An allow line that names the first names each (kiwi2, 18 Dec 2026: the control page
-    answered 403 to everyone who came through the second master)."""
+    """The ranges this machine is reached from over the VPN: the network's VPN subnet, and with the mesh app the second
+    master's range for phones with the plain WireGuard app (mesh.mesh_b): that master translates it to the VPN subnet,
+    and a phone that came through it has its address at the same place there (docs/design/one-address.md). An allow
+    line that names the first names each (kiwi2, 18 Dec 2026: the control page answered 403 to everyone who came
+    through the second master)."""
     first = str(spec.mesh_subnet or "").strip()
     out = [first] if first else []
     mesh = spec.module_config.get("mesh") or {}
@@ -202,23 +207,51 @@ def parallel(value, subnets):
 
 def master_ips(spec, ordered):
     """The VPN addresses of the masters this machine reaches, the network's first master first: master_ip, and with
-    the mesh app the second master's (docs/design/two-masters.md). kiwi-server puts a second master's VPN server at
-    the place in its own VPN subnet (mesh_b) that the first master's has in the first one's (mesh_a)."""
+    the mesh app the second master's (mesh.master_b, which kiwi-server fills in). Both lie in the network's one VPN
+    subnet (docs/design/one-address.md)."""
     first = str(spec.master_ip or "").strip()
     out = [first] if first else []
-    mesh = spec.module_config.get("mesh") or {}
-    if not first or "mesh" not in ordered or not mesh.get("mesh_b"):
-        return out
-    try:
-        a = ipaddress.IPv4Address(first)
-        frm = ipaddress.IPv4Network(str(mesh.get("mesh_a") or spec.mesh_subnet), strict=False)
-        to = ipaddress.IPv4Network(str(mesh["mesh_b"]), strict=False)
-    except ValueError:
-        return out
-    second = to.network_address + (int(a) - int(frm.network_address)) if a in frm else to.network_address + 1
-    if second in to and str(second) != first:
-        out.append(str(second))
+    second = str((spec.module_config.get("mesh") or {}).get("master_b") or "").strip()
+    if first and "mesh" in ordered and second and second != first:
+        out.append(second)
     return out
+
+
+BOOT_PORTS = 61000      # kiwi-server's bootrelay: a machine's tunnel port on a master is this and its place in the VPN subnet
+BOOT_BITS = 20          # the boot range: the last /20 of the VPN subnet (10.8.240.0/20)
+
+
+def boot_range(subnet):
+    """The range of the boot names (kiwi-server's docs/design/one-address.md, NAME-boot): the last /20 of the VPN
+    subnet. "" for a subnet that is not one, or smaller than a /19."""
+    try:
+        net = ipaddress.IPv4Network(str(subnet), strict=False)
+    except ValueError:
+        return ""
+    if net.prefixlen > BOOT_BITS - 1:
+        return ""
+    return str(list(net.subnets(new_prefix=BOOT_BITS))[-1])
+
+
+def boot_address(port, subnet):
+    """Where a machine's boot system answers while it waits, from the port its tunnel has on a master: the same place
+    in the boot range (port 61005 of 10.8.0.0/16: 10.8.240.5). "" for a port outside the range."""
+    rng = boot_range(subnet)
+    try:
+        off = int(port) - BOOT_PORTS
+    except (TypeError, ValueError):
+        return ""
+    if not rng or not 0 < off < 2 ** (32 - BOOT_BITS) - 1:
+        return ""
+    return str(ipaddress.IPv4Network(rng).network_address + off)
+
+
+def names_address(subnet):
+    """Where every master answers names, the same address on each (kiwi-server's docs/design/one-address.md): 254.53 in the
+    VPN subnet's last /20 (10.8.0.0/16: 10.8.254.53), which no machine, device or group has a place in. No boot name
+    gets that far, and the linked networks have the /24 after it. "" for a subnet without that range."""
+    rng = boot_range(subnet)
+    return str(ipaddress.IPv4Network(rng).network_address + 14 * 256 + 53) if rng else ""
 
 
 def wg_key(secret):
