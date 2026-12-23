@@ -271,6 +271,47 @@ places:
 
 The Nextcloud apps for desktops and phones sign in on the web page and need no id.
 
+## When a person leaves
+
+An app that signs people in with the network's accounts keeps its own sessions, API tokens and
+SSH keys. Five apps have a script for them in `~/docker/kiwi/people/`, which kiwi-server runs on the app's machine when an account is
+disabled, enabled or deleted, and when it leaves the group `admins`. It knows people by the id
+of their account.
+
+```
+APP.sh end ID…        no access any more
+APP.sh begin ID…      access again
+APP.sh noadmin ID…    no admin any more, in open sessions too
+```
+
+| App | `end` | After `begin` |
+|---|---|---|
+| Nextcloud (`cloud`) | The user is disabled. Sessions and app passwords are gone, public links stop. **What they shared with colleagues is not reachable either.** | Files and shares are back. Sync clients sign in again. |
+| Forgejo (`git`) | No login, session, API token or Git access. API tokens are gone. | The login works again, with the SSH keys and with sessions that are still open. |
+| Immich (`immich`) | Sessions, API keys and an own password are gone. Public links stay open. | They sign in again. |
+| Paperless (`paperless`) | The user is not active. Sessions, the API token and an own password are gone. Share links stay open. | They sign in again. |
+| Vaultwarden (`vault`) | The user is disabled and every device is signed out. Needs a plain `vault.admin_token`. | They sign in again. |
+
+No script deletes data. In Forgejo a user who was there before and linked their account to it
+counts too: its own password does not let them in either. An `argon2` hash in `vault.admin_token` does not let the script in: then
+the account in Vaultwarden is disabled by hand on its admin page, and until then the master
+password still works there.
+
+A script answers with a line for each id it knows, and with `done` at the end:
+
+| Line | Meaning |
+|---|---|
+| `changed ID` | It was changed now. |
+| `already ID` | It was so before. |
+| `open ID links N` | N public links of this person stay open. |
+| `open ID byhand` | A person has to do it in the app. |
+| `open ID shared` | Another account signs in as this user too. The user stays on, and a person has to look. |
+
+An unknown id changes nothing, and neither does a call without ids. The exit code 75 means that
+the app does not run or could not look up who the ids are: ask again later. Any other code but 0
+is a failure. A script that could not look never answers `done`. An app of
+your own takes part with such a script as `kiwi/people/APP.sh` in its module's files.
+
 ## Nextcloud and uploads that are cut off
 
 Nextcloud writes a new version of a file over the old one. If the upload is cut
