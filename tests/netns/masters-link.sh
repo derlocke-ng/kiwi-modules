@@ -238,15 +238,35 @@ is "$(word c 10.8.2.9 8000)" same "the control node reads from it through the fi
 is "$(word a 10.8.2.9 8000)" same "and the first master itself"
 echo "== 4 nothing else goes over the link"
 is "$(word pa 10.8.0.2 51825)$(word x 10.8.0.2 51825)$(word x 10.8.0.1 51825)" refusedrefusedrefused "who hears whom is told to nobody on the VPN"
-at a ip route add 10.8.0.99 dev wg-masters 2>/dev/null; at b ip route add 10.8.0.99 dev wg-masters 2>/dev/null
-at b iptables-nft -Z KIWI_MASTERS; at pa ping -c 3 -W 1 10.8.0.99 >/dev/null 2>&1
+at b ip route add 10.8.0.5 dev wg-masters; at b iptables-nft -Z KIWI_MASTERS; at pa ping -c 3 -W 1 10.8.0.5 >/dev/null 2>&1
 is "$(at b iptables-nft -nvxL KIWI_MASTERS | awk '/DROP/ && / wg-masters +!wg0 / {print $1}')" 3 "an address that each believes the other to hear: 3 packets sent, dropped at the second master"
-at a ip route del 10.8.0.99 dev wg-masters; at b ip route del 10.8.0.99 dev wg-masters
+at b ip route del 10.8.0.5 dev wg-masters
+at a ip route add 10.8.0.99 dev wg-masters; at b iptables-nft -Z KIWI_MASTERS; at pa ping -c 3 -W 1 10.8.0.99 >/dev/null 2>&1
+is "$(at b iptables-nft -nvxL KIWI_MASTERS | awk '/ wg-masters / {n += $1} END {print n + 0}')" 0 "an address nobody has: nothing arrives at the second master"
+at a ip route del 10.8.0.99 dev wg-masters
 at a ip route add 10.8.240.5 dev wg-masters; at b iptables-nft -Z KIWI_MASTERS
 is "$(word a 10.8.240.5 22)" refused "a boot name"; at a ip route del 10.8.240.5 dev wg-masters
 at a ip route add 198.51.100.9 dev wg-masters; is "$(at a ping -c 1 -W 1 198.51.100.9 >/dev/null 2>&1 && echo yes || echo no)" no "an address of the Internet"
 at a ip route del 198.51.100.9 dev wg-masters
-is "$(at a wg show wg-masters allowed-ips | cut -f2)" 10.8.0.0/16 "the peer may carry the VPN subnet"
+is "$(at a wg show wg-masters allowed-ips | cut -f2 | tr ' ' '\n' | sort | tr '\n' ' ')" "$( (echo 10.8.0.2/32; at a wg show wg0 allowed-ips | cut -f2 | tr ' ' '\n' | grep '/32$') | sort -u | tr '\n' ' ')" \
+    "the peer carries the other master and this one's own machines and devices"
+echo "== 4b a device cut off at one master, not yet at the other; one that only the other one has"
+is "$(word pa 10.9.0.1 8090)$(word pa 10.9.0.7 8000)" samesame "through the second master: the first one's port, and z"
+at a wg set wg0 peer "${P[pa]}" remove; sleep 6
+is "$(word pa 10.9.0.1 8090)$(word pa 10.9.0.1 51821)$(word pa 10.9.0.7 8000)" refusedrefusedrefused "cut at the first one: its port, its admin page, z"
+at a wg set wg0 peer "${P[pa]}" allowed-ips "${VPN[pa]}/32"; under "$(until_ok 60 get pa 10.8.0.5 8000)" 45 "a peer again: x is reached after, s"
+at b wg set wg0 peer "${P[pl]}" allowed-ips 10.8.3.99/32; at pl ip addr add 10.8.3.99/32 dev wg0
+back_on pl b; at pl ip route add 10.9.0.1 dev wg0 src 10.8.3.99; sleep 3
+is "$(word pl 10.9.0.1 51821)" refused "an address in the admins' range that the first master has given to nobody: its admin page"
+at pl ip route del 10.9.0.1; at pl ip addr del 10.8.3.99/32 dev wg0; cut_off pl b; at b wg set wg0 peer "${P[pl]}" allowed-ips "${VPN[pl]}/32"
+echo "== 4c the loop of the link is killed"
+loop() { local p; for p in $(ip netns pids "$1"); do if tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^bash /etc/wireguard/masters.sh'; then echo "$p"; return; fi; done; }
+before=$(loop a); kill -9 "$before"; sleep 14; after=$(loop a)
+is "$([ -n "$after" ] && [ "$after" != "$before" ] && echo yes || echo no)" yes "it runs again"
+under "$(until_ok 40 get pa 10.8.0.5 8000)" 30 "x is reached over the link after, s"
+# (a phone that sends every 25 s goes over the link until it is heard once, as at a start)
+for _ in $(seq 20); do if [ "$(said a)" = "10.8.0.2 10.8.0.5 10.8.2.9 " ]; then break; fi; sleep 2; done
+is "$(said a)" "10.8.0.2 10.8.0.5 10.8.2.9 " "its routes are made anew"
 own=$(sed -n 's/.*--to-source \([0-9.]*\)$/\1/p' "$W/a/wg/start.sh" | head -n 1)
 at ha ip addr add 10.8.3.7/32 dev lo; at ha ip route add 10.8.0.6 via "$own" src 10.8.3.7; at ha ping -c 2 -W 1 10.8.0.6 >/dev/null 2>&1
 is "$(at a iptables-nft -t mangle -nvxL PREROUTING | awk '/DROP/ && / eth0 / && /10.8.0.0/ {print $1}')" 2 "an address of the VPN as the source on the stack network: 2 packets sent, dropped"

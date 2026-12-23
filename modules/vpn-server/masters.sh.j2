@@ -25,7 +25,13 @@ GONE=60         # ... and is lost here after this
 ROW=3           # looks in a row that count
 umask 077
 mkdir -p "$run"
+old=''; read -r old _ 2>/dev/null < "$run/loop"
 mine="$$ $(cat /proc/uptime)"; echo "$mine" > "$run/loop"
+# The run before this one ends first (it looks every two seconds); then its interface goes, and with it every route it made: a
+# run that was killed left them, and this one does not know them
+for _ in 1 2 3 4 5 6 7 8; do if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then sleep 1; else break; fi; done
+ip link delete "$link" 2>/dev/null
+read -r old 2>/dev/null < "$run/nc" && grep -qa busybox "/proc/$old/cmdline" 2>/dev/null && kill "$old" 2>/dev/null
 say() { echo "vpn-server: $*"; }
 # for kiwi-server (a master's row says when the link is down): "up|down SINCE PORT NAME", written only when it changes
 state=/etc/wireguard/masters.state
@@ -79,7 +85,7 @@ serve() {       # the list, on this master's VPN address; start.sh lets only the
     served=$(( served + 1 ))
     if [ "$served" = 5 ]; then say "busybox's nc does not serve $me:$list in this image: the other master cannot ask whom this one hears"; fi
     busybox nc -lk -p "$list" -s "$me" -e cat "$run/heard" < /dev/null >/dev/null 2>&1 &
-    serving=$!
+    serving=$!; echo "$serving" > "$run/nc"
 }
 
 # ---- the link ------------------------------------------------------------------------------------------------------------
@@ -123,12 +129,17 @@ set_up() {      # the interface as masters.conf and wg0's key say. 1: it could n
     if [ -n "$was" ]; then say "the link to $name ($endpoint) is set up"; note down; fi
 }
 holder=''
-holds() {       # the VPN subnet belongs to the key of the other master that shook hands last
-    local k at best='' most=-1
+holds() {       # what may come over the link and go into it belongs to the key of the other master that shook hands last: its own
+    # address and those of this master's own peers. Nothing else of the VPN: one that is cut off here does not come in by the
+    # other master, which may not know it yet, nor does an address that only the other one has given away
+    local k at best='' most=-1 may="$other/32"
     while read -r k at; do
         case " $key $next " in *" $k "*) if (( at > most )) || { (( at == most )) && [ "$k" = "$key" ]; }; then best=$k; most=$at; fi ;; esac
     done < <(wg show "$link" latest-handshakes 2>/dev/null)
-    if [ -n "$best" ] && [ "$best" != "$holder" ]; then wg set "$link" peer "$best" allowed-ips "$subnet" && holder=$best; fi
+    while read -r k; do [ -z "$k" ] || [ "$k" = "$other" ] || may+=",$k/32"; done < <(printf '%s\n' "${!ours[@]}" | sort)
+    if [ -z "$best" ] || [ "$best $may" = "$holder" ]; then return 0; fi
+    for k in $key $next; do [ "$k" = "$best" ] || wg set "$link" peer "$k" allowed-ips ""; done
+    wg set "$link" peer "$best" allowed-ips "$may" && holder="$best $may"
 }
 
 # ---- whom the other master hears -----------------------------------------------------------------------------------------
@@ -200,4 +211,5 @@ while [ "$(cat "$run/loop" 2>/dev/null)" = "$mine" ]; do
     wait "$rest"
 done
 [ -z "$serving" ] || kill "$serving" 2>/dev/null
+exit 0          # (a newer start took over; ended in any other way, start.sh starts it again)
 {% endraw %}

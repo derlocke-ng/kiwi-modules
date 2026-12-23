@@ -7272,6 +7272,16 @@ class TestAccess(unittest.TestCase):
         self.assertEqual(start.count("iptables -I FORWARD 1 $way -j KIWI_MASTERS"), 1)
         self.assertGreater(start.index("iptables -N KIWI_MASTERS"), start.rindex("iptables -A FORWARD -j KIWI_GROUPS_FWD"))
         self.assertGreater(start.index("bash /etc/wireguard/masters.sh"), start.index("iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then"))
+        # nothing passes while its chain is filled anew; a loop that was killed starts again and first takes its old routes away;
+        # a peer of the link carries this master's own peers, never the VPN subnet; the VPN server is well with wg0 only
+        filled = start.index("iptables -N KIWI_MASTERS")
+        self.assertLess(start.index("iptables -I FORWARD 1 $way wg-masters -j DROP"), filled)
+        self.assertGreater(start.index("iptables -D FORWARD $way wg-masters -j DROP"), start.index("iptables -I FORWARD 1 $way -j KIWI_MASTERS"))
+        self.assertIn("( until bash /etc/wireguard/masters.sh; do sleep 5; done )", start)
+        loop = read(out, "km-vpn-server/masters.sh")
+        self.assertLess(loop.index('ip link delete "$link"'), loop.index("ip link add"))
+        self.assertNotRegex(loop, r'allowed-ips "?\$subnet')
+        self.assertIn("wg show wg0 | grep -q interface", compose)
         # the second key while the other one's is rotated; and no half of it
         m["master"]["vpn-server"]["other_master"]["next_key"] = "D" * 42 + "A="
         self.assertIn("\nnext %s\n" % ("D" * 42 + "A="), read(self.render("gate-rotated", m), "km-vpn-server/masters.conf"))

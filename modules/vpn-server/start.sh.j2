@@ -451,6 +451,8 @@ iptables -I FORWARD 1 -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
 # The link to the other master in use, {{ other_master.name }} (kiwi-server docs/design/two-masters.md): masters.sh makes wg-masters and its
 # routes; what may pass is said here, before everything else, and holds whether the link is there or not. Past this chain the
 # groups' rules decide as they do for wg0, by the real sources, here and on the other master.
+# (nothing passes while the chain is filled: at a second start in the same container the link is there already)
+for way in -i -o; do iptables -I FORWARD 1 $way wg-masters -j DROP; done
 iptables -N KIWI_MASTERS 2>/dev/null || iptables -F KIWI_MASTERS
 # this master's own containers, which leave from its address: what they ask, and the answers
 iptables -A KIWI_MASTERS -i eth0 -o wg-masters -s {{ docker_subnet }} -d {{ mesh_subnet }} -m conntrack ! --ctstate DNAT -j ACCEPT
@@ -472,6 +474,7 @@ for way in "-o wg-masters" "-i wg-masters"; do
     # shellcheck disable=SC2086
     iptables -I FORWARD 1 $way -j KIWI_MASTERS
 done
+for way in -i -o; do iptables -D FORWARD $way wg-masters -j DROP; done
 iptables -t nat -A POSTROUTING -s {{ docker_subnet }} -o wg-masters -j MASQUERADE
 # The container's reverse-path check is a loose one with the link (docker-compose.yml): a machine comes in on wg0 or over the link.
 # WireGuard itself ties each source to its peer on both; on the stack network nothing has an address of the VPN
@@ -510,7 +513,7 @@ ip rule add pref 81 fwmark $wg0_mark table 204
 ip route replace {{ mesh_subnet }} dev wg0 table 204
 # (no link where this kernel refused its chain: the VPN goes on without)
 if iptables -C KIWI_MASTERS -o wg-masters ! -i wg0 -j DROP 2>/dev/null && iptables -C FORWARD -o wg-masters -j KIWI_MASTERS && iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then
-    bash /etc/wireguard/masters.sh > /proc/1/fd/1 2>&1 &
+    ( until bash /etc/wireguard/masters.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
 else
     echo "vpn-server: no link to {{ other_master.name }}: its firewall rules did not load"
 fi
