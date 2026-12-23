@@ -41,7 +41,7 @@ choose; nothing that keeps data does by default.
 
 | Module | Runs on | What it does |
 |---|---|---|
-| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. |
+| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. A machine that waits at boot is reached at an address of its own there, port 22 (`unlock_tunnels`: the last /20 of the VPN subnet). A second master in use translates its own range to the VPN subnet for phones with the plain WireGuard app (`phones_subnet`). |
 | `vpn-client` | master, node | gluetun, the tunnel of the machine: to the master on a node, to a commercial VPN on the master. |
 | `dns` | master, node | Pi-hole, a resolver that blocks advertising, for the mesh or the LAN. |
 | `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. |
@@ -69,7 +69,8 @@ choose; nothing that keeps data does by default.
 | `xmpp` | node, master | Jabber (ejabberd): chats, rooms, files and message history. One service with up to three doors: the VPN (`jabber.<hostname>`), the Internet (`xmpp_domain`, a public name) and Tor (`onion: { services: { jabber: {} } }`: the page and port 5222 at the hidden address). `separate: true` runs two instead, an internal and a public one, that do not exchange messages. People make their own account in the app or at `/register`, each after a captcha. |
 | `downloader` | node | Transmission and JDownloader. They share the VPN client's network, so they have no connection without the tunnel. |
 | `sftp` | node | An SFTP server on its own port, to fetch downloads from the LAN or the mesh. |
-| `gateway` | node | Routes LAN clients that use this machine as their gateway through the VPN client, or with `mesh` through the machine's own WireGuard to each master (the first master's exit, the second's while the first does not answer). |
+| `mesh` | node | The machine's one VPN address by the kernel's WireGuard: an interface to each master in use, the VPN subnet through the first one that answers, and the machines at the same site as direct WireGuard peers at their LAN addresses (`direct: false` turns that off; UDP port `site_port`, 51830). It follows a master whose name gets another address, and moves to a standby master after three minutes. An app that needs the VPN has it through `mesh`; only an exit app still brings `vpn-client`. |
+| `gateway` | node | Routes LAN clients that use this machine as their gateway through the VPN client, or with `mesh` through the machine's own WireGuard: the VPN subnet through the master that answers, a machine at the same site directly, the Internet through the first master (the second's while the first does not answer). |
 | `dhcp-relay` | node | Passes the LAN's DHCP requests on to Pi-hole, so that Pi-hole can be the LAN's DHCP server. |
 | `netboot` | node | Installs the machines of its LAN over the network (PXE): a machine marked for a reinstall gets its installer by its MAC address, once, then it starts from its disk again. UEFI machines start through their operating system's signed shim and GRUB (Secure Boot on or off), BIOS machines through iPXE; a machine's own file goes over HTTPS only, checked against the network's CA. Proxy DHCP: the router keeps handing out the addresses, and every other device on the LAN gets no answer from it. Where Pi-hole hands out the leases on the same machine, Pi-hole answers the network boot instead. |
 | `tang` | node, master | Tang servers, which let the encrypted machines of the network unlock their disks at boot without anyone typing a key. |
