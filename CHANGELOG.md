@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.227.0 — A device that is cut off stays off
+
+- **A device that was cut off stays off (vpn-server 1.14.0):** also when the VPN server loads its peers again or starts anew. kiwi-server 2.422.0 writes the list it goes by.
+- **Admin services of a VPN group (vpn-server 1.14.1):** a group with everything and *Admin services* opens them on the master also with `admin_from_mesh` off. Pi-hole's own page on the master follows the same switch: a group with everything but without *Admin services* no longer opens it.
+
 ## 0.226.0 — Mesh app and gateway: a failed start is an error
 
 - **Mesh app and gateway (mesh 0.6.2, gateway 1.3.2):** an apply in which one of them does not start ends with an error; until now it was a warning.
