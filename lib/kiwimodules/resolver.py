@@ -186,7 +186,11 @@ def resolve_settings(role, host, modset=None):
             # keeps it, and one with an app that runs in the client's network
             host.vpn_client_for = ms.on_vpn_client(wanted, role.node_type, [m for m in ("onion", "tor") if isinstance(raw.get(m), dict)
                                                                             and raw[m].get("without_vpn")])
-            chosen = raw.get("modules") is None and isinstance(raw.get("vpn-client"), dict) and raw["vpn-client"]
+            client = raw.get("vpn-client") if isinstance(raw.get("vpn-client"), dict) else {}
+            chosen = raw.get("modules") is None and client
+            if host.vpn_client_for and not chosen and str(client.get("vpn_provider") or "custom") != "custom":
+                # a VPN provider's tunnel for those apps: a client beside the mesh app, not in its place
+                host.vpn_client_for, wanted = [], ["vpn-client"] + wanted
             if (host.vpn_client_for or chosen) and "vpn-client" not in wanted:
                 wanted = ["vpn-client" if m == "mesh" else m for m in wanted]
                 own = (raw.get("mesh") or {}).get("config_a") if isinstance(raw.get("mesh"), dict) else None

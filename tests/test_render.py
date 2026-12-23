@@ -45,6 +45,8 @@ SH3 = {"name": "sh3", "domain": "home", "target": "ucore", "timezone": "Europe/B
        "role": "node", "node": {"preset": "cloud", "cloud": {"admin_password": "golden-nc-admin", "collabora": True,
                                                             "talk": True}, "reverse-proxy": dict(TLS)},
        "dns_records": RECORDS, "master_ip": "10.8.0.1", "ca_cert": "ca.pem", "seed": "secrets/seed"}
+# the same with the VPN client by name, as somebody may set it: what is tested of that client
+SH3_CLIENT = dict(SH3, node=dict(SH3["node"], modules=["vpn-client", "reverse-proxy", "cloud", "vault", "portainer"]))
 MACHINES = {
     "gate": {"name": "gate", "domain": "home", "target": "debian", "timezone": "Europe/Berlin", "admin": {"user": "admin"},
              "role": "master", "master": {
@@ -338,6 +340,7 @@ class TestRender(unittest.TestCase):
         name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
         mounts that one. kiwi-server sets endpoint_named; without it nothing changes."""
         node = json.loads(json.dumps(MACHINES["min"]))
+        node["node"]["modules"] = ["vpn-client", "reverse-proxy"]
         with open(os.path.join(self.render("min-numbered", node), "docker-compose.yml")) as f:
             self.assertIn("kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf", f.read())
         node["node"]["vpn-client"] = dict(node["node"].get("vpn-client") or {}, endpoint_named=True)
@@ -477,7 +480,8 @@ class TestRender(unittest.TestCase):
 
         def has(node, role="node"):
             mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": role, "master_ip": "10.8.0.1", "seed": "secrets/seed",
-                                               role: dict({"pub_iface": "eth0", "dns": {"pihole_password": "golden-p"}}, **node)}))
+                                               role: dict({"pub_iface": "eth0", "dns": {"pihole_password": "golden-p"},
+                                                           "downloader": {"download_dir": "/mnt/dl"}}, **node)}))
             resolver.resolve_settings(profiles.discover()[mm.role], mm, None)
             return ("mesh" in mm.modules, "vpn-client" in mm.modules, mm.vpn_client_for)
         for p in ("gateway", "cloud", "cloud-gateway", "minimal"):
@@ -492,6 +496,8 @@ class TestRender(unittest.TestCase):
         self.assertEqual(has({"preset": "minimal", "vpn-client": {"wireguard_config": "secrets/n.home.conf"}}), (False, True, []))
         self.assertEqual(has({"modules": ["vpn-client", "reverse-proxy"]}), (False, True, []))
         self.assertEqual(has({"modules": ["mesh", "vpn-client", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # a provider's tunnel for the downloads, not in the list: the client comes beside the mesh app, not in its place
+        self.assertEqual(has({"modules": ["mesh", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
         # and its place on the VPN comes along
         mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
                                            "node": {"modules": ["mesh", "xmpp"], "mesh": {"config_a": "secrets/n.home.conf"}}}))
@@ -733,7 +739,7 @@ class TestRender(unittest.TestCase):
     def test_the_machines_own_name_leads_to_its_status_page(self):
         node = json.loads(json.dumps(SH3))
         node["node"].pop("cloud", None)                 # a machine with no site of its own: only its page
-        node["node"]["preset"] = "minimal"
+        node["node"]["modules"] = ["vpn-client", "reverse-proxy"]
         node["vpn_ip"] = "10.8.0.31"
         out = self.render("sh3-own", node)
         with open(os.path.join(out, "kn-nginx", "nginx.conf")) as f:
@@ -2342,7 +2348,7 @@ trap 'test_clean' EXIT
         via = re.search(r"KS_STACK_MESH_VIA='([^']+)'", read(out, "stack.sh")).group(1)
         self.assertIn("IP=%s\n" % via, read(out, "quadlets/km-vpn-server.container"))
         # a node: through its VPN client
-        out = self.render("sh3-route", json.loads(json.dumps(SH3)))
+        out = self.render("sh3-route", json.loads(json.dumps(SH3_CLIENT)))
         self.assertIn(post, read(out, "quadlets/kn-vpn-client.container"))
         self.assertNotIn(post, read(out, "quadlets/kn-nginx.container"))
         # nothing routed through it: nothing set
@@ -3554,7 +3560,7 @@ trap 'test_clean' EXIT
         out = self.render("m1", MACHINES["m1"])
         self.assertIn("TCPMSS --set-mss 1336", read(out, "kn-vpn-client/post-rules.txt"))
         # the old single `mtu` is the tunnels' MTU, with a warning; the bridge keeps 1500
-        old = dict(SH3, node=dict(SH3["node"], mtu=1360))
+        old = dict(SH3, node=dict(SH3_CLIENT["node"], mtu=1360))
         from io import StringIO
         import contextlib
         err = StringIO()
@@ -4748,7 +4754,7 @@ esac
 
     def test_the_bundle_says_which_module_each_container_is_of(self):
         from kiwimodules import machine as machmod, modules as modmod, profiles
-        mm = machmod.load(self.write("owner", SH3))
+        mm = machmod.load(self.write("owner", SH3_CLIENT))
         ms = modmod.discover()
         profile = profiles.discover()[mm.role]
         resolver.resolve_settings(profile, mm, ms)
