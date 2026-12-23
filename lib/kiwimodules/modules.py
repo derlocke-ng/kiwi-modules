@@ -997,7 +997,8 @@ class Renderer:
     def through_vpn(self, spec, ordered, base, services, module_services):
         """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
         those addresses into the VPN client (the vpn-client module's through-vpn.sh). Names, ports and the way in stay as
-        they are. Returns the addresses, and the other fixed ones of the stack."""
+        they are. Returns the addresses, and NAME=ADDRESS of the other
+        containers with a fixed one."""
         prefix, network = base["container_prefix"], base["network_name"]
         net = _subnet(spec.docker_subnet)
         taken = {str(net.network_address + n) for n in (0, 1)} | {str(net.broadcast_address)} | set(base["container_ips"].values())
@@ -1031,8 +1032,8 @@ class Renderer:
                 body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
                 # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
                 body["x-kiwi-check"] = "/usr/bin/bash %s/kiwi/through-vpn.sh has %s" % (base["docker_dir"], cfg["ipv4_address"])
-        fixed = {(b["networks"][network] or {}).get("ipv4_address") for b in services.values() if on(b or {})}
-        return out, sorted(str(ip) for ip in fixed if ip and ip not in out)
+        fixed = {b.get("container_name") or svc: (b["networks"][network] or {}).get("ipv4_address") for svc, b in services.items() if on(b or {})}
+        return out, sorted("%s=%s" % x for x in fixed.items() if x[1] and x[1] not in out)
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:

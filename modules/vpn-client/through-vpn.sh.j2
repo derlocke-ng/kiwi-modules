@@ -8,7 +8,7 @@
 # Answers to who came in from outside (a published port) leave the way they came.
 set -u
 APPS=({{ through_vpn_ips | join(' ') }})
-OTHERS=({{ fixed_ips | join(' ') }})        # fixed addresses of the apps without it
+OTHERS=({{ fixed_ips | join(' ') }})        # the containers without it that have a fixed address
 SUBNET="{{ docker_subnet }}"
 VPN_CLIENT="{{ vpn_client_ip }}"
 UNIT="{{ container_prefix }}-through-vpn.service"
@@ -27,11 +27,15 @@ unhook() { # TABLE CHAIN [ADDRESS...]: the chain's calls of KIWI_THROUGH_VPN awa
         iptables -w -t "$table" -D $rule
     done < <(iptables -w -t "$table" -S "$chain" 2>/dev/null | sed -n 's/^-A \(.* -j KIWI_THROUGH_VPN\)$/\1/p')
 }
-in_use() { # ADDRESS: a running container still has it. One that was moved keeps it until its restart, which may wait for the
-    # update window. No answer (the runtime does not run, or waits for this unit): it counts as had
-    [[ -n ${HAD+x} ]] || HAD=" $(exec 2>/dev/null; ids=$(timeout 10 {{ runtime }} ps -q) && { [[ -z $ids ]] || timeout 10 {{ runtime }} inspect -f \
-        '{% raw %}{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}{% endraw %}' $ids; } || echo unknown) "
-    [[ " ${HAD//$'\n'/ } " == *" $1 "* || $HAD == *unknown* ]]
+in_use() { # ADDRESS: a container still has it that is not the one it belongs to now. One that was moved keeps it until its restart, which
+    # may wait for the update window. No answer (the runtime does not run, or waits for this unit): it counts as had. All of them
+    # are asked: podman's plain list leaves out one that is stopping
+    local c
+    [[ -n ${HAD+x} ]] || HAD=" $(exec 2>/dev/null; ids=$(timeout 10 {{ runtime }} ps -aq) && { [[ -z $ids ]] || timeout 10 {{ runtime }} inspect -f \
+        '{% raw %}{{$n := .Name}}{{range .NetworkSettings.Networks}}{{$n}}={{.IPAddress}} {{end}}{% endraw %}' $ids; } || echo '?') "
+    [[ $HAD != *\?* ]] || return 0
+    for c in $HAD; do [[ ${c##*=} != "$1" || " ${OTHERS[*]} " == *" ${c#/} "* ]] || return 0; done
+    return 1
 }
 closed() { # no way out but the VPN client's: needs neither it nor the stack's network, so it is there before any container
     local a n have kept=(); unset HAD
@@ -43,7 +47,7 @@ closed() { # no way out but the VPN client's: needs neither it nor the stack's n
     # an address that is no app's any more: closed until no container has it
     for a in $have $(iptables -w -t mangle -S FORWARD 2>/dev/null | sed -n 's/^-A FORWARD -s \([0-9.]*\)\/32 .*-j KIWI_THROUGH_VPN$/\1/p'); do
         [[ " ${APPS[*]} ${kept[*]:-} " != *" $a "* ]] || continue
-        if [[ " ${OTHERS[*]} " != *" $a "* ]] && in_use "$a"; then
+        if in_use "$a"; then
             kept+=("$a"); [[ $have == *" $a "* ]] || ip rule add pref "$PREF" from "$a" lookup "$TABLE" || return 1
         elif [[ $have == *" $a "* ]]; then ip rule del pref "$PREF" from "$a"; fi
     done

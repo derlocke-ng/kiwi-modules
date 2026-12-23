@@ -3288,7 +3288,7 @@ esac
 [[ $* != *"-t mangle -D FORWARD -s "* ]] || { a="$*"; a=${a#* -s }; sed -i "/^${a%%/*}$/d" "$BOX/hooks"; }
 """, runtime: """#!/bin/bash
 [[ ! -e $BOX/away ]] || exit 1
-case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) cat "$BOX/has" ;; esac
+case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]; then cat "$BOX/has"; else sed 's/[^ ]*=//g' "$BOX/has"; fi ;; esac
 """}
             for name, text in fake.items():
                 with open(os.path.join(box, name), "w") as f:
@@ -3301,22 +3301,29 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) cat "$BOX/has" ;; esac
                 r = subprocess.run(["bash", "-c", script, "through-vpn.sh", *verb], capture_output=True, text=True,
                                    env=dict(os.environ, BOX=box, PATH=box + ":" + os.environ["PATH"]))
                 return r.returncode, [x.split()[2] for x in read(box, "rules").splitlines() if x.startswith("32650 ")], read(box, "hooks").split()
-            old = "172.128.0.207"
+            old, slash = "172.128.0.207", "/" if runtime == "docker" else ""
             self.assertNotIn(old, ips)
             with open(os.path.join(box, "hooks"), "w") as f:
                 f.write("".join("%s\n" % x for x in ips + [old]))
             with open(os.path.join(box, "rules"), "w") as f:
                 f.write("32650 from %s lookup 129\n" % old)
-            self.assertEqual(run(old + " ", "start"), (0, [old] + ips, ips + [old]))        # its container still has it
+            self.assertEqual(run("%skn-app=%s " % (slash, old), "start"), (0, [old] + ips, ips + [old]))        # its container still has it
             open(os.path.join(box, "away"), "w").close()
             self.assertEqual(run("", "start"), (0, [old] + ips, ips + [old]))               # nobody says who has it
             os.unlink(os.path.join(box, "away"))
-            self.assertEqual(run("172.128.0.20 \n", "start"), (0, ips, ips))                # restarted: it goes
+            self.assertEqual(run("%skn-app=172.128.0.20 \n" % slash, "start"), (0, ips, ips))                # restarted: it goes
             # switched off for an app whose address is fixed anyway: its container has it for good, and goes out as the others do
-            nginx = re.search(r"OTHERS=\((.*)\)", script).group(1).split()[0]
+            others = dict(x.split("=") for x in re.search(r"OTHERS=\((.*)\)", script).group(1).split() if "=" in x) or {"kn-nginx": "172.128.0.5"}
+            nginx = others["kn-nginx"]
             with open(os.path.join(box, "rules"), "a") as f:
                 f.write("32650 from %s lookup 129\n" % nginx)
-            self.assertEqual(run(nginx + " \n", "start"), (0, ips, ips))
+            self.assertEqual(run("%skn-nginx=%s \n" % (slash, nginx), "start"), (0, ips, ips))
+            # another app gets the address that a container of an app through the VPN still has (paste leaves, git moves to where
+            # immich is): it stays closed until that one is restarted
+            with open(os.path.join(box, "rules"), "a") as f:
+                f.write("32650 from %s lookup 129\n" % nginx)
+            self.assertEqual(run("%skn-immich=%s \n" % (slash, nginx), "start"), (0, ips + [nginx], ips))
+            self.assertEqual(run("%skn-immich=172.128.0.104 \n%skn-nginx=%s \n" % (slash, slash, nginx), "start"), (0, ips, ips))
             # an app that asks before its start puts back what somebody took away; an address that is no app's stays refused
             with open(os.path.join(box, "rules"), "w"):
                 pass
