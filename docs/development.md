@@ -68,12 +68,20 @@ seed. kiwi-server's command `rotate seed` uses it.
 | In `module.yaml` | Meaning |
 |---|---|
 | `rotate: restart` | The containers read the secret at every start and keep it nowhere else. New files and a restart are enough. |
-| `rotate: { in: <container>, run: <command> }` | The secret lives in a database or an account. The command runs in that container of the module before the restart, with the new value in `$NEW`, and sets it there. `name:` in place of `in:` names a container whose name does not start with the prefix. |
+| `rotate: { in: <container>, run: <command> }` | The secret lives in a database or an account. The command runs in that container of the module before the restart, with the new value in `$NEW` and the one before in `$OLD`, and sets it there. `name:` in place of `in:` names a container whose name does not start with the prefix. |
 | a list of such mappings | The steps run in order. All of them must work. |
 | nothing | The secret keeps its value when the seed is replaced. |
 
 A command must work whatever the value is at that moment, and it must be safe
-to run twice.
+to run twice. It ends with 0 only when `$NEW` works in the app: kiwi-server then
+forgets the value from before. The admin password of an app is changed only while
+the account still has `$OLD`. When neither value signs in (another password,
+name or address, or password logins off) the command changes nothing, says so
+and ends with 77. kiwi-server then runs it with the older values it knows, and
+after the last one it names the app and does not try again until the next new
+seed. Any other code is tried again. A command passes both values on through the environment or its input, not
+as arguments of a program.
+`tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
 ## Images a script runs
 

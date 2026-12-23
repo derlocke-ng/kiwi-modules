@@ -17,6 +17,7 @@ set -u
 [ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,8p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/one-address.XXXXXX)
+mkdir -p /var/lib/kiwi-mesh; mount -t tmpfs none /var/lib/kiwi-mesh        # (no good rules of an earlier run)
 bad=0
 ok() { echo "ok    $*"; }
 no() { echo "FAIL  $*"; bad=1; }
@@ -118,6 +119,7 @@ node:
   pub_iface: lan
   wg_mtu: 1380
   mesh:
+    vpn_ports: [8000-8001/tcp, 9000/udp]      # (a program of the machine is closed on the VPN: a person opens the port, as here)
     config_b: secrets/$n.home@b.conf
     master_b: ${AT[b]}
     mesh_b: 10.9.0.0/16

@@ -168,6 +168,13 @@ settings:
     label: Extra DNAT rules
     help: "port/proto:destination[:port] — forwards VPN traffic for the node's VPN address, e.g. 2224/tcp:172.128.0.251:22; a range as 27000-27100/udp:172.128.0.200 (the ports stay as they are). The reverse proxy's 80/443 are automatic."
     default: []
+  - key: vpn_ports
+    type: list
+    group: Advanced
+    label: More ports on the VPN
+    help: "On a node: ports of the machine that the VPN reaches besides its web server, SSH and its apps' own, like 8080/tcp or 27015-27020/udp."
+    default: []
+    pattern: '[0-9]{1,5}(-[0-9]{1,5})?/(tcp|udp)'
   - key: mesh_ssh
     type: bool
     label: SSH over the VPN

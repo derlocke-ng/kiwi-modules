@@ -108,6 +108,21 @@ settings:
   - key: admin_password
     type: secret
     generate: true
+    # only while the user has the generated one: a password a person gave it stays, and so does the value here
+    rotate:
+      in: paperless
+      run: |-
+        : "${OLD:?}"; cd /usr/src/paperless/src && python3 manage.py shell -c '
+        import os, sys
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.filter(username="admin").first()
+        if user and user.check_password(os.environ["OLD"]):
+            user.set_password(os.environ["NEW"])
+            user.save()
+        if not (user and user.check_password(os.environ["NEW"])):
+            print("the user admin is gone or has another password than the generated one", file=sys.stderr)
+            sys.exit(77)
+        '
     label: Admin password
     help: "The password of the Paperless user `admin`, set on the first start. Empty: generated from the seed."
   - key: ocr_language
@@ -149,7 +164,8 @@ settings:
     generate: true
     rotate:
       in: paperless-db
-      run: psql -v ON_ERROR_STOP=1 -U paperless -d paperless -c "ALTER USER paperless WITH PASSWORD '$NEW'"
+      run: |-
+        printf "ALTER USER paperless WITH PASSWORD '%s';\n" "$NEW" | psql -v ON_ERROR_STOP=1 -U paperless -d paperless
     group: Generated
     help: "The password of Paperless's database, used only between its containers. Empty: generated from the network's seed."
   - key: extra_env

@@ -37,7 +37,7 @@ CA_PEM = "-----BEGIN CERTIFICATE-----\nR09MREVOLUNBLU5PVC1BLVJFQUwtQ0VSVA==\n---
 KEY_PEM = "-----BEGIN PRIVATE KEY-----\nR09MREVOLUtFWS1OT1QtUkVBTA==\n-----END PRIVATE KEY-----\n"
 WG = "[Interface]\nPrivateKey = Z29sZGVuLXByaXZhdGUta2V5LW5vdC1yZWFsLTAwMDAwMDAwMDA=\nAddress = %s/24\nDNS = 10.8.0.1\n\n[Peer]\nPublicKey = Z29sZGVuLXNlcnZlci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n"
 TLS = {"tls_fullchain": "secrets/golden-fullchain.pem", "tls_privkey": "secrets/golden-privkey.pem"}
-RECORDS = [["10.8.0.1", "gate.home"], ["10.8.0.1", "wg.gate.home"], ["10.8.0.1", "pihole.gate.home"],
+RECORDS = [["10.8.0.1", "gate.home"], ["10.8.0.1", "pihole.gate.home"],
            ["10.8.0.6", "m1.home"], ["10.8.0.6", "pihole.m1.home"], ["10.8.0.6", "dl.m1.home"],
            ["10.8.0.6", "jd.m1.home"], ["10.8.0.6", "portainer.m1.home"],
            ["10.8.0.25", "sh3.home"], ["10.8.0.25", "cloud.sh3.home"], ["10.8.0.25", "vault.sh3.home"],
@@ -46,6 +46,8 @@ SH3 = {"name": "sh3", "domain": "home", "target": "ucore", "timezone": "Europe/B
        "role": "node", "node": {"preset": "cloud", "cloud": {"admin_password": "golden-nc-admin", "collabora": True,
                                                             "talk": True}, "reverse-proxy": dict(TLS)},
        "dns_records": RECORDS, "master_ip": "10.8.0.1", "ca_cert": "ca.pem", "seed": "secrets/seed"}
+# the same with the VPN client by name, as somebody may set it: what is tested of that client
+SH3_CLIENT = dict(SH3, node=dict(SH3["node"], modules=["vpn-client", "reverse-proxy", "cloud", "vault", "portainer"]))
 MACHINES = {
     "gate": {"name": "gate", "domain": "home", "target": "debian", "timezone": "Europe/Berlin", "admin": {"user": "admin"},
              "role": "master", "master": {
@@ -339,6 +341,7 @@ class TestRender(unittest.TestCase):
         name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
         mounts that one. kiwi-server sets endpoint_named; without it nothing changes."""
         node = json.loads(json.dumps(MACHINES["min"]))
+        node["node"]["modules"] = ["vpn-client", "reverse-proxy"]
         with open(os.path.join(self.render("min-numbered", node), "docker-compose.yml")) as f:
             self.assertIn("kn-vpn-client/wg0.conf:/gluetun/wireguard/wg0.conf", f.read())
         node["node"]["vpn-client"] = dict(node["node"].get("vpn-client") or {}, endpoint_named=True)
@@ -467,6 +470,60 @@ class TestRender(unittest.TestCase):
             self.assertIn("vpn-client", ms.resolve(["mesh", "reverse-proxy", app], "node"), app)
         self.assertIn("vpn-client", ms.resolve(["mesh", "vpn-client", "cloud"], "node"))        # asked for: stays
         self.assertIn("vpn-client", ms.resolve(["reverse-proxy", "cloud"], "node"))             # no mesh: as before
+
+    def test_the_presets_have_the_mesh_app_and_an_app_in_the_vpn_clients_network_keeps_the_client(self):
+        """docs/design/one-address.md: every node is on the VPN by the mesh app, with one master too. Tor, xmpp, the
+        downloader and BTCPay run in the VPN client's network: their machine has that client and not the mesh app (both
+        have one WireGuard key). Nobody's own choice goes."""
+        from kiwimodules import machine as machmod, profiles
+        from kiwimodules.util import KiwiError
+        with open(os.path.join(self.tmp, "secrets", "n.home.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = k\nAddress = 10.8.0.7/24\n[Peer]\nPublicKey = p\nEndpoint = 1.2.3.4:51820\n")
+
+        def has(node, role="node"):
+            mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": role, "master_ip": "10.8.0.1", "seed": "secrets/seed",
+                                               role: dict({"pub_iface": "eth0", "dns": {"pihole_password": "golden-p"},
+                                                           "downloader": {"download_dir": "/mnt/dl"}}, **node)}))
+            resolver.resolve_settings(profiles.discover()[mm.role], mm, None)
+            return ("mesh" in mm.modules, "vpn-client" in mm.modules, mm.vpn_client_for)
+        for p in ("gateway", "cloud", "cloud-gateway", "minimal"):
+            self.assertEqual(has({"preset": p}), (True, False, []), p)
+        for role in ("node-gw", "node-cloud"):
+            self.assertEqual(has({}, role), (True, False, []), role)
+        for app in ("onion", "xmpp", "tor", "downloader", "btcpay"):
+            self.assertEqual(has({"modules": ["mesh", "reverse-proxy", app]}), (False, True, [app]), app)
+        for app in ("onion", "tor"):        # its owner lets Tor out without the VPN: nothing needs the client
+            self.assertEqual(has({"modules": ["mesh", "reverse-proxy", app], app: {"without_vpn": True}}), (True, False, []), app)
+        # what somebody set stays: a VPN client with settings, one named in the list, one beside the mesh app (another VPN's)
+        self.assertEqual(has({"preset": "minimal", "vpn-client": {"wireguard_config": "secrets/n.home.conf"}}), (False, True, []))
+        self.assertEqual(has({"modules": ["vpn-client", "reverse-proxy"]}), (False, True, []))
+        self.assertEqual(has({"modules": ["mesh", "vpn-client", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # a provider's tunnel for the downloads, not in the list: the client comes beside the mesh app, not in its place
+        self.assertEqual(has({"modules": ["mesh", "downloader"], "vpn-client": {"vpn_provider": "mullvad"}}), (True, True, []))
+        # a config under another name counts as another VPN's; the network's own one, copied under that name, is refused: one key
+        with open(os.path.join(self.tmp, "secrets", "other.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = other\nAddress = 10.66.0.7/24\n[Peer]\nPublicKey = p\nEndpoint = 1.2.3.5:51820\n")
+        other = {"modules": ["mesh", "reverse-proxy", "onion"], "vpn-client": {"wireguard_config": "secrets/other.conf"}}
+        self.assertEqual(has(other), (True, True, []))
+        shutil.copy(os.path.join(self.tmp, "secrets", "n.home.conf"), os.path.join(self.tmp, "secrets", "other.conf"))
+        with self.assertRaisesRegex(KiwiError, "mesh and vpn-client have the same WireGuard key"):
+            has(other)
+        self.assertEqual(has(dict(other, modules=["vpn-client", "reverse-proxy", "onion"])), (False, True, []))
+        # the network's own client named beside the mesh app: one of them, the client
+        self.assertEqual(has({"modules": ["mesh", "reverse-proxy", "vpn-client"]}), (False, True, []))
+        # an app that goes out through the VPN client keeps it as well
+        self.assertEqual(has({"modules": ["mesh", "paste"], "paste": {"through_vpn": True}})[2] if "through_vpn" in str(
+            [x.key for x in modules.discover().get("paste").settings]) else ["paste"], ["paste"])
+        # and what the mesh app opens on the VPN stays open and closed with the client
+        mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
+                                           "node": {"modules": ["mesh", "xmpp"], "mesh": {"mesh_ssh": False, "vpn_ports": ["8080/tcp"]}}}))
+        resolver.resolve_settings(profiles.discover()["node"], mm, None)
+        self.assertEqual((mm.module_settings["vpn-client"]["mesh_ssh"], mm.module_settings["vpn-client"]["vpn_ports"]), (False, ["8080/tcp"]))
+        # and its place on the VPN comes along
+        mm = machmod.load(self.write("n", {"name": "n", "domain": "home", "role": "node", "seed": "secrets/seed",
+                                           "node": {"modules": ["mesh", "xmpp"], "mesh": {"config_a": "secrets/n.home.conf"}}}))
+        resolver.resolve_settings(profiles.discover()["node"], mm, None)
+        self.assertIn(b"10.8.0.7", mm.module_files["vpn-client/wireguard_config"])
 
     def test_vpn_false_never_drops_the_vpn_client_a_module_sends_its_traffic_through(self):
         """The downloader, the gateway and BTCPay leave through the VPN client: on a machine with no
@@ -718,7 +775,7 @@ class TestRender(unittest.TestCase):
     def test_the_machines_own_name_leads_to_its_status_page(self):
         node = json.loads(json.dumps(SH3))
         node["node"].pop("cloud", None)                 # a machine with no site of its own: only its page
-        node["node"]["preset"] = "minimal"
+        node["node"]["modules"] = ["vpn-client", "reverse-proxy"]
         node["vpn_ip"] = "10.8.0.31"
         out = self.render("sh3-own", node)
         with open(os.path.join(out, "kn-nginx", "nginx.conf")) as f:
@@ -2378,7 +2435,7 @@ trap 'test_clean' EXIT
         via = re.search(r"KS_STACK_MESH_VIA='([^']+)'", read(out, "stack.sh")).group(1)
         self.assertIn("IP=%s\n" % via, read(out, "quadlets/km-vpn-server.container"))
         # a node: through its VPN client
-        out = self.render("sh3-route", json.loads(json.dumps(SH3)))
+        out = self.render("sh3-route", json.loads(json.dumps(SH3_CLIENT)))
         self.assertIn(post, read(out, "quadlets/kn-vpn-client.container"))
         self.assertNotIn(post, read(out, "quadlets/kn-nginx.container"))
         # nothing routed through it: nothing set
@@ -2925,7 +2982,7 @@ trap 'test_clean' EXIT
         stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
                  "wg": 'echo "$*" >> "$T/wg"', "timedatectl": "echo yes",
                  "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
-                 "nft": 'n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
+                 "nft": '[ "$1" != list ] || exit 0; n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
         for name, body in stubs.items():
             with open(os.path.join(t, "bin", name), "w") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
@@ -2986,6 +3043,74 @@ trap 'test_clean' EXIT
                                          KIWI_MESH_EVERY="1"), **env))
         self.assertEqual(r.stderr, "")
         return read(t, "log").splitlines(), r.stdout
+
+    def _ports_node(self, name, on, **node):
+        """A machine with every app that has a port of its own on the VPN, its VPN through `on` (mesh, vpn-client)."""
+        with open(os.path.join(self.tmp, "secrets", name + ".home.conf"), "w") as f:
+            f.write(WG % "10.8.0.7")
+        return {"name": name, "domain": "home", "role": "node", "master_ip": "10.8.0.1", "seed": "secrets/seed", "admin": {"ssh_port": 2222},
+                "node": dict({"modules": [on, "reverse-proxy", "git", "sftp", "tang", "games"], "pub_iface": "eth0",
+                              "docker_dir": os.path.join(self.tmp, name + ".bundle"),
+                              "reverse-proxy": {"public": True, "via": "10.8.0.1"}, "git": {"ssh_port": 2223, "git_hostname": "git.example.org"},
+                              "sftp": {"sftp_password": "golden-sftp", "sftp_port": 2322}, "tang": {"rings": {"home": "7500", "house": "7502"}},
+                              "games": {"eula": True, "servers": {"w": {"game": "minecraft"}}},
+                              on: {"vpn_ports": ["8080/tcp", "27015-27020/udp"]}}, **node)}
+
+    def test_the_mesh_app_opens_the_same_ports_as_the_vpn_client(self):
+        """One source for both: each way in that the VPN client's rules forward is in the mesh app's table, from the same
+        source and to the same place, and nothing else is."""
+        client = self.render("open1", self._ports_node("open1", "vpn-client"))
+        with open(os.path.join(client, "stack.sh")) as f:
+            gateway = re.search(r"\b(172\.\d+\.\d+\.1)\b", f.read() + read(client, "kn-vpn-client/post-rules.txt")).group(1)
+        want = set()
+        for line in read(client, "kn-vpn-client/post-rules.txt").splitlines():
+            m = re.match(r"iptables -t nat -A PREROUTING (?:-d \S+ )?(?:-s (\S+) )?(?:-d \S+ )?-p (\w+) (?:-m multiport )?--dports? (\S+) -j DNAT --to-destination (\S+)", line)
+            for port in m.group(3).split(",") if m else []:
+                want.add((m.group(1) or "", m.group(2), port.replace(":", "-"), "" if m.group(4).split(":")[0] == gateway else m.group(4)))
+        self.assertGreater(len(want), 10, want)
+        text = read(self.render("open2", self._ports_node("open2", "mesh")), "kiwi/vpn-ports.sh")
+        # (80 and 443 are the proxy's published ports, and SSH's own port answers besides 22)
+        opened = {(m.group(1) or "", m.group(2), p) for m in re.finditer(r"^ +(?:ip saddr (\S+) )?(\w+) dport \{ ([^}]*) \} accept comment", text, re.M)
+                  for p in m.group(3).split(", ")}
+        self.assertEqual(opened - {("", "tcp", "2222")}, {w[:3] for w in want})
+        led = {(m.group(1) or "", m.group(2), p, m.group(4)) for m in re.finditer(
+            r"^ +(?:ip saddr (\S+) )?meta nfproto ipv4 (\w+) dport \{ ([^}]*) \} dnat ip to (\S+)", text, re.M) for p in m.group(3).split(", ")}
+        self.assertEqual(led, {w for w in want if w[3] and w[2] not in ("80", "443")})
+        self.assertIn("tcp dport { 22 } redirect to :2222", text)
+
+    def test_what_is_open_on_the_vpn_is_told_without_a_render(self):
+        """Renderer.vpn_open, for kiwi-server's page of a machine: the ways in of the rendered table, and the same for both apps."""
+        from kiwimodules import modules as modmod, profiles
+        said = {}
+        for on in ("mesh", "vpn-client"):
+            data = self._ports_node("told-" + on[:3], on)
+            mm = machine.load(self.write("told-" + on, data))
+            ms, profile = modmod.discover(), profiles.discover()[mm.role]
+            resolver.resolve_settings(profile, mm, ms)
+            said[on] = modmod.Renderer(ms).vpn_open(resolver.stack_spec(mm, profile, master_ip=mm.master_ip))
+        ways = {(w["app"], w["proto"], tuple(w["ports"])) for w in said["mesh"]}
+        self.assertLessEqual({("reverse-proxy", "tcp", ("80", "443")), ("ssh", "tcp", ("22",)), ("mesh", "tcp", ("8080",)),
+                              ("mesh", "udp", ("27015-27020",))}, ways)
+        self.assertIn("git", {a for a, _proto, _ports in ways})
+        apps = lambda on: {(w["app"], w["proto"], tuple(w["ports"]), w["source"]) for w in said[on] if w["app"] not in (on, "ssh")}     # noqa: E731
+        self.assertEqual(apps("mesh"), apps("vpn-client"))
+
+    def test_what_a_person_opens_on_the_vpn(self):
+        out = self.render("open3", self._ports_node("open3", "mesh", mesh={"vpn_ports": ["8080/tcp", "27015-27020/udp"], "mesh_ssh": False}))
+        text = read(out, "kiwi/vpn-ports.sh")
+        table = text[text.index("chain open"):text.index("chain to")]
+        self.assertIn('tcp dport { 8080 } accept comment "mesh"', table)
+        self.assertIn('udp dport { 27015-27020 } accept comment "mesh"', table)
+        self.assertNotIn('"ssh"', table)
+        for on in ("mesh", "vpn-client"):       # (a port that cannot be: nft would take none of the rules)
+            for wrong in ("8080", "80/icmp", "x/tcp", "8080/tcp } accept; #", "70000/tcp", "0/udp", "9002-9000/tcp", "9000-70000/tcp"):
+                with self.assertRaisesRegex(AssertionError, "1 != 0", msg=wrong):
+                    self.render("open4", self._ports_node("open4", on, **{on: {"vpn_ports": [wrong]}}))
+        # its unit is up before any network is, and an apply in which it is not ends with an error
+        unit = read(out, "host-units/kn-vpn-ports.service")
+        self.assertRegex(unit, r"(?m)^Before=network-pre.target kn-mesh.service kiwi-stack.service$")
+        self.assertRegex(unit, r"(?m)^\[X-Kiwi\]\nNeeded=yes$")
+        self.assertRegex(read(out, "host-units/kn-mesh.service"), r"(?m)^Wants=.*kn-vpn-ports.service$")
 
     def test_a_machine_has_one_address_on_every_master(self):
         """docs/design/one-address.md: both masters' interfaces carry the machine's one address, the VPN subnet is routed
@@ -3415,7 +3540,12 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((0, 0, 0, 0), (50, 0, 100, 0)), ["old", "old"])
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), (50, 20, 100, 101)), ["old", "new", "new", "new"])
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 100)), ["old", "new"])             # two handshakes in one second
-        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["old", "new"])          # ... and between two looks
+        self.assertEqual(looks((50, 9, 100, 100), (50, 20, 100, 100)), ["new", "new"])          # ... and between two looks
+        # both between two looks and in the same second: the key without the address may send for 2 minutes and is not counted, so
+        # each has it in turn until one is heard
+        tie = [(50, 9, 100, 100)] * 3
+        self.assertEqual(looks((0, 0, 0, 0), *tie, (50, 20, 100, 100), (50, 20, 100, 100)), ["old", "new", "old", "new", "new", "new"])
+        self.assertEqual(looks((0, 0, 0, 0), *tie[:2], (60, 9, 100, 100), (60, 9, 100, 100)), ["old", "new", "old", "old", "old"])
         self.assertEqual(looks((50, 9, 100, 101), (60, 9, 102, 101)), ["new", "old"])           # it went back
         # a changed wg0.conf (wg syncconf) puts the address back on the first key: the machine keeps the one it had, also a quiet one
         self.assertEqual(looks((50, 0, 100, 0), (50, 9, 100, 101), (50, 9, 100, 101), "conf", (50, 9, 100, 101)), ["old", "new", "new", "new"])
@@ -3770,7 +3900,7 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         out = self.render("m1", MACHINES["m1"])
         self.assertIn("TCPMSS --set-mss 1336", read(out, "kn-vpn-client/post-rules.txt"))
         # the old single `mtu` is the tunnels' MTU, with a warning; the bridge keeps 1500
-        old = dict(SH3, node=dict(SH3["node"], mtu=1360))
+        old = dict(SH3, node=dict(SH3_CLIENT["node"], mtu=1360))
         from io import StringIO
         import contextlib
         err = StringIO()
@@ -4213,7 +4343,7 @@ class TestFederation(unittest.TestCase):
             compose = yaml.safe_load(f)
         server = compose["services"]["km-vpn-server"]
         ip = server["networks"]["knet-master"]["ipv4_address"]
-        self.assertIn("wg.gate.home:%s" % ip, server["extra_hosts"])     # nginx lives in this namespace
+        self.assertIn("pihole.gate.home:%s" % ip, server["extra_hosts"])     # nginx lives in this namespace
 
     def test_a_moving_address_on_the_hosts_network(self):
         """vip (basics-twice.md): keepalived on the host's network, configured from its environment."""
@@ -5361,7 +5491,7 @@ esac
 
     def test_the_bundle_says_which_module_each_container_is_of(self):
         from kiwimodules import machine as machmod, modules as modmod, profiles
-        mm = machmod.load(self.write("owner", SH3))
+        mm = machmod.load(self.write("owner", SH3_CLIENT))
         ms = modmod.discover()
         profile = profiles.discover()[mm.role]
         resolver.resolve_settings(profile, mm, ms)
@@ -7907,6 +8037,14 @@ class TestVersion(unittest.TestCase):
 
 class TestRotateAttribute(unittest.TestCase):
     """Which generated secrets a new seed may replace by a restart alone."""
+    def test_a_new_database_password_leaves_no_empty_config_php_after_a_power_cut(self):
+        """The new config.php is on the disk before it takes the place of the one before (XFS: a rename may get there first)."""
+        with open(os.path.join(HERE, "..", "modules", "cloud", "module.yaml")) as f:
+            run = next(x for x in yaml.safe_load(f)["settings"] if x["key"] == "database_password")["rotate"][0]["run"]
+        order = [run.find(x) for x in ("fwrite(", "fsync(", "rename(")]
+        self.assertNotIn(-1, order)
+        self.assertEqual(order, sorted(order))
+
     def test_only_generated_secrets_take_it_and_only_restart(self):
         from kiwimodules.schema import Setting
         from kiwimodules.util import KiwiError
@@ -7926,17 +8064,98 @@ class TestRotateAttribute(unittest.TestCase):
                     {"in": "x", "name": "y", "run": "$NEW"}, [{"run": "$NEW"}], ["x"]):
             with self.assertRaisesRegex(KiwiError, "rotate needs"):
                 Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": bad})
+        # a program that reads it from its environment names it without the dollar sign
+        s = Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": {"in": "x", "run": "node -e 'process.env.NEW'"}})
+        self.assertEqual(s.rotate, "exec")
+
+    def test_an_admins_own_password_stays(self):
+        """An app's admin password is changed only while it is the generated one ($OLD), and a command that is not given that one
+        ends with an error before it changes anything (tried with the apps themselves: tests/apps/rotate-passwords.sh)."""
+        import subprocess
+        from kiwimodules import modules as modmod
+        ms, seen = modmod.discover(), []
+        for m in ms.modules.values():
+            for s in m.settings:
+                if s.rotate == "exec" and not s.key.startswith(("db_", "database_")):
+                    seen.append("%s.%s" % (m.name, s.key))
+                    for step in s.rotate_steps:
+                        self.assertTrue(step["run"].startswith(': "${OLD:?}"'), seen[-1])
+                        r = subprocess.run(["sh", "-c", step["run"]], env={"PATH": os.environ["PATH"], "NEW": "x"}, capture_output=True, text=True)
+                        self.assertNotEqual(r.returncode, 0, seen[-1])
+                        self.assertIn("OLD", r.stderr)
+        self.assertIn("cloud.admin_password", seen)
+
+    def test_only_a_new_password_that_signs_in_counts(self):
+        """kiwi-server forgets the value from before when a command ends with 0: an app that lets neither value in (the admin has
+        another address, another name, a password of their own, or the app refuses the login) is not a success."""
+        import http.server, shutil, subprocess, threading
+        from kiwimodules import modules as modmod
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        valid, email = set(), "admin@photos.lab"
+        class App(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+                ok = self.path.endswith("logout") or ((b.get("email"), b.get("password")) in valid if self.path.endswith("login") else True)
+                if self.path.endswith("change-password"):
+                    valid.clear(); valid.add((email, b["newPassword"]))
+                self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(b'{"accessToken": "t"}')
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), App)
+        self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        run = next(s for s in modmod.discover().modules["immich"].settings if s.key == "admin_password").rotate_run
+        run = run.replace("127.0.0.1:2283", "127.0.0.1:%d" % srv.server_port)
+        def rotate():
+            return subprocess.run(["sh", "-c", run], env={"PATH": os.environ["PATH"], "KIWI_ADMIN_EMAIL": email, "OLD": "o", "NEW": "n"},
+                                  capture_output=True, text=True)
+        valid.add((email, "o"))
+        self.assertEqual((rotate().returncode, valid), (0, {(email, "n")}))
+        self.assertEqual(rotate().returncode, 0)                    # a second run: it has the new one
+        for other in ({(email, "their own")}, {("me@photos.lab", "o")}, set()):
+            valid.clear(); valid.update(other)
+            r = rotate()
+            self.assertEqual((r.returncode, valid), (77, other))        # (only a person can change it)
+            self.assertIn("another address or password", r.stderr)
+
+    def test_no_value_on_a_command_line(self):
+        """Every program of a `rotate:` command gets the values through its environment or its input."""
+        import subprocess, tempfile
+        from kiwimodules import modules as modmod
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("psql", "su-exec", "php", "node", "python3", "sed", "env", "curl", "base64"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$LOG"\n[ "$0" != "${0%/php}" ] && exit 1\nexit 0\n')
+                os.chmod(f.name, 0o755)
+            n = 0
+            for m in modmod.discover().modules.values():
+                for s in m.settings:
+                    for step in s.rotate_steps:
+                        log = os.path.join(d, "log")
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(log)
+                        subprocess.run(["sh", "-c", "cd() { :; }\n" + step["run"]], capture_output=True, stdin=subprocess.DEVNULL,
+                                       env={"PATH": d + ":" + os.environ["PATH"], "LOG": log, "OLD": "value-before", "NEW": "value-after"})
+                        with open(log) as f:
+                            said = f.read()
+                        self.assertNotRegex(said, "value-(before|after)", "%s.%s" % (m.name, s.key))
+                        n += 1
+            self.assertGreater(n, 8)
 
     def test_the_marked_ones(self):
         from kiwimodules import modules as modmod
         ms = modmod.discover()
         marked = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "restart")
         changed_in_place = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "exec")
-        self.assertEqual(changed_in_place, ["cloud.database_password", "immich.db_password", "paperless.db_password"])
+        self.assertEqual(changed_in_place, [
+            "cloud.admin_password", "cloud.database_password", "cloud.signaling_secret", "cloud.turn_secret", "firefox-sync.db_password",
+            "immich.admin_password", "immich.db_password", "paperless.admin_password", "paperless.db_password"])
         self.assertEqual(marked, [
-            "ai.api_key", "backup.server_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret", "cloud.redis_password", "cloud.talk_internal_secret",
-            "cloud.whiteboard_secret", "dns.pihole_password", "downloader.transmission_password", "git.admin_password",
-            "paperless.secret_key", "sftp.sftp_password", "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
+            "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
+            "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
+            "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password",
+            "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
 
 
 

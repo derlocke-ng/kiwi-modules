@@ -1,5 +1,5 @@
-# A cloud node: Nextcloud and Vaultwarden behind nginx, Portainer, behind the
-# VPN client. Render:  kiwi-modules render examples/sh3.yaml -o sh3.bundle
+# A cloud node: Nextcloud and Vaultwarden behind nginx, Portainer, on the
+# VPN. Render:  kiwi-modules render examples/sh3.yaml -o sh3.bundle
 # The WireGuard config comes from secrets/sh3.home.conf (the master's wg-easy
 # exports one), the fleet CA from ca.pem — both next to this file.
 name: sh3
