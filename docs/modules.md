@@ -92,6 +92,33 @@ than before.
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
 | `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, its own log, and the copy of sshd's log it reads (looked at once a day, so up to a day longer). An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log, a day of sshd's |
 
+## An app through the VPN
+
+Every app has the setting `through_vpn` (off by default). With it, what the app opens
+on the Internet leaves through this machine's VPN client: through the master, or
+through a commercial VPN where the VPN client is connected to one.
+
+```yaml
+node:
+  modules: [vpn-client, reverse-proxy, firefox-sync]
+  firefox-sync:
+    through_vpn: true
+```
+
+- While the VPN is down, or its container is stopped, the app has no Internet. It
+  never goes out past the VPN, also not while the machine starts.
+- Switched on by a change that waits for the update window (podman), it begins with the
+  restart in that window. The apply says so.
+- The way in stays as it is: its page, its ports, its name.
+- The machine's own networks are reached directly: the other apps, the LAN and the
+  VPN's addresses. That includes the names it looks up, at the network's DNS server.
+- The machine needs the `vpn-client` module.
+
+`downloader`, `tor`, `onion` and `btcpay` are always in the VPN client's network and
+have no such setting. Neither have the parts the network itself is made of, like the
+reverse proxy, DNS and the control node, and `turn`, which is on the machine's own
+network.
+
 ## A public name, and the way there from the VPN
 
 A public name leads through the master for everyone, also at home and on the VPN. Three
