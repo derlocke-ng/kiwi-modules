@@ -378,7 +378,8 @@ settings:
         run: |-
           su-exec www-data php -r '$f = "/var/www/html/config/config.php"; $t = file_get_contents($f); $m = fileperms($f) & 0777;
             $n = preg_replace("/^(\s*.dbpassword.\s*=>\s*).*$/m", "\${1}" . var_export(getenv("NEW"), true) . ",", $t, -1, $c);
-            if ($c !== 1 || file_put_contents("$f.kiwi", $n) !== strlen($n) || !chmod("$f.kiwi", $m) || !rename("$f.kiwi", $f)) exit(1);
+            $o = fopen("$f.kiwi", "w");
+            if ($c !== 1 || !$o || !chmod("$f.kiwi", $m) || fwrite($o, $n) !== strlen($n) || !fsync($o) || !fclose($o) || !rename("$f.kiwi", $f)) exit(1);
             include $f; exit($CONFIG["dbpassword"] === getenv("NEW") ? 0 : 1);'
       - name: nextcloud-aio-database
         run: |-

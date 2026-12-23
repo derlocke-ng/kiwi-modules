@@ -6955,6 +6955,14 @@ class TestVersion(unittest.TestCase):
 
 class TestRotateAttribute(unittest.TestCase):
     """Which generated secrets a new seed may replace by a restart alone."""
+    def test_a_new_database_password_leaves_no_empty_config_php_after_a_power_cut(self):
+        """The new config.php is on the disk before it takes the place of the one before (XFS: a rename may get there first)."""
+        with open(os.path.join(HERE, "..", "modules", "cloud", "module.yaml")) as f:
+            run = next(x for x in yaml.safe_load(f)["settings"] if x["key"] == "database_password")["rotate"][0]["run"]
+        order = [run.find(x) for x in ("fwrite(", "fsync(", "rename(")]
+        self.assertNotIn(-1, order)
+        self.assertEqual(order, sorted(order))
+
     def test_only_generated_secrets_take_it_and_only_restart(self):
         from kiwimodules.schema import Setting
         from kiwimodules.util import KiwiError
