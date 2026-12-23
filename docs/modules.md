@@ -92,6 +92,24 @@ than before.
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
 | `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, its own log, and the copy of sshd's log it reads (looked at once a day, so up to a day longer). An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log, a day of sshd's |
 
+## A public name, and the way there from the VPN
+
+A public name leads through the master for everyone, also at home and on the VPN. Three
+apps with a public name therefore answer at a second name, which only the VPN knows and
+which leads to the machine directly:
+
+| App | Its name on the VPN |
+|---|---|
+| `paste` | `paste-public.<hostname>` |
+| `paperless` | `paperless-public.<hostname>` |
+| `btcpay` | `pay-public.<hostname>` |
+
+`paste.<hostname>` and the like still send the browser on to the public name. Sign in to
+Paperless with the network's accounts at the public name: the accounts app knows that
+address only. A link made at the second name (a paste, an invoice, a shared document) opens
+on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
+name. In your own module it is `vpn_name: NAME` in the `nginx` section.
+
 ## A hub
 
 A node runs a hub: add `nostr-relay` and `hub` to its modules (a master can
