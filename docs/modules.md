@@ -41,11 +41,12 @@ choose; nothing that keeps data does by default.
 
 | Module | Runs on | What it does |
 |---|---|---|
-| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. |
+| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. A machine that waits at boot is reached at an address of its own there, port 22 (`unlock_tunnels`: the last /20 of the VPN subnet). A second master in use translates its own range to the VPN subnet for phones with the plain WireGuard app (`phones_subnet`). |
 | `vpn-client` | master, node | gluetun, the tunnel of the machine: to the master on a node, to a commercial VPN on the master. |
 | `dns` | master, node | Pi-hole, a resolver that blocks advertising, for the mesh or the LAN. |
 | `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. |
-| `accounts` | master, node | Kanidm: one account for the network's services, a sign-up page with invite codes and requests, links instead of email; Forgejo signs people in with it. |
+| `accounts` | master, node | Kanidm: one account for the network's services, a sign-up page with invite codes and requests, links instead of email; Forgejo signs people in with it. On the VPN only. |
+| `accounts-public` | master, node | A second Kanidm for people who sign up from the Internet, with a database and a sign-up page of its own. It signs them in to Forgejo and Nextcloud and gives nobody rights. |
 | `authenticator` | master, node | 2FAuth: the codes of your two-factor logins in a page of your own, for the VPN only. |
 | `tor` | master, node | A Tor SOCKS5 proxy for the clients in the mesh. |
 | `onion` | master, node | Sites of the machine as Tor hidden services, for people who are not on the VPN. Tor shares the VPN client's network: it leaves at the master, never through the machine's own connection. |
@@ -91,7 +92,97 @@ than before.
 |---|---|---|
 | `dns.query_days` | Pi-hole's query log: which device asked for which name. Its table of devices: address, MAC address and host name. Under 6 days, Pi-hole's text log is not written at all, neither the queries nor, with DHCP on, the leases, because Pi-hole keeps that file about six days by itself. | 91 days, Pi-hole's own default |
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
-| `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, and its own log. An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log |
+| `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, its own log, and the copy of sshd's log it reads (looked at once a day, so up to a day longer). An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log, a day of sshd's |
+
+## Accounts for people from outside
+
+The network's own people, its admins and the logins of its managed desktops are in the
+`accounts` app. It answers on the VPN only: a name outside the network's domain or an
+onion service for it is an error. People from the Internet sign up in a second app:
+
+```yaml
+node:
+  modules: [vpn-client, reverse-proxy, accounts, accounts-public, git]
+  reverse-proxy: { public: true }
+  accounts-public:
+    accounts_hostname: id.example.org      # a public name, required
+```
+
+- The two share nothing: no database, no password, no invite code. They can run on one
+  machine or on two.
+- Forgejo and Nextcloud take both, each as a way to sign in. A person from outside never
+  becomes someone else by choosing their name: Nextcloud gives them a user ID of its own,
+  and Forgejo asks for the password of a user who has the name already.
+- The public accounts give no rights: no admins, no desktop login.
+- In Nextcloud people from outside are in the group `public`, the network's own people in the
+  group `network`. A Nextcloud that has a group of one of these names already is not
+  connected: delete that group first.
+  - What was for everyone there (`shared_folders`, `read_only_folders`, other external
+    storage, Talk) is for `network` once the public accounts are connected. A folder an
+    admin makes later without a group is `network`'s too. To open a folder to people from
+    outside, name the group `public` for it in the external storage settings.
+  - People from outside receive what others share with them, and share nothing themselves,
+    not by link either. Nextcloud gets no email address of them and offers them nobody's
+    name, except of somebody in `public` who enters an address in their own profile.
+  - Nextcloud's address book of all accounts is switched off once, because it would show
+    people from outside each other's names and addresses. To have it back, run
+    `occ config:app:set dav system_addressbook_exposed --value=yes`.
+  - A user made by hand in Nextcloud joins `network` with the next restart, unless they are
+    or were in `public`. People who sign in with another provider of your own do not: add
+    them yourself.
+- In Forgejo a person from outside sees only the repositories they were added to. With
+  `git.public_accounts_open: true` they see what every signed-in person sees: public
+  repositories and profiles, also with `private` on, and those with the visibility
+  *limited*. Switched off again, it counts for each of them from their next sign-in.
+  - This is for people who come with a public account. With `git.registration: true` anyone
+    can make a user in Forgejo itself, and such a user is not limited.
+  - Whether a person is limited (*restricted*) follows the account they signed in with. An
+    admin's own setting of it lasts until that person's next sign-in.
+
+## An app through the VPN
+
+Every app has the setting `through_vpn` (off by default). With it, what the app opens
+on the Internet leaves through this machine's VPN client: through the master, or
+through a commercial VPN where the VPN client is connected to one.
+
+```yaml
+node:
+  modules: [vpn-client, reverse-proxy, firefox-sync]
+  firefox-sync:
+    through_vpn: true
+```
+
+- While the VPN is down, or its container is stopped, the app has no Internet. It
+  never goes out past the VPN, also not while the machine starts.
+- Switched on by a change that waits for the update window (podman), it begins with the
+  restart in that window. The apply says so.
+- The way in stays as it is: its page, its ports, its name.
+- The machine's own networks are reached directly: the other apps, the LAN and the
+  VPN's addresses. That includes the names it looks up, at the network's DNS server.
+- The machine needs the `vpn-client` module.
+
+`downloader`, `tor`, `onion` and `btcpay` are always in the VPN client's network and
+have no such setting. Neither have the parts the network itself is made of, like the
+reverse proxy, DNS and the control node, and `turn`, which is on the machine's own
+network.
+
+## A public name, and the way there from the VPN
+
+A public name leads through the master for everyone, also at home and on the VPN. Three
+apps with a public name therefore answer at a second name, which only the VPN knows and
+which leads to the machine directly:
+
+| App | Its name on the VPN |
+|---|---|
+| `paste` | `paste-public.<hostname>` |
+| `paperless` | `paperless-public.<hostname>` |
+| `btcpay` | `pay-public.<hostname>` |
+
+`paste.<hostname>` and the like still send the browser on to the public name. Sign in to
+Paperless with the network's accounts at the public name: the accounts app knows that
+address only. A link made at the second name (a paste, an invoice, a shared document) opens
+on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
+name. In your own module it is `vpn_name: NAME` in the `nginx` section.
 
 ## A hub
 
@@ -158,6 +249,21 @@ the stack and writes only those that differ. Known gaps:
   meets the GoBD, and the company still writes its own process documentation
   (Verfahrensdokumentation).
 
+## Nextcloud and the accounts
+
+With the `accounts` app, Nextcloud knows a person by the id of their account, not by its name.
+The id never changes. After a rename the files, shares and sync clients stay as they are, and
+a new account with an old name starts empty. People see display names. The id shows in these
+places:
+
+- in the list of users, as the account name;
+- in the address and the user name for WebDAV by hand:
+  `https://cloud.<hostname>/remote.php/dav/files/<id>/`. Nextcloud takes no other user name
+  there. Everyone finds their address in Files, under *Files settings*, *WebDAV*.
+  The password is an app password, made in *Personal settings*, *Security*.
+
+The Nextcloud apps for desktops and phones sign in on the web page and need no id.
+
 ## Nextcloud and uploads that are cut off
 
 Nextcloud writes a new version of a file over the old one. If the upload is cut
@@ -177,12 +283,9 @@ Since `immich` 1.5.0 the module runs Immich 4 with PostgreSQL 19. The first star
 changes the database of an Immich 3: seconds for a few photos, minutes for a big
 library. Immich does not answer until that is done.
 
-**There is no way back.** Immich 3 refuses a database that Immich 4 has opened. Only
-a backup from before the update brings version 3 back, so make one first:
-
-```bash
-sudo kiwi-stack backup
-```
+Immich 3 refuses a database that Immich 4 has opened, so changing the images back is
+not enough. An apply or an update that brings version 4 backs Immich up first. On a
+machine without the `backup` module, copy the photos and the database yourself before.
 
 What else changes:
 
@@ -200,6 +303,29 @@ node:
     image: ghcr.io/immich-app/immich-server:v3
     ml_image: ghcr.io/immich-app/immich-machine-learning:v3
     db_image: ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0
+```
+
+### Back to Immich 3
+
+Version 3 comes back with everything as it was before the update. What was added or
+changed since is lost to it: new photos stay on the disk, but Immich 3 does not know
+them. Set the three images above first. Then, within the 14 days, put the old database
+in place of the new one and apply the machine again (with Docker: `docker` for `podman`):
+
+```bash
+sudo kiwi-stack stop
+sudo podman run --rm -v immich_db:/v --entrypoint bash \
+  ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0 \
+  -c 'cd /v && test -d 14.bak && rm -rf 19 && mv 14.bak/* . && rmdir 14.bak'
+```
+
+Later than that, the backup from before the update is the way. Apply the machine with
+the three images: the database does not start on the new data, and the apply says so.
+Then put the backup back, with a time right after it was made:
+
+```bash
+sudo kiwi-stack snapshots immich
+sudo kiwi-stack restore --at "2026-12-22 18:35 UTC" immich
 ```
 
 ## Write your own module

@@ -51,6 +51,8 @@ templates:
   master_switch_service: kn-master-switch.service.j2
   reconnect_service: vpn-reconnect.service.j2
   reconnect_timer: vpn-reconnect.timer.j2
+  through_vpn_script: through-vpn.sh.j2
+  through_vpn_service: through-vpn.service.j2
 
 outputs:
   post_rules: { path: "{{ container_prefix }}-vpn-client/post-rules.txt", mode: 0644 }
@@ -60,6 +62,9 @@ outputs:
   master_switch_service: { kind: host_unit, name: kn-master-switch.service, when: standby_endpoints }
   reconnect_service: { kind: host_unit, name: "{{ container_prefix }}-vpn-reconnect.service", when: reconnect }
   reconnect_timer: { kind: host_unit, name: "{{ container_prefix }}-vpn-reconnect.timer", when: reconnect }
+  # apps with through_vpn (a setting every app has): their traffic goes into this container, or nowhere
+  through_vpn_script: { path: "kiwi/through-vpn.sh", mode: 0755, when: through_vpn_ips }
+  through_vpn_service: { kind: host_unit, name: "{{ container_prefix }}-through-vpn.service", when: through_vpn_ips }
 
 storage:
   bind_mounts:

@@ -19,6 +19,7 @@ import hashlib
 import os
 import re
 import shlex
+import zlib
 
 import yaml
 
@@ -131,6 +132,9 @@ def _jinja():
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     env.filters["wg_key"] = wg_key
     env.filters["parallel"] = parallel
+    env.filters["boot_address"] = boot_address
+    env.filters["boot_range"] = boot_range
+    env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -213,6 +217,43 @@ def master_ips(spec, ordered):
     return out
 
 
+BOOT_PORTS = 61000      # kiwi-server's bootrelay: a machine's tunnel port on a master is this and its place in the VPN subnet
+BOOT_BITS = 20          # the boot range: the last /20 of the VPN subnet (10.8.240.0/20)
+
+
+def boot_range(subnet):
+    """The range of the boot names (kiwi-server's docs/design/one-address.md, NAME-boot): the last /20 of the VPN
+    subnet. "" for a subnet that is not one, or smaller than a /19."""
+    try:
+        net = ipaddress.IPv4Network(str(subnet), strict=False)
+    except ValueError:
+        return ""
+    if net.prefixlen > BOOT_BITS - 1:
+        return ""
+    return str(list(net.subnets(new_prefix=BOOT_BITS))[-1])
+
+
+def boot_address(port, subnet):
+    """Where a machine's boot system answers while it waits, from the port its tunnel has on a master: the same place
+    in the boot range (port 61005 of 10.8.0.0/16: 10.8.240.5). "" for a port outside the range."""
+    rng = boot_range(subnet)
+    try:
+        off = int(port) - BOOT_PORTS
+    except (TypeError, ValueError):
+        return ""
+    if not rng or not 0 < off < 2 ** (32 - BOOT_BITS) - 1:
+        return ""
+    return str(ipaddress.IPv4Network(rng).network_address + off)
+
+
+def names_address(subnet):
+    """Where every master answers names, the same address on each (kiwi-server's docs/design/one-address.md): 254.53 in the
+    VPN subnet's last /20 (10.8.0.0/16: 10.8.254.53), which no machine, device or group has a place in. No boot name
+    gets that far, and the linked networks have the /24 after it. "" for a subnet without that range."""
+    rng = boot_range(subnet)
+    return str(ipaddress.IPv4Network(rng).network_address + 14 * 256 + 53) if rng else ""
+
+
 def wg_key(secret):
     """A WireGuard private key from a generated secret: SHA-256 of it, base64 (wg clamps the
     bits). kiwi-server computes the public key from the same bytes for the partner."""
@@ -228,6 +269,21 @@ LISTEN_SETTING = {
             "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
+THROUGH_VPN_SETTING = {
+    "key": "through_vpn", "group": "Advanced", "type": "bool", "label": "Through the VPN",
+    "help": "What this app opens on the Internet leaves through this machine's VPN client. While the VPN is down, it has no Internet.",
+    "default": False,
+}
+# the network's own parts, those on the machine's own network, and those that are always in the VPN client's
+NOT_THROUGH_VPN = ("vpn-client", "vpn-server", "reverse-proxy", "dns", "dhcp-relay", "vip", "netboot", "turn", "fail2ban", "tang",
+                   "tor", "onion", "btcpay", "downloader", "gateway", "control")
+
+def _each_names(entries):
+    """The setting every `each:` names, in a part of module.yaml."""
+    if isinstance(entries, dict):
+        return [str(entries["each"])] if entries.get("each") else [n for v in entries.values() for n in _each_names(v)]
+    return [n for v in entries for n in _each_names(v)] if isinstance(entries, list) else []
+
 
 class Module:
     def __init__(self, path, source=None):
@@ -270,6 +326,8 @@ class Module:
         if self.templates.get("compose") and not any(s.key == "listen" for s in self.settings):
             # every module that publishes ports: only at one address of the machine, a VLAN's say
             self.settings += load_settings("modules/%s" % self.name, [LISTEN_SETTING])
+        if self.templates.get("compose") and self.name not in NOT_THROUGH_VPN and not any(s.key == "through_vpn" for s in self.settings):
+            self.settings += load_settings("modules/%s" % self.name, [THROUGH_VPN_SETTING])
         # its sign-in with the network's accounts (OpenID Connect), when it has one: where it is,
         # where the accounts send people back to, and the settings it takes the client in
         acc = meta.get("accounts")
@@ -310,6 +368,13 @@ class Module:
         self.bind_mounts = list(st.get("bind_mounts") or [])
         self.volumes = [str(v) for v in (st.get("volumes") or [])]
         self.backup = meta.get("backup") or None     # what restic keeps of this module
+        # an entry with `each:` stands for every value of a setting: a name that is none made nothing, and said nothing
+        kinds = {s.key: s.type for s in self.settings}
+        for where, entries in [("outputs", self.outputs), ("storage.bind_mounts", self.bind_mounts), ("backup", self.backup)]:
+            for name in _each_names(entries):
+                if kinds.get(name) not in ("list", "map", "object"):
+                    raise KiwiError("modules/%s/module.yaml %s: each: %s" % (self.name, where, "%s is no list or map setting" % name
+                                                                             if name in kinds else "there is no setting %s" % name))
         # how the part is named on the network: {setting, word, url}. `setting` holds its name (a host
         # name, or a URL with `url: true`); `word` is its own word, as in <word>.<machine>.<domain>
         nb = meta.get("named_by") or None
@@ -579,12 +644,16 @@ class Bundle:
         self.ready = []            # the parts kept ready for another machine (StackSpec.ready)
         self.leased_parts = {}     # {part: [its services]} of the parts that run only with a permission (StackSpec.leased)
         self.ready_services = []   # their containers: made, not started
+        self.module_files = {}     # module -> the files it renders
+        self.module_units = {}     # module -> its host units
 
-    def add_file(self, rel, content, mode=0o644):
+    def add_file(self, rel, content, mode=0o644, module=""):
         rel = rel.strip("/")
         if rel in self.files:
             raise KiwiError("two modules want to write %s" % rel)
         self.files[rel] = (content, mode)
+        if module:
+            self.module_files.setdefault(module, []).append(rel)
 
     def add_dir(self, path):
         if path and path not in self.dirs:
@@ -929,6 +998,7 @@ class Renderer:
         self.check_ports(services)
         self.check_listen_ports(spec, ordered, base, services, module_services)
         self.add_host_names(spec, base, services)
+        base["through_vpn_ips"], base["fixed_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
         # containers inside the VPN client's network namespace must be restarted
         # with it (kiwi-stack vpn-restart), or they keep a namespace that is gone
         vpn = "service:%s-vpn-client" % base["container_prefix"]
@@ -956,6 +1026,47 @@ class Renderer:
                 if s.type == "secret" and cfg.get(s.key):
                     out.add(str(cfg[s.key]))
         return out
+
+    def through_vpn(self, spec, ordered, base, services, module_services):
+        """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
+        those addresses into the VPN client (the vpn-client module's through-vpn.sh). Names, ports and the way in stay as
+        they are. Returns the addresses, and NAME=ADDRESS of the other
+        containers with a fixed one."""
+        prefix, network = base["container_prefix"], base["network_name"]
+        net = _subnet(spec.docker_subnet)
+        taken = {str(net.network_address + n) for n in (0, 1)} | {str(net.broadcast_address)} | set(base["container_ips"].values())
+        on = lambda body: isinstance(body.get("networks"), dict) and network in body["networks"]
+        taken |= {str((b["networks"][network] or {}).get("ipv4_address")) for b in services.values() if on(b or {})}
+        free = [str(ip) for ip in list(net.subnets(prefixlen_diff=2))[3]] if net.prefixlen < 29 else []    # above the dynamic range
+        out = []
+        for name in ordered:
+            if not self.module_context(spec, ordered, base, name).get("through_vpn"):
+                continue
+            if "vpn-client" not in ordered:
+                raise KiwiError("%s: %s: through_vpn needs the VPN client (vpn-client) on this machine" % (spec.hostname, name))
+            for svc in module_services.get(name, []):
+                body = services[svc] or {}
+                mode = str(body.get("network_mode") or "")
+                if mode in ("none", "service:%s-vpn-client" % prefix) or mode.split(":", 1)[-1] in module_services[name]:
+                    continue            # no network, in the VPN client's already, or in that of another container of the app
+                if mode or not on(body):
+                    raise KiwiError("%s: %s: through_vpn: %s is not on the stack's network, so its traffic cannot be sent "
+                                    "through the VPN client" % (spec.hostname, name, svc))
+                cfg = body["networks"][network] = dict(body["networks"][network] or {})
+                if not cfg.get("ipv4_address"):
+                    # by its name, so that another app moves no address
+                    left = [ip for ip in free if ip not in taken]
+                    if not left:
+                        raise KiwiError("docker_subnet %s has no room for a fixed address of %s (through_vpn) — use a /24" % (net, svc))
+                    at = zlib.crc32(svc.encode()) % len(free)
+                    cfg["ipv4_address"] = next(ip for ip in free[at:] + free[:at] if ip not in taken)
+                    taken.add(cfg["ipv4_address"])
+                out.append(cfg["ipv4_address"])
+                body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
+                # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
+                body["x-kiwi-check"] = "/usr/bin/bash %s/kiwi/through-vpn.sh has %s" % (base["docker_dir"], cfg["ipv4_address"])
+        fixed = {b.get("container_name") or svc: (b["networks"][network] or {}).get("ipv4_address") for svc, b in services.items() if on(b or {})}
+        return out, sorted("%s=%s" % x for x in fixed.items() if x[1] and x[1] not in out)
 
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:
@@ -1075,11 +1186,13 @@ class Renderer:
                          "admin": bool(e.get("admin", False)),                # an admin page: see admin_names
                          # usable as a hidden service (tried through Tor): kiwi-server makes no other one
                          "onion": bool(e.get("onion", False)),
+                         # never on the Internet and never over Tor, whatever the settings say
+                         "internal": bool(e.get("internal", False)),
                          # answers at the machine's mesh address only: see mesh_only_names
                          "mesh_only": bool(self.expand(str(e.get("mesh_only") or ""), ctx, what).strip()),
                          "server_name": self.expand(e["server_name"], ctx, what),
                          # its name on the VPN, when it has a public one: that name sends the browser on (301)
-                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(),
+                         "alias": self.expand(str(e.get("alias") or ""), ctx, what).strip(), "same_as": "",
                          "proxy_pass": proxy_pass,
                          "websocket": bool(e.get("websocket", False)),
                          "hsts": None if hsts is None else bool(hsts),   # None: the module setting decides
@@ -1108,7 +1221,26 @@ class Renderer:
                     if more != s["server_name"]:
                         servers.append(dict(s, server_name=more, alias="",
                                             cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+                # a service with a public name answers at this one on the VPN as well: the public name leads through the master for
+                # everyone, at home too. For apps that take several addresses; one with a single address keeps `alias`.
+                # `same_as`: whoever may open the public name may open this one, and it is no service of its own (kiwi-server)
+                near = str(e.get("vpn_name") or "")
+                if near and not (s["server_name"] + ".").endswith(".%s." % spec.domain):
+                    servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False, same_as=s["server_name"],
+                                        comment=s["comment"] + ", on the VPN without the way through the master",
+                                        cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
         return upstreams, servers
+
+    @staticmethod
+    def stays_inside(spec, s):
+        """A site whose nginx block says `internal: true` (the network's own accounts) gets no name outside the network's domain and no onion service."""
+        onions = (spec.module_config.get("reverse-proxy") or {}).get("onion") or {}
+        outside = not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+        if s["internal"] and (outside or s["server_name"] in onions):
+            raise KiwiError("%s: %s: %s is for the VPN only, never for %s%s" % (
+                spec.hostname, s["module"], s["server_name"], "the Internet: give it a name under %s" % spec.domain if outside
+                else "Tor: take it out of the reverse proxy's onion services",
+                ". For people from outside there is the accounts-public app" if s["module"] == "accounts" else ""))
 
     def cors_block(self, cors, ctx, what, number):
         """What the reverse proxy needs to answer browsers on other origins for one
@@ -1323,6 +1455,7 @@ class Renderer:
         public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
             s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+            self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
         # the proxy as it is once the parts kept ready run here: a switch puts it in place
         # (kiwi-stack ready start) and their names answer here in seconds, before the apply
@@ -1331,6 +1464,7 @@ class Renderer:
             r_up, r_servers = self.nginx_blocks(spec, ordered, base)
             for s in r_servers:
                 s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
+                self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
         # a node's public names come through the master (via: its mesh address); the master
@@ -1369,8 +1503,9 @@ class Renderer:
                 bundle.compose, "Kiwi Server stack on %s (%s)" % (spec.hostname, ", ".join(ordered)),
                 secrets, spec.docker_dir + "/kiwi/env", auto_update=(spec.auto_update == "registry"),
                 mesh_via=base["mesh_via"] if spec.mesh_subnet else "")
+            whose = {"kiwi/env/%s.env" % svc: m for m, svcs in bundle.module_services.items() for svc in svcs}
             for rel, text in envs.items():
-                bundle.add_file(rel, text, 0o600)
+                bundle.add_file(rel, text, 0o600, whose.get(rel, ""))
 
         for name in ordered:
             mod = self.ms.get(name)
@@ -1395,15 +1530,16 @@ class Renderer:
                     if unit in bundle.units:
                         raise KiwiError("two modules want to install the host unit %s" % unit)
                     bundle.units[unit] = text
+                    bundle.module_units.setdefault(name, []).append(unit)
                     continue
                 rel = self.expand(out.get("path") or "%s/%s" % (name, fname.replace(".j2", "")), fctx, where)
-                bundle.add_file(rel, text, int(out.get("mode", 0o644)))
+                bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
                 if name == "reverse-proxy" and key == "nginx" and ready_proxy:
                     text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
                                             "modules/%s/%s" % (name, fname))
-                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)))
+                    bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go
             for s in mod.settings:
                 if s.type != "file":
@@ -1419,7 +1555,7 @@ class Renderer:
                 if out.get("when") and not ctx.get(str(out["when"])):
                     continue
                 bundle.add_file(self.expand(out["path"], ctx, "modules/%s/module.yaml outputs.%s" % (name, s.key)),
-                                data, int(out.get("mode", 0o600)))
+                                data, int(out.get("mode", 0o600)), name)
             # directories, ports, host integration
             for bm in mod.bind_mounts:
                 if bm.get("each"):      # one directory per value of a list or map setting
