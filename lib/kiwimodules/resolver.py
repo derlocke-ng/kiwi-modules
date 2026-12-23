@@ -194,8 +194,9 @@ def resolve_settings(role, host, modset=None):
             if (host.vpn_client_for or chosen) and "vpn-client" not in wanted:
                 wanted = ["vpn-client" if m == "mesh" else m for m in wanted]
                 own = (raw.get("mesh") or {}).get("config_a") if isinstance(raw.get("mesh"), dict) else None
-                if own and not (raw.get("vpn-client") or {}).get("wireguard_config"):       # the same place on the VPN
-                    raw = dict(raw, **{"vpn-client": dict(raw.get("vpn-client") or {}, wireguard_config=own)})
+                raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
+                if own and not client.get("wireguard_config"):       # the same place on the VPN
+                    raw["vpn-client"] = dict(client, wireguard_config=own)
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")
