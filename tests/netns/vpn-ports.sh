@@ -114,7 +114,7 @@ row() { # open|closed NAMESPACE FROM TO PROTO PORT WORDS
     local is want=$1 w="$7"; is=$(ask "$2" "$3" "$4" "$5" "$6")
     if [ "$is" = "$want" ]; then ok "$w: $5 $6 from $3 $is"; else bad "$w: $5 $6 from $3 is $is, not $want"; fi
 }
-if m bash "$P"; then ok "the rules load"; else bad "the rules do not load"; m nft -c -f <(sed -n "/^cat > /,/^N$/p" "$P" | sed '1d;$d') || true; fi
+if m bash "$P"; then ok "the rules load"; else bad "the rules do not load"; m nft -c -f <(sed -n "/^rules=/,/^N$/p" "$P" | sed '1d;$d') || true; fi
 
 echo "--- what is open"
 M=10.8.0.5
