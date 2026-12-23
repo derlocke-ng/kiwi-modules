@@ -33,6 +33,15 @@
 # Each call takes the admin over afresh (its password is never kept: a new one each time) and
 # runs Kanidm's own command line in a container that is gone afterwards.
 set -eu
+# one call at a time: each takes the admin over with a new password, and with that Kanidm ends the login of the call before
+# (-o: nothing that is started here keeps the lock)
+if [ -z "${KIWI_ACCOUNTS_LOCK:-}" ]; then
+    KIWI_ACCOUNTS_LOCK=1; export KIWI_ACCOUNTS_LOCK; rc=0
+    lock=/run/{{ container_prefix }}-{{ part }}.lock; [ -w /run ] || lock=$0
+    flock -o -w 150 -E 75 "$lock" sh "$0" "$@" || rc=$?
+    [ $rc != 75 ] || echo "accounts: another change of the accounts is still under way" >&2
+    exit $rc
+fi
 rt={{ runtime }}
 url=https://{{ container_ip }}:8443
 link=https://{{ id_host }}/ui/reset?token=

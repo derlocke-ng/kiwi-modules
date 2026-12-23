@@ -284,7 +284,8 @@ APP.sh noadmin ID…    no admin any more, in open sessions too
 | Paperless (`paperless`) | The user is not active. Sessions, the API token and an own password are gone. Share links stay open. | They sign in again. |
 | Vaultwarden (`vault`) | The user is disabled and every device is signed out. Needs a plain `vault.admin_token`. | They sign in again. |
 
-No script deletes data. An `argon2` hash in `vault.admin_token` does not let the script in: then
+No script deletes data. In Forgejo a user who was there before and linked their account to it
+counts too: its own password does not let them in either. An `argon2` hash in `vault.admin_token` does not let the script in: then
 the account in Vaultwarden is disabled by hand on its admin page, and until then the master
 password still works there.
 
@@ -296,9 +297,11 @@ A script answers with a line for each id it knows, and with `done` at the end:
 | `already ID` | It was so before. |
 | `open ID links N` | N public links of this person stay open. |
 | `open ID byhand` | A person has to do it in the app. |
+| `open ID shared` | Another account signs in as this user too. The user stays on, and a person has to look. |
 
 An unknown id changes nothing, and neither does a call without ids. The exit code 75 means that
-the app does not run or is busy: ask again later. Any other code but 0 is a failure. An app of
+the app does not run or could not look up who the ids are: ask again later. Any other code but 0
+is a failure. A script that could not look never answers `done`. An app of
 your own takes part with such a script as `kiwi/people/APP.sh` in its module's files.
 
 ## Nextcloud and uploads that are cut off

@@ -11,6 +11,10 @@ require "/var/www/html/lib/base.php";
 \OC_App::loadApps();
 $ids = array_values(array_filter(explode(" ", getenv("KIWI_PEOPLE"))));
 $op = array_shift($ids);
+if (!\OCP\Server::get(\OCP\App\IAppManager::class)->isEnabledForAnyone("user_oidc")) {      // (then it knows none of these users)
+    fwrite(STDERR, "Nextcloud's sign-in with the accounts (user_oidc) is switched off\n");
+    exit(75);
+}
 $people = \OCP\Server::get(\OCP\IUserManager::class);
 $tokens = \OCP\Server::get(\OC\Authentication\Token\IProvider::class);
 $admins = \OCP\Server::get(\OCP\IGroupManager::class)->get("admin");

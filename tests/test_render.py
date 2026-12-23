@@ -7087,15 +7087,21 @@ class TestPeople(unittest.TestCase):
         sh = read(self.scripts(), "kiwi/people/git.sh")
         box = os.path.join(self.tmp, "forge")
         os.makedirs(box)
-        for name, body in (("podman", 'case "$1" in container) echo true ;; exec) shift 3; exec "$@" ;; esac'), ("curl", CURL)):
+        for name, body in (("podman", 'case "$1" in container) echo true ;; exec) shift 3; exec "$@" ;; esac'), ("curl", CURL), ("forgejo", FORGEJO_DUMP)):
             with open(os.path.join(box, name), "w") as f:
-                f.write("#!%s\n%s\n" % (sys.executable if name == "curl" else "/bin/bash", body))
+                f.write("#!%s\n%s\n" % ("/bin/bash" if name == "podman" else sys.executable, body))
             os.chmod(os.path.join(box, name), 0o755)
-        state = os.path.join(box, "state.json")
+        state, ini, links, broken = os.path.join(box, "state.json"), os.path.join(box, "app.ini"), os.path.join(box, "links.sql"), ""
+        with open(ini, "w") as f:
+            f.write("WORK_PATH = /nowhere\n[server]\nAPP_DATA_PATH = /nowhere/data\n")
+        table = "CREATE TABLE IF NOT EXISTS `external_login_user` (`external_id` TEXT NOT NULL, `user_id` INTEGER NOT NULL, `x` TEXT NULL);\n"
+        with open(links, "w") as f:
+            f.write(table)
 
         def run(*words, pw="golden-pw"):
             r = subprocess.run(["bash", "-c", sh, "git", *words], capture_output=True, text=True, env=dict(
-                os.environ, PATH=box + ":" + os.environ["PATH"], KIWI_ADMIN_USER="kiwi", KIWI_ADMIN_PASSWORD=pw, STATE=state))
+                os.environ, PATH=box + ":" + os.environ["PATH"], KIWI_ADMIN_USER="kiwi", KIWI_ADMIN_PASSWORD=pw, STATE=state,
+                GITEA_APP_INI=ini, LINKS=links, BROKEN=broken))
             self.assertNotIn("golden-pw", r.stdout + r.stderr)
             return r.returncode, r.stdout.split("\n")[:-1]
 
@@ -7118,8 +7124,69 @@ class TestPeople(unittest.TestCase):
         code, said = run("end", self.B, pw="")                  # it cannot sign in there: said, not "done"
         self.assertNotEqual(code, 0)
         self.assertNotIn("done", said)
+        # who had a user before and linked the account: only the database has the link, as Forgejo 17 writes it out. What people
+        # wrote is there too, and a line of theirs is no link
+        D, E = "dddddddd-1111-4111-8111-111111111111", "eeeeeeee-1111-4111-8111-111111111111"
+        link = "INSERT INTO `external_login_user` (`external_id`, `user_id`, `x`) VALUES (%s,%d,unistr('{\\u0022a\\u0022:1}'));\n"
+        with open(links, "w") as f:
+            f.write(table + "INSERT INTO `issue` (`content`) VALUES ('it''s\n" + (link % ("''%s''" % self.C, 2)).replace("unistr('", "unistr(''").replace("'))", "''))")
+                    + "');\n" + link % ("unistr('%s')" % D, 7) + link % ("'%s'" % E, 8) + link % ("'%s'" % self.A, 8))
+        with open(state) as f:
+            all_users = json.load(f)
+        with open(state, "w") as f:
+            json.dump(all_users + [{"id": i, "login": n, "login_name": "", "source_id": 0, "is_admin": True, "prohibit_login": False, "tokens": [1, 2]}
+                                   for i, n in ((7, "dora"), (8, "both"))], f)
+        before = users()
+        self.assertEqual(run("end", D, self.C), (0, ["changed " + D, "done"]))
+        self.assertEqual(users(), dict(before, dora=(True, True, [])))
+        self.assertEqual(run("noadmin", D)[1], ["changed " + D, "done"])
+        self.assertEqual(run("begin", D)[1], ["changed " + D, "done"])
+        self.assertEqual(users()["dora"], (False, False, []))
+        self.assertEqual(run("end", E), (0, ["open %s shared" % E, "done"]))        # anna signs in as this user too
+        self.assertEqual(users()["both"], before["both"])
+        self.assertEqual(run("end", E, self.A)[1], ["changed " + E, "changed " + self.A, "done"])       # now both are to end
+        self.assertTrue(users()["both"][0])
+        self.assertEqual(run("begin", E)[1], ["changed " + E, "done"])      # one of them is back: so is the user
+        # it could not look: never a "done", and asked again
+        for broken in ("dump", "table", "users"):
+            code, said = run("end", D)
+            self.assertNotEqual(code, 0, broken)
+            self.assertNotIn("done", said, broken)
+
+    def test_two_calls_at_the_accounts_wait_for_each_other(self):
+        """Each takes Kanidm's admin over with a new password, which ends the login of the one before."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        base = tempfile.mkdtemp(dir=self.tmp)
+        fake, script = os.path.join(base, "podman"), os.path.join(base, "accounts.sh")
+        with open(fake, "w") as f:          # the login is good while no other call took the admin over
+            f.write('''#!/bin/bash
+case "$*" in
+*recover-account*) echo $PPID > %(b)s/pw; echo "{\\"new_password\\": \\"$RANDOM$RANDOM\\"}"; date +%%s%%N > %(b)s/pw ;;
+*" kanidm login") cat %(b)s/pw > "$(sed 's/.* -v \\([^:]*\\):.*/\\1/' <<< "$*")/mine" ;;
+*" kanidm "*) sleep 0.2; [ "$(cat "$(sed 's/.* -v \\([^:]*\\):.*/\\1/' <<< "$*")/mine")" = "$(cat %(b)s/pw)" ] || { echo gone >> %(b)s/lost; exit 1; } ;;
+esac
+''' % {"b": base})
+        os.chmod(fake, 0o755)
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + fake, read(self.render("accounts-lock", n), "kiwi/accounts.sh")).replace("/home/user/docker", base))
+        calls = [subprocess.Popen(["sh", script, "list"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(4)]
+        for c in calls:
+            c.wait(timeout=120)
+        self.assertFalse(os.path.exists(os.path.join(base, "lost")))
 
 
+# `forgejo dump` of the database alone: the config it is given leads its data folder into an empty one
+FORGEJO_DUMP = r'''
+import io, os, sys, tarfile
+a = sys.argv[1:]; config = open(a[a.index("-c") + 1]).read(); to = a[a.index("--file") + 1]
+if os.environ["BROKEN"] == "dump": sys.exit(1)
+assert a[0] == "dump" and "/nowhere/data" not in config and "WORK_PATH = /nowhere" in config
+sql = b"" if os.environ["BROKEN"] == "table" else open(os.environ["LINKS"], "rb").read()
+with tarfile.open(to, "w") as t:
+    i = tarfile.TarInfo("forgejo-db.sql"); i.size = len(sql); t.addfile(i, io.BytesIO(sql))
+'''
 CURL = r'''
 import json, os, re, sys
 from urllib.parse import parse_qs, urlsplit
@@ -7128,7 +7195,10 @@ assert 'user = "kiwi:golden-pw"' in sys.stdin.read()
 url = urlsplit(a[-1]); path = url.path.split("/api/v1/")[1].split("/"); q = parse_qs(url.query); method = a[a.index("-X") + 1]
 users = json.load(open(os.environ["STATE"]))
 say = lambda x: print(json.dumps(x, separators=(",", ":")))
-if path == ["admin", "users"]:
+if os.environ["BROKEN"] == "users": sys.exit(22)
+if path == ["users", "search"]:
+    say({"data": [u for u in users if str(u["id"]) == q["uid"][0]], "ok": True})
+elif path == ["admin", "users"]:
     say([{k: v for k, v in u.items() if k != "tokens"} for u in users if u["login_name"] == q["login_name"][0]])
 else:
     u = [u for u in users if u["login"] == path[2 if path[0] == "admin" else 1]][0]

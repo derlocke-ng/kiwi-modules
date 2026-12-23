@@ -24,6 +24,9 @@ for sa in SocialAccount.objects.filter(provider="accounts", uid__in=ids).select_
             u.save()
             print("changed", sa.uid)
         continue
+    if SocialAccount.objects.filter(user=u).exclude(provider="accounts", uid__in=ids).exists():
+        print("open", sa.uid, "shared")     # another account signs in as this user too: that one keeps it, a person has to look
+        continue
     with transaction.atomic():
         print("changed" if u.is_active else "already", sa.uid)
         u.is_active = False
