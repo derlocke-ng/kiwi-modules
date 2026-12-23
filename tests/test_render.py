@@ -3228,7 +3228,7 @@ touch "$BOX/fw"; shift; a=(); for x; do case $x in -C|-I|-D) op=$x ;; *) a+=("$x
 case ${op:-} in -C) grep -qxF -- "${a[*]}" "$BOX/fw" ;; -I) echo "${a[*]}" >> "$BOX/fw" ;; -D) grep -vxF -- "${a[*]}" "$BOX/fw" > "$BOX/fw2"; mv "$BOX/fw2" "$BOX/fw" ;; esac
 """, "systemctl": """#!/bin/bash
 echo "$ENABLED"
-"""}
+""", "podman": "#!/bin/bash\n"}
         for name, text in fake.items():
             with open(os.path.join(box, name), "w") as f:
                 f.write(text)
@@ -3245,18 +3245,16 @@ echo "$ENABLED"
         self.assertEqual(first[1].splitlines()[0], "unreachable default metric 4000")
         self.assertIn("throw 172.128.0.0/24", first[1])
         self.assertEqual(run("start"), first)
-        # an app starts only with its rule there
+        # an app starts only with its rule there: what is gone is put back first
         app = first[0].split()[2]
         self.assertEqual(run("has " + app), first)
-        for state, verb in (((first[0], first[1]), "has 172.128.0.199"), (("", first[1]), "has " + app), ((first[0], ""), "has " + app)):
-            for name, text in zip(("rules", "routes"), state):
+        for rules, routes in (("", first[1]), (first[0], "")):
+            for name, text in (("rules", rules), ("routes", routes)):
                 with open(os.path.join(box, name), "w") as f:
                     f.write(text)
-            with self.assertRaises(AssertionError):
-                run(verb)
-        for name, text in zip(("rules", "routes"), first):
-            with open(os.path.join(box, name), "w") as f:
-                f.write(text)
+            self.assertEqual([sorted(x.splitlines()) for x in run("has " + app)[:2]], [sorted(x.splitlines()) for x in first[:2]])
+        with self.assertRaises(AssertionError):
+            run("has 172.128.0.199")
         self.assertEqual(run("stop"), first)                                # with the stack: it stays closed
         # an app that goes leaves no rule behind; switched off (the unit is disabled), nothing is left
         one = re.sub(r"APPS=\((\S+) .*\)", r"APPS=(\1)", script)
@@ -3264,6 +3262,70 @@ echo "$ENABLED"
         moved = run("start", script=script.replace('SUBNET="172.128.0.0/24"', 'SUBNET="172.129.0.0/24"'))[0].splitlines()
         self.assertEqual([r.split()[2] for r in moved if r.startswith("32649 ")], ["172.129.0.0/24"])          # another stack network
         self.assertEqual(run("stop", "disabled")[:2], ("", ""))
+
+    def test_through_the_vpn_an_address_keeps_its_rule_while_a_container_has_it(self):
+        """An app's fixed address may move with another app's change; its container has the old one until its restart, which may
+        wait for an update window. In a runtime that does not answer, nothing is let go."""
+        for runtime in ("podman", "docker"):
+            m = json.loads(json.dumps(SH3))
+            m["node"] = {"runtime": runtime, "modules": ["vpn-client", "reverse-proxy", "firefox-sync"], "vpn_ip": "10.8.0.25",
+                         "reverse-proxy": m["node"]["reverse-proxy"], "firefox-sync": {"through_vpn": True}}
+            script = read(self.render("vpn-moved-" + runtime, m), "kiwi/through-vpn.sh")
+            ips = re.search(r"APPS=\((.*)\)", script).group(1).split()
+            box = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, box)
+            fake = {"ip": """#!/bin/bash
+touch "$BOX/rules" "$BOX/routes"
+case "$1 $2" in
+    "rule show") sed -n "s/^$4 /$4:\\t/p" "$BOX/rules" ;;
+    "rule add") l="$4 ${*:5}"; ! grep -qxF "$l" "$BOX/rules" || exit 2; echo "$l" >> "$BOX/rules" ;;
+    "rule del") grep -q "^$4 ${*:5}" "$BOX/rules" || exit 2; sed -i "0,\\|^$4 ${*:5}|{//d}" "$BOX/rules" ;;
+    "route show") sed 's/$/ /' "$BOX/routes" ;;
+    "route add") echo "${*:5}" >> "$BOX/routes" ;;
+esac
+""", "iptables": """#!/bin/bash
+[[ $* != *"-t mangle -S FORWARD"* ]] || sed 's/^/-A FORWARD -s /; s/$/\\/32 -j KIWI_THROUGH_VPN/' "$BOX/hooks"
+[[ $* != *"-t mangle -D FORWARD -s "* ]] || { a="$*"; a=${a#* -s }; sed -i "/^${a%%/*}$/d" "$BOX/hooks"; }
+""", runtime: """#!/bin/bash
+[[ ! -e $BOX/away ]] || exit 1
+case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) cat "$BOX/has" ;; esac
+"""}
+            for name, text in fake.items():
+                with open(os.path.join(box, name), "w") as f:
+                    f.write(text)
+                os.chmod(os.path.join(box, name), 0o755)
+
+            def run(has, *verb):
+                with open(os.path.join(box, "has"), "w") as f:
+                    f.write(has)
+                r = subprocess.run(["bash", "-c", script, "through-vpn.sh", *verb], capture_output=True, text=True,
+                                   env=dict(os.environ, BOX=box, PATH=box + ":" + os.environ["PATH"]))
+                return r.returncode, [x.split()[2] for x in read(box, "rules").splitlines() if x.startswith("32650 ")], read(box, "hooks").split()
+            old = "172.128.0.207"
+            self.assertNotIn(old, ips)
+            with open(os.path.join(box, "hooks"), "w") as f:
+                f.write("".join("%s\n" % x for x in ips + [old]))
+            with open(os.path.join(box, "rules"), "w") as f:
+                f.write("32650 from %s lookup 129\n" % old)
+            self.assertEqual(run(old + " ", "start"), (0, [old] + ips, ips + [old]))        # its container still has it
+            open(os.path.join(box, "away"), "w").close()
+            self.assertEqual(run("", "start"), (0, [old] + ips, ips + [old]))               # nobody says who has it
+            os.unlink(os.path.join(box, "away"))
+            self.assertEqual(run("172.128.0.20 \n", "start"), (0, ips, ips))                # restarted: it goes
+            # an app that asks before its start puts back what somebody took away; an address that is no app's stays refused
+            with open(os.path.join(box, "rules"), "w"):
+                pass
+            self.assertEqual(run("", "has", ips[0])[:2], (0, ips))
+            self.assertEqual(run("", "has", old)[:2], (1, ips))
+
+    def test_a_restore_on_docker_starts_the_others_with_kiwi_stack(self):
+        """kiwi-stack knows what may not start now: an app whose restore broke off, one whose way into the VPN is not there."""
+        for runtime, want in (("docker", "/usr/local/bin/kiwi-stack up >/dev/null"), ("podman", "systemctl start kiwi-stack.target")):
+            m = json.loads(json.dumps(SH3))
+            m["node"].update(runtime=runtime, modules=["reverse-proxy", "git", "backup"], backup={"servers": ["https://b.home:8443"]})
+            script = read(self.render("restore-up-" + runtime, m), "kiwi/backup.sh")
+            body = re.search(r"^stack_up\(\) \{\n(.*?)^\}", script, re.M | re.S).group(1)
+            self.assertEqual([x.strip() for x in body.splitlines() if x.strip() and not x.strip().startswith("#")], [want])
 
     def test_through_the_vpn_needs_a_vpn_client(self):
         from kiwimodules import modules

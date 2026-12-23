@@ -107,6 +107,8 @@ node:
 
 - While the VPN is down, or its container is stopped, the app has no Internet. It
   never goes out past the VPN, also not while the machine starts.
+- Switched on by a change that waits for the update window (podman), it begins with the
+  restart in that window. The apply says so.
 - The way in stays as it is: its page, its ports, its name.
 - The machine's own networks are reached directly: the other apps, the LAN and the
   VPN's addresses. That includes the names it looks up, at the network's DNS server.

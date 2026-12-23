@@ -26,20 +26,32 @@ unhook() { # TABLE CHAIN [ADDRESS...]: the chain's calls of KIWI_THROUGH_VPN awa
         iptables -w -t "$table" -D $rule
     done < <(iptables -w -t "$table" -S "$chain" 2>/dev/null | sed -n 's/^-A \(.* -j KIWI_THROUGH_VPN\)$/\1/p')
 }
+in_use() { # ADDRESS: a running container still has it. One that was moved keeps it until its restart, which may wait for the
+    # update window. No answer (the runtime does not run, or waits for this unit): it counts as had
+    [[ -n ${HAD+x} ]] || HAD=" $(exec 2>/dev/null; ids=$(timeout 10 {{ runtime }} ps -q) && { [[ -z $ids ]] || timeout 10 {{ runtime }} inspect -f \
+        '{% raw %}{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}{% endraw %}' $ids; } || echo unknown) "
+    [[ " ${HAD//$'\n'/ } " == *" $1 "* || $HAD == *unknown* ]]
+}
 closed() { # no way out but the VPN client's: needs neither it nor the stack's network, so it is there before any container
-    local a n have
+    local a n have kept=(); unset HAD
     have=$(ip route show table "$TABLE" 2>/dev/null)
     [[ $have == *"unreachable default "* ]] || ip route add table "$TABLE" unreachable default metric 4000 || return 1
     for n in "${NEAR[@]}"; do [[ $have == *"throw $n "* ]] || ip route add table "$TABLE" throw "$n" || return 1; done
     have=" $(ip rule show pref "$PREF" | sed -n 's/.*from \([0-9.]*\) .*/\1/p' | tr '\n' ' ')"
     for a in "${APPS[@]}"; do [[ $have == *" $a "* ]] || ip rule add pref "$PREF" from "$a" lookup "$TABLE" || return 1; done
-    for a in $have; do [[ " ${APPS[*]} " == *" $a "* ]] || ip rule del pref "$PREF" from "$a"; done
+    # an address that is no app's any more: closed until no container has it
+    for a in $have $(iptables -w -t mangle -S FORWARD 2>/dev/null | sed -n 's/^-A FORWARD -s \([0-9.]*\)\/32 .*-j KIWI_THROUGH_VPN$/\1/p'); do
+        [[ " ${APPS[*]} ${kept[*]:-} " != *" $a "* ]] || continue
+        if in_use "$a"; then
+            kept+=("$a"); [[ $have == *" $a "* ]] || ip rule add pref "$PREF" from "$a" lookup "$TABLE" || return 1
+        elif [[ $have == *" $a "* ]]; then ip rule del pref "$PREF" from "$a"; fi
+    done
     if ! ip rule show pref $((PREF - 1)) | grep -q "from $SUBNET "; then
         while ip rule del pref $((PREF - 1)) 2>/dev/null; do :; done            # (of a stack network it had before)
         ip rule add pref $((PREF - 1)) from "$SUBNET" fwmark "$REPLY" lookup main
     fi
     put mangle PREROUTING -s "$SUBNET" -m conntrack --ctdir REPLY -j MARK --set-xmark "$REPLY"
-    unhook mangle FORWARD "${APPS[@]}"
+    unhook mangle FORWARD "${APPS[@]}" "${kept[@]}"
 }
 open_way() { # to the VPN client, once the stack's network is there
     local br a n
@@ -86,7 +98,7 @@ undo() { # every trace of it
 }
 case ${1:-} in
     start) closed ;;
-    has) has "${2:-}" || { echo "through-vpn: ${2:-no address} has no rule that keeps it in the VPN: the app does not start ($UNIT)" >&2; exit 1; } ;;
+    has) has "${2:-}" || { closed; has "${2:-}"; } || { echo "through-vpn: ${2:-no address} has no rule that keeps it in the VPN: the app does not start ($UNIT)" >&2; exit 1; } ;;
     watch)
         # a network manager, a firewall's reload or a new bridge may take a piece away: looked at twice a minute, and put back
         while :; do
