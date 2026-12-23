@@ -8,6 +8,9 @@
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set host_ips = {} %}
 {% for ip, name in dns_records %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
+{% set machine_ips = {} %}
+{% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
@@ -369,7 +372,8 @@ iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-sou
 {% for src in (p['from'] or [p.mesh]) %}
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
-{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) %}
+{# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
+{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
 {% if not ip %}
 # share {{ e }}: no such name in this fleet, left out
 {% elif '.' in host %}
