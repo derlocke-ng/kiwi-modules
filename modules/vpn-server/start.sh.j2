@@ -369,7 +369,8 @@ iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-sou
 {% for src in (p['from'] or [p.mesh]) %}
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
-{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) %}
+{# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
+{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (host_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
 {% if not ip %}
 # share {{ e }}: no such name in this fleet, left out
 {% elif '.' in host %}
