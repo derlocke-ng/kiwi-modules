@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.223.0 — One address per machine, every app through the VPN, public accounts
 
 - **One address per machine (mesh 0.6.0, gateway 1.3.1):** both masters' interfaces carry it, and the VPN goes through the master that answers. Machines at one site are WireGuard peers at their LAN addresses and talk directly (`direct`, `site_port`). The mesh app moves to a standby master, follows a master's DNS name and waits for the clock at boot, as the VPN client does. A phone that changes the master while it only receives keeps its connection. Needs kiwi-server's part.
 - **One address through both masters (vpn-server 1.13.1, dns 1.5.0):** a machine's boot system answers at an address of its own (port 22) on every master. A second master translates its range for phones with the plain WireGuard app (`phones_subnet`). Every master answers names at 10.8.254.53, so a phone that moves between two masters keeps its name server. Needs kiwi-server's part.
