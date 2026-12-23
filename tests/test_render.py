@@ -7730,6 +7730,14 @@ class TestVersion(unittest.TestCase):
 
 class TestRotateAttribute(unittest.TestCase):
     """Which generated secrets a new seed may replace by a restart alone."""
+    def test_a_new_database_password_leaves_no_empty_config_php_after_a_power_cut(self):
+        """The new config.php is on the disk before it takes the place of the one before (XFS: a rename may get there first)."""
+        with open(os.path.join(HERE, "..", "modules", "cloud", "module.yaml")) as f:
+            run = next(x for x in yaml.safe_load(f)["settings"] if x["key"] == "database_password")["rotate"][0]["run"]
+        order = [run.find(x) for x in ("fwrite(", "fsync(", "rename(")]
+        self.assertNotIn(-1, order)
+        self.assertEqual(order, sorted(order))
+
     def test_only_generated_secrets_take_it_and_only_restart(self):
         from kiwimodules.schema import Setting
         from kiwimodules.util import KiwiError
@@ -7749,17 +7757,98 @@ class TestRotateAttribute(unittest.TestCase):
                     {"in": "x", "name": "y", "run": "$NEW"}, [{"run": "$NEW"}], ["x"]):
             with self.assertRaisesRegex(KiwiError, "rotate needs"):
                 Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": bad})
+        # a program that reads it from its environment names it without the dollar sign
+        s = Setting("t", {"key": "a_secret", "type": "secret", "generate": True, "rotate": {"in": "x", "run": "node -e 'process.env.NEW'"}})
+        self.assertEqual(s.rotate, "exec")
+
+    def test_an_admins_own_password_stays(self):
+        """An app's admin password is changed only while it is the generated one ($OLD), and a command that is not given that one
+        ends with an error before it changes anything (tried with the apps themselves: tests/apps/rotate-passwords.sh)."""
+        import subprocess
+        from kiwimodules import modules as modmod
+        ms, seen = modmod.discover(), []
+        for m in ms.modules.values():
+            for s in m.settings:
+                if s.rotate == "exec" and not s.key.startswith(("db_", "database_")):
+                    seen.append("%s.%s" % (m.name, s.key))
+                    for step in s.rotate_steps:
+                        self.assertTrue(step["run"].startswith(': "${OLD:?}"'), seen[-1])
+                        r = subprocess.run(["sh", "-c", step["run"]], env={"PATH": os.environ["PATH"], "NEW": "x"}, capture_output=True, text=True)
+                        self.assertNotEqual(r.returncode, 0, seen[-1])
+                        self.assertIn("OLD", r.stderr)
+        self.assertIn("cloud.admin_password", seen)
+
+    def test_only_a_new_password_that_signs_in_counts(self):
+        """kiwi-server forgets the value from before when a command ends with 0: an app that lets neither value in (the admin has
+        another address, another name, a password of their own, or the app refuses the login) is not a success."""
+        import http.server, shutil, subprocess, threading
+        from kiwimodules import modules as modmod
+        if not shutil.which("node"):
+            self.skipTest("no node here")
+        valid, email = set(), "admin@photos.lab"
+        class App(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers["Content-Length"])) or b"{}")
+                ok = self.path.endswith("logout") or ((b.get("email"), b.get("password")) in valid if self.path.endswith("login") else True)
+                if self.path.endswith("change-password"):
+                    valid.clear(); valid.add((email, b["newPassword"]))
+                self.send_response(200 if ok else 401); self.end_headers(); self.wfile.write(b'{"accessToken": "t"}')
+            def log_message(self, *a):
+                pass
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), App)
+        self.addCleanup(srv.server_close); self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        run = next(s for s in modmod.discover().modules["immich"].settings if s.key == "admin_password").rotate_run
+        run = run.replace("127.0.0.1:2283", "127.0.0.1:%d" % srv.server_port)
+        def rotate():
+            return subprocess.run(["sh", "-c", run], env={"PATH": os.environ["PATH"], "KIWI_ADMIN_EMAIL": email, "OLD": "o", "NEW": "n"},
+                                  capture_output=True, text=True)
+        valid.add((email, "o"))
+        self.assertEqual((rotate().returncode, valid), (0, {(email, "n")}))
+        self.assertEqual(rotate().returncode, 0)                    # a second run: it has the new one
+        for other in ({(email, "their own")}, {("me@photos.lab", "o")}, set()):
+            valid.clear(); valid.update(other)
+            r = rotate()
+            self.assertEqual((r.returncode, valid), (77, other))        # (only a person can change it)
+            self.assertIn("another address or password", r.stderr)
+
+    def test_no_value_on_a_command_line(self):
+        """Every program of a `rotate:` command gets the values through its environment or its input."""
+        import subprocess, tempfile
+        from kiwimodules import modules as modmod
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("psql", "su-exec", "php", "node", "python3", "sed", "env", "curl", "base64"):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$LOG"\n[ "$0" != "${0%/php}" ] && exit 1\nexit 0\n')
+                os.chmod(f.name, 0o755)
+            n = 0
+            for m in modmod.discover().modules.values():
+                for s in m.settings:
+                    for step in s.rotate_steps:
+                        log = os.path.join(d, "log")
+                        with contextlib.suppress(FileNotFoundError):
+                            os.remove(log)
+                        subprocess.run(["sh", "-c", "cd() { :; }\n" + step["run"]], capture_output=True, stdin=subprocess.DEVNULL,
+                                       env={"PATH": d + ":" + os.environ["PATH"], "LOG": log, "OLD": "value-before", "NEW": "value-after"})
+                        with open(log) as f:
+                            said = f.read()
+                        self.assertNotRegex(said, "value-(before|after)", "%s.%s" % (m.name, s.key))
+                        n += 1
+            self.assertGreater(n, 8)
 
     def test_the_marked_ones(self):
         from kiwimodules import modules as modmod
         ms = modmod.discover()
         marked = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "restart")
         changed_in_place = sorted("%s.%s" % (m.name, s.key) for m in ms.modules.values() for s in m.settings if s.rotate == "exec")
-        self.assertEqual(changed_in_place, ["cloud.database_password", "immich.db_password", "paperless.db_password"])
+        self.assertEqual(changed_in_place, [
+            "cloud.admin_password", "cloud.database_password", "cloud.signaling_secret", "cloud.turn_secret", "firefox-sync.db_password",
+            "immich.admin_password", "immich.db_password", "paperless.admin_password", "paperless.db_password"])
         self.assertEqual(marked, [
-            "ai.api_key", "backup.server_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret", "cloud.redis_password", "cloud.talk_internal_secret",
-            "cloud.whiteboard_secret", "dns.pihole_password", "downloader.transmission_password", "git.admin_password",
-            "paperless.secret_key", "sftp.sftp_password", "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
+            "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
+            "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
+            "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password",
+            "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
 
 
 
