@@ -32,22 +32,24 @@ is() { local what=$1 want=$2 got=no; shift 2; "$@" >/dev/null 2>&1 && got=yes
 
 # the machine's backup.sh, its functions alone, with its folder and its podman here
 PYTHONPATH=lib KIWI_MODULES_HOME=$PWD/modules python3 - "$tmp" <<'E2'
-import base64, re, sys
+import re, sys
 sys.path.insert(0, "tests")
 import os, test_render
+from kiwimodules import machine
 from test_render import SH3
 t = test_render.TestRender("test_a_backup_holds_what_the_modules_declare"); t.setUp()
 node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
 node.update(modules=["vpn-client", "reverse-proxy", "paperless", "backup"], backup={"server": "https://b.home"},
             paperless={"db_password": "db-2", "admin_password": "admin-2"})
+machine.Secrets.older_secrets = lambda _s, _h, _m, key: ["db-1" if key == "db_password" else "admin-1"]     # (as kiwi-server knows them)
 out = t.render("m", dict(SH3, node=node))
 script = open(os.path.join(out, "kiwi/backup.sh")).read()
 script = re.sub(r"^DIR=.*$", "DIR=" + sys.argv[1], script, count=1, flags=re.M).split("\nexec 9>")[0]
 open(sys.argv[1] + "/backup.sh", "w").write(script)
 open(sys.argv[1] + "/secrets", "w").write(open(os.path.join(out, "kiwi/backup/secrets")).read())
 os.makedirs(sys.argv[1] + "/holds/paperless")
-b = lambda x: base64.b64encode(x.encode()).decode()
-open(sys.argv[1] + "/holds/paperless/secrets", "w").write("admin_password %s\ndb_password %s\n" % (b("admin-1"), b("db-1")))
+given = [x.split() for x in open(sys.argv[1] + "/secrets").read().splitlines()]
+open(sys.argv[1] + "/holds/paperless/secrets", "w").writelines("%s %s\n" % (k, x[1].split(":")[0]) for _m, k, *x in given)
 t.tearDown()
 E2
 real=$(command -v podman)
@@ -65,5 +67,6 @@ PATH=$tmp/bin:$PATH bash -c '. "$1"; trap - EXIT; set_secrets 300 paperless' _ "
 until_ok login admin-2
 is "the admin signs in with the password in force" yes login admin-2
 is "not with the one of the backup" no login admin-1
-is "what its data holds is written down" yes cmp <(sort "$tmp/holds/paperless/secrets") <(cut -d' ' -f2- "$tmp/secrets" | sort)
+is "what its data holds is written down" yes cmp <(sort "$tmp/holds/paperless/secrets") <(cut -d' ' -f2- "$tmp/secrets" | cut -d: -f1 | sort)
+is "nothing is left to set" no test -e "$tmp/not-set"
 exit "$fails"

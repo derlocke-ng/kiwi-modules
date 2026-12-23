@@ -2479,7 +2479,8 @@ trap 'test_clean' EXIT
                                                         backup={"server": "https://backup.lychee.home"})))
         script, given = read(out, "kiwi/backup.sh"), [x.split() for x in read(out, "kiwi/backup/secrets").splitlines()]
         self.assertEqual({(m, k) for m, k, _v in given}, {(m, s.key) for m, ss in apps.items() for s in ss})
-        self.assertIn(["cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()], given)
+        self.assertIn(("cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()),
+                      [(m, k, v.split(":")[1]) for m, k, v in given])
         for module, ss in apps.items():
             self.assertRegex(script, r'FROZEN\[%s\]=".*kiwi/backup/holds/%s' % (module, module))
             for s in ss:
@@ -2488,10 +2489,39 @@ trap 'test_clean' EXIT
                 for step in s.rotate_steps:
                     self.assertIn(shlex.quote(step["run"]), part)
         for _m, _k, v in given:         # no value in the script
-            self.assertNotIn(base64.b64decode(v).decode(), script)
+            self.assertNotIn(base64.b64decode(v.split(":")[1]).decode(), script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         unit = read(out, "host-units/kn-backup.service")
         self.assertLess(unit.index("backup.sh set-secrets"), unit.index("backup.sh due"))
+
+    def test_the_sum_of_a_kept_secret(self):
+        """What goes into a backup for it: the same on every machine of the network and after a rotation, and another one for
+        another app, setting, value or network."""
+        class Network:
+            seed, before = b"A" * 32, None
+
+            def has_seed(self):
+                return True
+
+            def derive_secret(self, *parts, length=32):        # (the salt is pinned at a rotation)
+                return machine.derive_secret(self.before if self.before and parts == ("box", "salt") else self.seed, *parts, length=length)
+
+            def older_secrets(self, _host, _module, _key):
+                return ["newest", "v", "oldest", "newest"]
+        n = Network()
+        held = lambda host="fig", module="immich", key="db_password", value="v": modules.StackSpec(     # noqa: E731
+            "node", host, [], secrets=n).held(module, key, value)
+        got = held()
+        self.assertEqual([base64.b64decode(x.split(":")[1]).decode() for x in got], ["v", "newest", "oldest"])
+        self.assertEqual(len({x.split(":")[0] for x in got}), 3)
+        n.seed, n.before = b"B" * 32, n.seed
+        self.assertEqual(held(host="plum"), got)
+        n.before = None
+        for other in (held(), held(module="paperless"), held(key="admin_password"), held(value="w")):
+            self.assertNotEqual(other[0].split(":")[0], got[0].split(":")[0])
+        alone = lambda host: modules.StackSpec("node", host, []).held("immich", "db_password", "v")      # noqa: E731
+        self.assertEqual(len(alone("fig")), 1)
+        self.assertNotEqual(alone("fig"), alone("plum"))
 
     def test_after_a_restore_nextcloud_scans_its_files(self):
         """Backlog 210 (kiwi-server, 18 Dec 2026): files uploaded while a backup ran are in its copy's folders but not in

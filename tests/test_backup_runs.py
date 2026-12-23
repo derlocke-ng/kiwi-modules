@@ -2,24 +2,28 @@
 good run, what a rebuilt machine does, and what a restore that breaks off leaves behind."""
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 
 import test_render  # noqa: E402
+from kiwimodules import machine  # noqa: E402
 from test_render import SH3  # noqa: E402
 
 # podman and systemctl as the script calls them. A server is a folder; a snapshot a JSON file with the files it holds. What a test
 # wants to go wrong lies in $FAKE/fail: "down SERVER", "backup TAG", "partial TAG TEXT", "restore TAG", "pause CONTAINER",
 # "stop SERVICE", "kill TAG" (the script is killed in the middle of that restore), "hiccup" (one listing gets no answer),
-# "set CONTAINER" (no secret can be set in it), "kill-set CONTAINER" (the script is killed right after one was)
+# "set CONTAINER" (no secret can be set in it), "kill-set CONTAINER" (the script is killed right after one was), "looks N" (the
+# server says N times what a snapshot holds, then no more)
 FAKE = r'''#!/usr/bin/env python3
 import json, os, shutil, sys, time
 F = os.environ["FAKE"]
@@ -135,6 +139,9 @@ if cmd == "snapshots":
     if fails("hiccup") and not os.path.exists(F + "/hiccup"): open(F + "/hiccup", "w").close(); sys.exit("Fatal: unexpected EOF")
     tags, host = [set(x.split(",")) for x in opt("--tag", True)], opt("--host")
     ids = [x for x in r if any(s["short_id"] == x for s in snaps)]
+    if ids and fails("looks"):
+        open(F + "/looks", "a").write("x")
+        if os.path.getsize(F + "/looks") > int(fails("looks").split()[1]): sys.exit("restic: no answer")
     got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] == host) and (not ids or s["short_id"] in ids)]
     print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
 if cmd == "restore":
@@ -162,7 +169,7 @@ class BackupRuns(unittest.TestCase):
 
     def setUp(self):
         test_render.TestRender.setUp(self)
-        self.fake, self.env = os.path.join(self.tmp, "fake"), {}
+        self.fake, self.env, self.older = os.path.join(self.tmp, "fake"), {}, {}
         os.makedirs(os.path.join(self.fake, "bin"))
         self.fstab()
         for n in ("podman", "systemctl"):
@@ -181,7 +188,8 @@ class BackupRuns(unittest.TestCase):
         node.update(modules=["vpn-client", "reverse-proxy", *modules, "backup"], docker_dir=self.docker,
                     backup=dict({"server": "https://one.home"}, **backup), **({"paperless": paperless} if paperless else {}))
         self.made = getattr(self, "made", 0) + 1
-        out = self.render("%s%d" % (name, self.made), dict(SH3, node=node))
+        with mock.patch.object(machine.Secrets, "older_secrets", lambda _s, _h, _m, key: self.older.get(key, []), create=True):
+            out = self.render("%s%d" % (name, self.made), dict(SH3, node=node))
         os.makedirs(os.path.join(self.docker, "kiwi", "backup"), exist_ok=True)
         with open(os.path.join(out, "kiwi", "backup.sh")) as f:
             script = f.read()
@@ -743,8 +751,10 @@ class BackupRuns(unittest.TestCase):
         self.assertFalse(self.mark("not-back/paperless"))
 
     # ---- service secrets that are newer than the backup ----------------------------------------
-    def given(self, n, **more):
-        """The machine with service secrets number n, as an apply brings them."""
+    def given(self, n, known=True, **more):
+        """The machine with service secrets number n, as an apply brings them: with those from before, when the network knows them."""
+        self.older = {k: ["%s-%d" % (w, x) for x in range(n - 1, 0, -1)] for k, w in (("db_password", "db"), ("admin_password", "admin"))
+                      } if known else {}
         self.machine(paperless={"db_password": "db-%d" % n, "admin_password": "admin-%d" % n}, **more)
         with open(os.path.join(self.fake, "db"), "w") as f:
             f.write("db-%d" % n)
@@ -779,6 +789,24 @@ class BackupRuns(unittest.TestCase):
         n = len([x for x in self.log() if x.startswith("set ")])
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)      # done: nothing is set again at the next start
         self.assertEqual(len([x for x in self.log() if x.startswith("set ")]), n)
+
+    def test_a_backup_holds_no_password(self):
+        """What it says about the secrets is a sum of the one the data has, which differs from app to app and key to key."""
+        self.rotated()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        said = []
+        for d, _dirs, files in os.walk(os.path.join(self.fake, "servers")):
+            for f in files:
+                with open(os.path.join(d, f)) as fh:
+                    said += [v for k, v in json.load(fh)["files"].items() if k.endswith("/holds/paperless/secrets")]
+        self.assertEqual(len(said), 2)
+        for text in said:
+            lines = [x.split() for x in text.splitlines()]
+            self.assertEqual([k for k, _v in lines], ["admin_password", "db_password"])
+            self.assertTrue(all(re.fullmatch("[0-9a-f]{32}", v) for _k, v in lines), text)
+        self.assertEqual(len({v for text in said for v in text.split()[1::2]}), 4)
+        given = os.path.join(self.docker, "kiwi", "backup", "secrets")
+        self.assertNotIn(given, " ".join(" ".join(x) for k, x in self.parts.items() if k[0] in ("BULK", "FROZEN")))
 
     def test_a_restore_with_the_same_secrets_sets_nothing(self):
         self.given(1).put("monday")
@@ -849,14 +877,16 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual((self.app(), self.mark("not-set")), (self.NOW, False), self.said)
 
     def test_an_admin_with_a_password_of_their_own_keeps_it(self):
-        self.rotated()
-        self.given(1).app(db="db-1", admin="their own")
-        time.sleep(1.1)
+        self.given(1).put("monday")
+        self.app(db="db-1", admin="admin-1")
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.app(db="db-1", admin="their own")
         self.assertEqual(self.run_it("backup"), 0, self.said)
         self.given(2)
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         self.assertEqual(self.app(), {"db": "db-2", "admin": "their own"}, self.said)
         self.assertIn("paperless: its admin_password stays the one it was given in the app", self.said)
+        self.assertFalse(self.mark("not-set"))
         n = len(self.log())
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)              # said once, not tried at every start
         self.assertEqual(len(self.log()), n)
@@ -869,9 +899,12 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
         self.assertEqual(self.app(), {"db": "db-3", "admin": "admin-3"}, self.said)
 
-    def test_a_copy_that_does_not_say_what_it_holds(self):
-        """The database takes the secret all the same; an admin's password nobody knows stays, and it is said."""
-        self.rotated()
+    def left(self):
+        with open(os.path.join(self.docker, "kiwi", "backup", "not-set")) as f:
+            return f.read().splitlines()
+
+    def silent(self):
+        """The copies there are do not say what they hold."""
         d = os.path.join(self.fake, "servers", "one.home")
         for host in os.listdir(d):
             for f in os.listdir(os.path.join(d, host)):
@@ -881,9 +914,71 @@ class BackupRuns(unittest.TestCase):
                 s["files"] = {k: v for k, v in s["files"].items() if "/holds/" not in k}
                 with open(os.path.join(d, host, f), "w") as fh:
                     json.dump(s, fh)
+
+    def test_a_copy_that_does_not_say_what_it_holds(self):
+        self.rotated()
+        self.silent()
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual((self.app(), self.mark("not-set")), (self.NOW, False), self.said)
+
+    def test_an_admin_password_the_network_never_had_is_named_until_it_is_set(self):
+        """The database takes the secret all the same. An app that waits is one thing, a password that nobody knows another."""
+        self.rotated()
+        self.silent()
+        self.given(2, known=False)
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         self.assertEqual(self.app(), {"db": "db-2", "admin": "admin-1"}, self.said)
-        self.assertIn("paperless: its admin_password stays", self.said)
+        self.assertIn("paperless: its admin_password is none that the network had", self.said)
+        self.assertEqual(self.said.count("none that the network had"), 1, self.said)
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        self.assertEqual(self.run_it("backup", "vault"), 0, self.said)          # (one that does not look at it)
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        self.app(db="db-2", admin="admin-2")                                    # a person sets the one the network shows
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(self.mark("not-set"), self.said)
+
+    def test_who_starts_it_anyway_gets_the_secrets_too(self):
+        """Broken off while what says which secrets it has was taken away: not known, not "the ones in force"."""
+        self.rotated()
+        self.wrong("kill paperless,frozen")
+        self.assertEqual(self.run_it("restore", "paperless"), -9, self.said)
+        self.wrong()
+        self.assertFalse(self.mark("holds/paperless/secrets"))
+        self.app(db="db-1", admin="admin-1")                # (its database's files were through)
+        self.assertEqual(self.run_it("start-anyway", "paperless"), 0, self.said)
+        self.assertEqual((self.app(), self.mark("not-set")), (self.NOW, False), self.said)
+
+    def test_an_apply_during_the_last_part_of_a_restore(self):
+        """The apply's set-secrets finds the lock taken: the restore sets what is in force at its end."""
+        self.rotated()
+        self.env["NEXT"] = given = os.path.join(self.tmp, "given")
+        os.makedirs(given)
+        self.given(3)
+        for p in (os.path.join(self.docker, "kiwi", "backup", "secrets"), os.path.join(self.fake, "db")):
+            shutil.copy(p, given)
+        self.given(2)
+        with open(self.script) as f:
+            script = f.read()
+        a = "after_restore() {"
+        self.assertEqual(script.count(a), 1)
+        with open(self.script, "w") as f:       # (Nextcloud looks through its files there: minutes)
+            f.write(script.replace(a, a + ' cp "$NEXT/secrets" "$DIR/secrets"; cp "$NEXT/db" "$FAKE/db"; bash "$0" set-secrets; '))
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.app(), {"db": "db-3", "admin": "admin-3"}, self.said)
+
+    def test_a_restore_that_touched_nothing_changes_nothing_of_it(self):
+        """An admin with a password of their own, and a server that gives no data: nobody is asked for a password."""
+        self.rotated()
+        self.app(db="db-2", admin="their own")
+        said = os.path.join(self.docker, "kiwi", "backup", "holds", "paperless", "secrets")
+        with open(said) as f:
+            before = f.read()
+        self.wrong("looks 2")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        with open(said) as f:
+            self.assertEqual((f.read(), self.mark("not-set")), (before, False), self.said)
 
     def test_what_is_written_down_is_roots_alone(self):
         self.rotated()
