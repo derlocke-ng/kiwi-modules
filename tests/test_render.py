@@ -1950,7 +1950,7 @@ esac
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
                           for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore", "came_back", "over", "let_up"))
-        funcs += "\nkeep_down() { :; }"
+        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1992,7 +1992,8 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + "\nkeep_down() { :; }\nmine() { false; }"
+                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + \
+            "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
@@ -2462,9 +2463,35 @@ trap 'test_clean' EXIT
         self.assertIn('FREEZE[paperless]="kn-paperless-db"', script)
         # (and its pg_dumpall, made before the backup, in the same snapshot: kiwi/backup/dumps/<part>)
         self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db /home/user/docker/kiwi/backup/dumps/paperless:'
-                      '/source/home/user/docker/kiwi/backup/dumps/paperless"', script)
+                      '/source/home/user/docker/kiwi/backup/dumps/paperless '
+                      '/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless"', script)
         self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
+
+    def test_a_restore_knows_every_secret_an_app_keeps_in_its_data(self):
+        """An app restored from before a rotation: each setting with a `rotate:` command is set in it again, by that command."""
+        ms = modules.discover()
+        apps = {m.name: [s for s in m.settings if s.rotate == "exec"] for m in ms.modules.values()
+                if m.backup and not m.backup.get("no_restore") and any(s.rotate == "exec" for s in m.settings)}
+        self.assertLessEqual({"cloud", "immich", "paperless", "firefox-sync"}, set(apps))
+        node = {k: v for k, v in SH3["node"].items() if k != "preset"}
+        out = self.render("holds1", dict(SH3, node=dict(node, modules=["vpn-client", "reverse-proxy", *apps, "backup"], pub_iface="eth0",
+                                                        backup={"server": "https://backup.lychee.home"})))
+        script, given = read(out, "kiwi/backup.sh"), [x.split() for x in read(out, "kiwi/backup/secrets").splitlines()]
+        self.assertEqual({(m, k) for m, k, _v in given}, {(m, s.key) for m, ss in apps.items() for s in ss})
+        self.assertIn(["cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()], given)
+        for module, ss in apps.items():
+            self.assertRegex(script, r'FROZEN\[%s\]=".*kiwi/backup/holds/%s' % (module, module))
+            for s in ss:
+                part = script.split('"%s %s")' % (module, s.key), 1)[1].split("\n            ;;\n", 1)[0]
+                self.assertEqual(part.count("            inside "), len(s.rotate_steps), s.key)
+                for step in s.rotate_steps:
+                    self.assertIn(shlex.quote(step["run"]), part)
+        for _m, _k, v in given:         # no value in the script
+            self.assertNotIn(base64.b64decode(v).decode(), script)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        unit = read(out, "host-units/kn-backup.service")
+        self.assertLess(unit.index("backup.sh set-secrets"), unit.index("backup.sh due"))
 
     def test_after_a_restore_nextcloud_scans_its_files(self):
         """Backlog 210 (kiwi-server, 18 Dec 2026): files uploaded while a backup ran are in its copy's folders but not in
@@ -2474,7 +2501,7 @@ trap 'test_clean' EXIT
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertIn('    stack_up || rc=1\n    for m in "${back[@]}"; do after_restore "$m"; done\n', script)
+        self.assertRegex(script, r'    stack_up \|\| rc=1\n(    .*\n){2}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")

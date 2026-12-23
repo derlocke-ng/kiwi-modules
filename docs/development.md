@@ -83,6 +83,15 @@ seed. Any other code is tried again. A command passes both values on through the
 as arguments of a program.
 `tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
+The backup module runs the same commands on the machine. An app's backup carries
+what its data holds (`kiwi/backup/holds/<module>/secrets`, mode `0600`). Where
+that differs from the values in force (`kiwi/backup/secrets`), `backup.sh` sets
+the ones in force: after a restore, and at every start of the stack. So a command
+also runs in an app that was just restored: it ends with another code than 0 or 77
+until the app can take the value. `$OLD` is a value nothing has when the backup
+does not say what the app holds. `tests/apps/restore-old-backup.sh` tries it with
+Paperless.
+
 ## Images a script runs
 
 A module whose own scripts start a container (the backup part's restic, the reverse proxy's certbot) names those

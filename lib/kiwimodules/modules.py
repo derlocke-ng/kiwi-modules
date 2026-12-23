@@ -14,6 +14,7 @@ and finished: each module's compose fragment is parsed as YAML and merged
 aggregated from the modules' `nginx:` sections, and the modules' firewall
 rules end up in the VPN client's post-rules.
 """
+import base64
 import ipaddress
 import hashlib
 import os
@@ -896,6 +897,13 @@ class Renderer:
             if any("\n" in x for x in before):
                 raise KiwiError("%s: before: one command a line" % where)
             dumps = ["%s/kiwi/backup/dumps/%s" % (ctx["docker_dir"], name)] if before else []
+            # the secrets it keeps in its own data (`rotate: {in, run}`): the value in force and how it is set there. What its
+            # data holds goes into kiwi/backup/holds/<module> and is kept with the frozen part too: a restore knows by it what
+            # to change (backup.sh, set_secrets)
+            secrets = [{"key": s.key, "value": base64.b64encode(str(ctx[s.key]).encode()).decode(),
+                        "steps": [(x["name"] or "%s-%s" % (ctx["container_prefix"], x["in"]), x["run"]) for x in s.rotate_steps]}
+                       for s in self.ms.get(name).settings if s.rotate == "exec" and ctx.get(s.key) and not b.get("no_restore")]
+            dumps += ["%s/kiwi/backup/holds/%s" % (ctx["docker_dir"], name)] if secrets else []
             sources.append({
                 "name": name, "services": bundle.module_services.get(name) or [],
                 # a template may name several (one container per game server), a space between them
@@ -907,7 +915,7 @@ class Renderer:
                 "no_restore": str(b.get("no_restore") or ""),
                 # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
                 "not_over": values(b.get("not_over"), ctx, where),
-                "before": before,
+                "before": before, "secrets": secrets,
                 # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
                 # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
                 "after_restore": [x for x in values(b.get("after_restore"), ctx, where) if x.strip()],
