@@ -110,7 +110,8 @@ if [ "${1:-}" = watch ]; then
     # - A master that is named is looked up every minute, and every five seconds while it does not answer. With another
     #   address than before the tunnel goes there.
     # - The first master away for three minutes: its tunnel goes to the next of its standby masters, and back once the
-    #   master's machine has answered for ten minutes. A return that fails doubles the wait for the next one.
+    #   master's machine has answered for ten minutes. A return that fails doubles the wait for the next one, up to
+    #   a quarter of an hour, until the master has answered for that long.
     # When this service ends, however it ends, kiwi-mesh-site goes (its unit's ExecStopPost too): never a direct route
     # that nobody checks.
     names=${KIWI_MESH_NAMES:-/etc/systemd/resolved.conf.d/92-kiwi-names.conf}
@@ -120,7 +121,7 @@ if [ "${1:-}" = watch ]; then
     q=$(mktemp); out=''; silent=''
     looks=$(mktemp -d)              # what the lookups in the background found (a name may take longer than a second)
     # in seconds: the first master away for so long, back for so long, the longest wait, and how long until it is as new
-    DOWN=${KIWI_MESH_DOWN:-180} BACK=${KIWI_MESH_BACK:-600} BACK_MOST=28800 STEADY=3600 PROBE=${KIWI_MESH_PROBE:-30}
+    DOWN=${KIWI_MESH_DOWN:-180} BACK=${KIWI_MESH_BACK:-600} BACK_MOST=900 STEADY=${KIWI_MESH_STEADY:-900} PROBE=${KIWI_MESH_PROBE:-30}
 
     asks() {        # ADDRESS NAME: how many answers its DNS server has for NAME; nothing said: it did not reply.
         # Over TCP: the redirect below takes UDP only, so this always asks the master itself
@@ -276,7 +277,7 @@ N
         if [ "$down" -ge "$DOWN" ]; then
             echo "mesh: no answer from ${MASTER[a]} through ${ENDS[$i]%:*} for $DOWN s"
             if [ "$i" = 0 ] && [ "$returned" = 1 ] && [ "$wait_back" -lt "$BACK_MOST" ]; then
-                wait_back=$(( wait_back * 2 ))      # back too soon: its machine answered, its VPN did not
+                wait_back=$(( wait_back * 2 > BACK_MOST ? BACK_MOST : wait_back * 2 ))      # back too soon: its machine answered, its VPN did not
                 echo "mesh: the next return to the master waits $(( wait_back / 60 )) minutes"
             fi
             returned=0
@@ -415,6 +416,8 @@ N
         if [ -f "$state" ] && cmp -s "$tmp" "$state"; then rm -f "$tmp"; else chmod 0644 "$tmp"; mv -f "$tmp" "$state"; fi
     }
     names_back                      # (what a watch before this one left)
+    # (the network had a standby master, and what came from it was dropped: it may be the master now)
+    [ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true
     site_down                       # (its interface too: the peers and routes are made anew from the file)
     trap 'names_back; site_down; rm -f "$q"; rm -rf "${looks:?}"' EXIT; trap 'exit 0' TERM INT
     tick=0; can=''
@@ -566,6 +569,9 @@ Address=$own/32
 $routes
 N
 }
+# (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
+ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
+if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" || true; fi
 mkdir -p "$net"
 one a
 one b
@@ -672,6 +678,10 @@ N
     # So what a TCP connection sends while nothing came back for a second or two (`silent`: it is sent again anyway) goes
     # through the other master as well. Whatever arrives is answered, and that answer sets the mark above. The first packet
     # of a connection too: a machine that lost only its own way to the first master is asked through that one by the others.
+    # Who answered through the other master is asked through both from the first packet on, until an answer comes the usual way
+    # or for five minutes (`beside`): each new connection to such a machine would wait that second again. A master that does
+    # not know where the machine is answers "host unreachable", which ends a connection that is being opened: not while the
+    # other one is asked too.
     # Not for a phone with the plain WireGuard app: it is seen in the second master's range, and has one master only.
     # (A copy goes to the master's address, which has a route of its own; the master sends it on to the packet's destination.)
     if [ -n "${MASTER[a]}" ] && [ -n "${MASTER[b]}" ]; then
@@ -682,9 +692,25 @@ table ip kiwi_mesh_try {
     set heard { typeof ct id; flags dynamic,timeout; size 65535; timeout 1s; }
     set silent { typeof ct id; flags dynamic,timeout; size 65535; timeout 5m; }
     set asked { typeof ct id; flags dynamic,timeout; size 65535; timeout 900ms; }
+    set beside { typeof ip saddr; flags dynamic,timeout; size 65535; timeout 5m; }
     chain came {
         type filter hook prerouting priority mangle + 1; policy accept;
+        iifname { "kiwi-mesh-a", "kiwi-mesh-b" } icmp type destination-unreachable icmp code host-unreachable jump unknown
+        iifname { "kiwi-mesh-a", "kiwi-mesh-b" } tcp flags & (syn | ack) == (syn | ack) jump opened
         iifname "kiwi-mesh-*" meta l4proto tcp ct id != @heard add @heard { ct id } delete @silent { ct id }
+    }
+    chain unknown {
+        ct id @silent ct id != @asked drop
+        ct id @silent ct original ip daddr @beside drop
+    }
+    chain opened {
+        iifname "kiwi-mesh-a" fib saddr oifname "kiwi-mesh-a" delete @beside { ip saddr } return
+        iifname "kiwi-mesh-b" fib saddr oifname "kiwi-mesh-b" delete @beside { ip saddr } return
+        ct id @silent update @beside { ip saddr }
+    }
+    chain other {
+        oifname "kiwi-mesh-a" dup to ${MASTER[b]}
+        oifname "kiwi-mesh-b" dup to ${MASTER[a]}
     }
     chain left {
         type filter hook postrouting priority srcnat + 10; policy accept;
@@ -693,10 +719,10 @@ table ip kiwi_mesh_try {
         meta l4proto != tcp return
         ct state != { new, established } return
         ct id @heard return
+        ct state new ct id != @silent ip daddr @beside add @silent { ct id } add @asked { ct id } goto other
         ct id != @silent add @silent { ct id } add @asked { ct id } return
         ct id @asked return
-        oifname "kiwi-mesh-a" dup to ${MASTER[b]}
-        oifname "kiwi-mesh-b" dup to ${MASTER[a]}
+        goto other
     }
 }
 N
