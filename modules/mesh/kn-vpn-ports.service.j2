@@ -4,6 +4,8 @@ DefaultDependencies=no
 RequiresMountsFor=/var/lib/kiwi-mesh
 Wants=network-pre.target
 Before=network-pre.target kn-mesh.service kiwi-stack.service
+# (rules that do not load are tried several times in one apply: the next apply, with the right ones, starts it all the same)
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
