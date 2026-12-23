@@ -81,6 +81,7 @@ node:
   docker_dir: $W/out
   wg_mtu: 1380
   mesh:
+    vpn_ports: [8000/tcp]      # (a program of the machine is closed on the VPN: a person opens the port, as here)
     standby_endpoints: ["vpn.example.org:51820:2222", "203.0.113.3:51820:2222"]
 Y
 ( cd "$W" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" KIWI_MODULES_HOME="$SRC/modules" python3 -m kiwimodules render n.yaml -o out >/dev/null ) \
@@ -236,6 +237,7 @@ node:
     config_b: secrets/$x.home@b.conf
     master_b: 10.8.0.2
     mesh_b: 10.9.0.0/16
+    vpn_ports: [8000/tcp]      # (a program of the machine is closed on the VPN: a person opens the port, as here)
     standby_endpoints: ["203.0.113.1:51820:2222", "203.0.113.3:51820:2222"]
 Y
     ( cd "$W/$x" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" KIWI_MODULES_HOME="$SRC/modules" python3 -m kiwimodules render $x.yaml -o out >/dev/null ) \
