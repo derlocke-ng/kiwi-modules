@@ -48,7 +48,7 @@ choose; nothing that keeps data does by default.
 
 | Module | Runs on | What it does |
 |---|---|---|
-| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. A machine that waits at boot is reached at an address of its own there, port 22 (`unlock_tunnels`: the last /20 of the VPN subnet). A second master in use translates its own range to the VPN subnet for phones with the plain WireGuard app (`phones_subnet`). |
+| `vpn-server` | master | wg-easy, the WireGuard server that every client and node connects to. A machine that waits at boot is reached at an address of its own there, port 22 (`unlock_tunnels`: the last /20 of the VPN subnet). A second master in use translates its own range to the VPN subnet for phones with the plain WireGuard app (`phones_subnet`). Two masters in use have a link to each other (`other_master`, UDP 51823): a machine or device that only one of them hears is reached through the other one too. |
 | `vpn-client` | master, node | gluetun, the tunnel of the machine: to the master on a node, to a commercial VPN on the master. |
 | `dns` | master, node | Pi-hole, a resolver that blocks advertising, for the mesh or the LAN. |
 | `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. |
