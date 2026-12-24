@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **DNS on a master without a VPN client (dns 1.6.0):** Pi-hole's questions to the Internet's resolvers go over TLS (Cloudflare, port 853), as they do through a VPN client. The hosting provider no longer reads the names the network looks up. Blocking stays as it is. A provider that blocks port 853: empty *Fallback resolvers over TLS*.
+
 ## 0.228.0 — Two masters have a link; the control page by its own name
 
 - **Two masters in use have a link to each other (vpn-server 1.15.0, mesh 0.6.3):** a machine or device that only one of them reaches is reached through the other one too, by the same VPN groups. The link is WireGuard on UDP 51823, which has to be open at one of the two masters at least. Needs kiwi-server 2.423.0.
