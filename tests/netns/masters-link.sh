@@ -33,7 +33,7 @@ until_ok() {    # SECONDS COMMAND...: how long until the command succeeds, or "n
     done
 }
 # the VPN server's image has busybox; without one here, a stand-in for `busybox nc -lk -p PORT -s ADDRESS -e COMMAND...`
-if command -v busybox >/dev/null && busybox nc --help 2>&1 | grep -q -- '-e PROG'; then echo "nc: busybox"
+if [[ $(busybox nc --help 2>&1) == *'-e PROG'* ]]; then echo "nc: busybox"
 else mkdir -p "$W/bin"; PATH=$W/bin:$PATH; cat > "$W/bin/busybox" <<'P'
 #!/usr/bin/env python3
 import socket, subprocess, sys
