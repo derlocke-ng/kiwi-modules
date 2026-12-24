@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.232.0 — A phone at home
+
+- **A phone at home (mesh 0.9.0, control 1.10.0, control-spare 1.2.0):** a phone that is at home reaches the machines there through its site's gateway node and keeps its one VPN address and its one name server. The gateway node answers names with its own DNS server; where it has none, or it does not answer, a master does. Needs kiwi-server 2.428.0 and Kiwi for Android with the same feature; without them nothing changes.
+
 ## 0.231.0 — A PC at home through its site's gateway node
 
 - **PC at home (vpn-server 1.16.0, mesh 0.8.0, gateway 1.4.0):** a PC that is at home keeps its one VPN address, and its site's gateway node is the other end of its VPN there. The PC shows the masters a ticket the control node signed; away from home they are the other end again. Its traffic keeps the group rules it has at the masters. Needs kiwi-server 2.427.0; without its key nothing changes.
