@@ -29,6 +29,10 @@ table inet kiwi_vpn_ports {
     }
     chain open {
         meta l4proto { icmp, ipv6-icmp } accept
+{% if 'gateway' in modules and 'dns' in modules %}
+        # the names, for the PCs at home that come through this gateway node
+        iifname "kiwi-mesh-site" meta l4proto { tcp, udp } th dport 53 accept
+{% endif %}
 {% for w in vpn_ways %}
         {{ 'ip saddr ' ~ w.source ~ ' ' if w.source else '' }}{{ w.proto }} dport { {{ w.ports | join(', ') }} } accept comment "{{ w.app }}"
 {% endfor %}

@@ -110,7 +110,7 @@ from() {        # the address at the other end of stdin, as /proc/net/tcp writes
 }
 hex_of() { local -a o; IFS=. read -r -a o <<< "$1"; printf '%02X%02X%02X%02X\n' "${o[3]}" "${o[2]}" "${o[1]}" "${o[0]}"; }
 take() {
-    local node pc until nodes sig rest key='' wall have='' had_until='' _
+    local k node pc until nodes sig rest key='' wall have='' had_until='' _
     read -r -t 3 -n 1024 node pc until nodes sig rest || [ -n "$sig" ] || { echo "no form"; return; }
     sig=${sig%$'\r'}
     [[ $node =~ $ip_re && $pc =~ $ip_re && $until =~ ^[1-9][0-9]{9}$ && $sig =~ ^[0-9a-f]{64}$ && -z $rest
@@ -127,6 +127,9 @@ take() {
     [ -n "${holder[$node]:-}" ] && [ -z "$(cat "$run/at/$node" 2>/dev/null)" ] && [ "${#OWN[@]}" != 0 ] || { echo "no node"; return; }
     if [ -e "$run/at/$pc" ]; then       # it is at a node: this one came through that node, and makes it longer, nothing else
         read -r have had_until _ < "$run/at/$pc"
+        for k in "${OWN[@]}"; do    # (its own key shook hands since the last look: it is elsewhere, and that counts first)
+            if [ "${shook[$k]:-0}" != 0 ]; then check; echo "no elsewhere"; return; fi
+        done
         [ "$have" = "$node" ] || { echo "no elsewhere"; return; }
         (( until > had_until )) || until=$had_until
         keep "$pc" "$node" "$until"

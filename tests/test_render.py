@@ -3604,6 +3604,10 @@ trap 'test_clean' EXIT
         for rel in ("kiwi/mesh.sh", "kiwi/gw.sh", "kiwi/vpn-ports.sh"):
             self.assertEqual(subprocess.run(["bash", "-n", os.path.join(out, rel)]).returncode, 0, rel)
         self.assertEqual(read(out, "kiwi/vpn-ports.sh").count("ct state untracked fib daddr type != local accept"), 2)
+        self.assertNotIn("dport 53", read(out, "kiwi/vpn-ports.sh"))
+        named = self._mesh_node("names")
+        named["node"]["modules"] = ["mesh", "gateway", "dns"]
+        self.assertIn('iifname "kiwi-mesh-site" meta l4proto { tcp, udp } th dport 53 accept', read(self.render("names", named), "kiwi/vpn-ports.sh"))
         gw = read(out, "kiwi/gw.sh")
         for way in ("-i kiwi-mesh-site -o kiwi-mesh-+", "-i kiwi-mesh-+ -o kiwi-mesh-site"):
             self.assertIn("iptables -I FORWARD %s -j ACCEPT\n" % way, gw)
