@@ -128,10 +128,11 @@ master() {  # LETTER: its container, with wg0 up; wg0's PostUp is the rendered s
     at "h$m" iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE
     start "$m"
 }
-start() {   # LETTER: wg0 up in its container (its own /etc/wireguard, /run and /dev/shm)
+start() {   # LETTER: its container's own run.sh, which brings wg0 up and loads a changed wg0.conf (its own /etc/wireguard, /run and /dev/shm)
     nsenter --net="/run/netns/$1" unshare -m --propagation private bash -c '
         mkdir -p /etc/wireguard /dev/shm; mount --bind "$1" /etc/wireguard; mount -t tmpfs none /run; mount -t tmpfs none /dev/shm
-        wg-quick up /etc/wireguard/wg0.conf' _ "$W/$1/wg" > "$W/$1/up.log" 2>&1 || no "${NAME[$1]}: wg0 did not come up: $(tail -n 3 "$W/$1/up.log")"
+        exec bash /etc/wireguard/run.sh' _ "$W/$1/wg" > "$W/$1/up.log" 2>&1 &
+    until_ok 20 grep -q 'wg0 is up' "$W/$1/up.log" >/dev/null || no "${NAME[$1]}: wg0 did not come up: $(tail -n 3 "$W/$1/up.log")"
 }
 stop() {    # LETTER: its container is gone, and what ran in it
     local p; for p in $(ip netns pids "$1"); do kill -9 "$p" 2>/dev/null; done

@@ -115,10 +115,11 @@ master() {  # LETTER: its container, with wg0 up; wg0's PostUp is the rendered s
     at "h$m" iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE
     start "$m"
 }
-start() {   # LETTER: wg0 up in its container (its own /etc/wireguard, /run and /dev/shm)
+start() {   # LETTER: its container's own run.sh, which brings wg0 up and loads a changed wg0.conf (its own /etc/wireguard, /run and /dev/shm)
     nsenter --net="/run/netns/$1" unshare -m --propagation private bash -c '
         mkdir -p /etc/wireguard /dev/shm; mount --bind "$1" /etc/wireguard; mount -t tmpfs none /run; mount -t tmpfs none /dev/shm
-        wg-quick up /etc/wireguard/wg0.conf' _ "$W/$1/wg" > "$W/$1/up.log" 2>&1 || no "${NAME[$1]}: wg0 did not come up: $(tail -n 3 "$W/$1/up.log")"
+        exec bash /etc/wireguard/run.sh' _ "$W/$1/wg" > "$W/$1/up.log" 2>&1 &
+    until_ok 20 grep -q 'wg0 is up' "$W/$1/up.log" >/dev/null || no "${NAME[$1]}: wg0 did not come up: $(tail -n 3 "$W/$1/up.log")"
 }
 stop() {    # LETTER: its container is gone, and what ran in it
     local p; for p in $(ip netns pids "$1"); do kill -9 "$p" 2>/dev/null; done
@@ -296,8 +297,8 @@ is "${A%% *}" ok "the PC hands it a ticket without leaving the node"
 under "$(until_ok 5 at p ping -c 1 -W 1 10.8.0.1)" 2 "and is answered through the node after, s"
 echo "== 9 wg0.conf is loaded anew, the PC is cut off, its hour is over"
 echo "# (another peer came)" >> "$W/a/wg/wg0.conf"; printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.8.0.77/32\n' "${P[x]}" >> "$W/a/wg/wg0.conf"
-until_ok 15 bash -c "nsenter --net=/run/netns/a wg show wg0 peers | grep -qF '${P[x]}'" >/dev/null; sleep 1
-is "$(who a)" g "after a new peer the address is at the node again"
+under "$(until_ok 15 bash -c "nsenter --net=/run/netns/a wg show wg0 peers | grep -qF '${P[x]}'")" 13 "a new peer is loaded after, s"; sleep 1
+is "$(who a)" g "the address is at the node again"
 away; until_ok 5 at_peer b p >/dev/null
 is "$(hand a g 4 | cut -d' ' -f1)" ok "a ticket for 4 seconds"; to g; sleep 2; is "$(who a)" g "the address is at the node"
 under "$(until_ok 8 at_peer a p)" 5 "and back at the PC's peer when it is over, after, s"
@@ -324,7 +325,7 @@ under "$(until_ok 20 at p ping -c 1 -W 1 10.8.0.1)" 3 "and the PC is answered th
 for m in a b; do at p wg set vpn-$m private-key <(echo "$pk"); done; P[p]=$pp; away
 under "$(until_ok 10 at p ping -c 1 -W 1 10.8.0.1)" 5 "the PC leaves with its next key: its own tunnel after, s"; is "$(who a)" p "its address is at that key"
 echo "== 11 the PC leaves for a place that reaches the first master only"
-at g wg set site peer "$pp" allowed-ips 10.8.3.4/32; home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
+at g wg set site private-key <(echo "$nk") peer "$pp" allowed-ips 10.8.3.4/32; until_ok 15 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
 at p iptables-nft -I OUTPUT 1 -d "${PUB[b]}" -j DROP; away; until_ok 5 at p ping -c 1 -W 1 10.8.0.1 >/dev/null
 under "$(until_ok 20 at_peer b p)" 8 "the second one hears it from the first, and has the address back at the PC's own peer after, s"
 under "$(until_ok 40 at b ping -c 1 -W 1 10.8.3.4)" 25 "it reaches the PC through the first one after, s"
