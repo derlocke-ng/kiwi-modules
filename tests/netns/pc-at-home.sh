@@ -555,7 +555,7 @@ ask m many 10.8.0.2 51826 60 > "$W/many" & MANY=$!; sleep 0.4; is "$(ask p many 
 wait $MANY; x=$(cat "$W/many"); under "$x" 40 "and of the phone's"; [ "$x" -ge 20 ] || no "too few: $x"
 echo "== 9d the other way round: the gateway node reaches the first master through the second one"
 shut -D 192.168.1.2 b; until_ok 20 by 10.8.0.2 b >/dev/null; shut -I 192.168.1.2 a; under "$(until_ok 20 by 10.8.0.1 b)" 10 "after, s"; until_ok 20 echo_of w 10.8.0.1 >/dev/null
-is "$(look p)$(look w)" "ok ok ok ok " "both masters answer the PC in the narrow group and the one in the wide one"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
+is "$(look p)$(newer w a 10.8.0.1) $(yes echo_of w 10.8.0.1)" "ok ok ok yes" "the PC in the narrow group and the phone in the wide one"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
 echo "== 9e nodes that lie: with a ticket they saw, from an address that is not theirs"
 thief() {       # NODE MASTER ADDRESS...: z with this node's key, at that master alone, and these addresses beside the node's
     local n=$1 m=$2 x; shift 2
