@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.230.1 — The VPN on Fedora CoreOS and uCore
+
+- **Fedora CoreOS and uCore (mesh 0.7.1):** a node on a system without systemd-networkd gets its VPN: the mesh app sets up its interfaces itself there.
+- **A standby master that becomes the only first master (mesh 0.7.1):** the machines are connected to it at once. The answer to their first attempt was dropped, and the VPN to it came back up to 15 seconds late.
+
 ## 0.230.0 — PCs at home reach the nodes over the LAN
 
 - **PCs at home (mesh 0.7.0):** a managed PC on its site's LAN reaches the nodes there directly over the LAN, encrypted, at the same VPN addresses. Only its own address comes in, and it goes to the node itself only. Needs kiwi-server 2.425.0, which names the PCs to the nodes.
