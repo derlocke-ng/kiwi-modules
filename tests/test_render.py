@@ -3661,7 +3661,12 @@ trap 'test_clean' EXIT
         self.assertNotIn("dport 53", read(out, "kiwi/vpn-ports.sh"))
         named = self._mesh_node("names")
         named["node"]["modules"] = ["mesh", "gateway", "dns"]
-        self.assertIn('iifname "kiwi-mesh-site" meta l4proto { tcp, udp } th dport 53 accept', read(self.render("names", named), "kiwi/vpn-ports.sh"))
+        dns = self.render("names", named)
+        self.assertIn('iifname "kiwi-mesh-site" meta l4proto { tcp, udp } th dport 53 accept', read(dns, "kiwi/vpn-ports.sh"))
+        self.assertIn('iifname "kiwi-mesh-site" ip daddr 10.8.254.53 meta l4proto { tcp, udp } th dport 53 accept', read(dns, "kiwi/vpn-ports.sh"))
+        # the network's one address for names, which is a phone's only one: this node's own DNS server answers there, with none a master
+        self.assertRegex(read(dns, "kiwi/mesh.sh"), r'\nDNS_AT="10\.8\.254\.53" DNS_OWN="172\.[0-9.]+"\n')
+        self.assertIn('\nDNS_AT="10.8.254.53" DNS_OWN=""\n', read(out, "kiwi/mesh.sh"))
         gw = read(out, "kiwi/gw.sh")
         for way in ("-i kiwi-mesh-site -o kiwi-mesh-+", "-i kiwi-mesh-+ -o kiwi-mesh-site"):
             self.assertIn("iptables -I FORWARD %s -j ACCEPT\n" % way, gw)
@@ -3683,6 +3688,7 @@ trap 'test_clean' EXIT
         self.assertIn("ip saddr != @pcs ip saddr . ip daddr != @back drop", read(out, "kiwi/mesh.sh"))
         plain = self.render("plain", self._mesh_node("plain"))
         self.assertNotIn("untracked", read(plain, "kiwi/vpn-ports.sh"))
+        self.assertIn('\nDNS_AT="" DNS_OWN=""\n', read(plain, "kiwi/mesh.sh"))
         self.assertIn('ip daddr != $own drop" )', read(plain, "kiwi/mesh.sh"))
         t = os.path.join(self.tmp, "home-run")
         os.makedirs(t)
@@ -3706,7 +3712,8 @@ trap 'test_clean' EXIT
             return [x.split()[-1] for x in did if x.startswith("wg set kiwi-mesh-site peer") and "allowed-ips" in x], did, said
         got, did, said = carried(pcs + rules)
         self.assertEqual(got, ["10.8.6.2/32", "10.8.6.3/32"], said)
-        self.assertEqual(read(t, "rules"), "*mangle\n:KIWI_HOME - [0:0]\n-A KIWI_HOME -d 10.8.0.1 -j RETURN\n"
+        self.assertEqual(read(t, "rules"), "*mangle\n:KIWI_HOME - [0:0]\n-A KIWI_HOME -d 10.8.254.53 -p udp --dport 53 -j RETURN\n"
+                                           "-A KIWI_HOME -d 10.8.254.53 -p tcp --dport 53 -j RETURN\n-A KIWI_HOME -d 10.8.0.1 -j RETURN\n"
                                            "-A KIWI_HOME -s 10.8.6.0/24 ! -d 10.8.0.0/16 -j DROP\nCOMMIT\n")
         self.assertIn("iptables -w 5 -t mangle -I PREROUTING 1 -i kiwi-mesh-site -j KIWI_HOME", did)
         table = read(t, "tables")
@@ -6329,8 +6336,9 @@ esac
         # and so are a machine's requests for the pieces it should run (kiwi-server's engine): signed with its
         # key, the secrets among them sealed for it (the proxy answered 403, a lab, 7 Dec 2026)
         # and a new machine's first contact, with its install media's own key (kiwi-server's machineagent.first_key)
+        # and a phone's question for its site's gateway node, signed with its WireGuard config's own key (kiwi-server's near.py)
         for where in ("location = /api/client-report", "location ^~ /api/client/", "location ^~ /api/pieces/",
-                      "location = /api/agent/first-key"):
+                      "location = /api/agent/first-key", "location = /api/device/near"):
             client = site[site.index(where):]
             client = client[:client.index("}")]
             self.assertIn("allow all;", client)
