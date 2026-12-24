@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.230.0 — PCs at home reach the nodes over the LAN
+
+- **PCs at home (mesh 0.7.0):** a managed PC on its site's LAN reaches the nodes there directly over the LAN, encrypted, at the same VPN addresses. Only its own address comes in, and it goes to the node itself only. Needs kiwi-server 2.425.0, which names the PCs to the nodes.
+
 ## 0.229.1 — A PC's own tunnel leaves a gateway node straight
 
 - **A gateway node and a PC with a VPN of its own (gateway 1.3.3):** the PC's tunnel to a master goes straight out through the LAN's router again. Beside the mesh app it went into the node's own tunnel, one inside the other: slower, and in a lab the PC reached no master from home.
