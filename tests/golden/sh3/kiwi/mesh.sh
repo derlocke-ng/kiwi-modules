@@ -441,7 +441,9 @@ N
         fi
         if [ -z "$can" ]; then      # the rule is not there, or went (kn-mesh.service stopped): nothing direct without it
             if ip link show "$SITE" >/dev/null 2>&1; then site_down; fi
-            echo "mesh: no direct connections: nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?). Its neighbours are reached through a master"
+            why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"
+            if [ -z "$own" ]; then why="this machine has no VPN address yet"; fi
+            echo "mesh: no direct connections: $why. Its neighbours are reached through a master"
             return 0
         fi
         if ! site_up; then

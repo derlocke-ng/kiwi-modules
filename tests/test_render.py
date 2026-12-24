@@ -3492,6 +3492,11 @@ trap 'test_clean' EXIT
         self.assertFalse([x for x in did if x.startswith("wg set") or "link add" in x], did)
         self.assertEqual(said.count("no direct connections: nothing keeps the VPN's addresses off this machine's other cards"), 1)
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
+        # no config of a master yet, so no VPN address: that is the reason it says, nothing about nft
+        did, said = self._watch(out, t, 3, {}, KIWI_MESH_EVERY="100", KIWI_MESH_DIR=os.path.join(t, "none"))
+        self.assertFalse([x for x in did if x.startswith("wg set") or "link add" in x], did)
+        self.assertIn("no direct connections: this machine has no VPN address yet. Its neighbours", said)
+        self.assertNotIn("is nft installed?", said)
         # the rule goes while a direct connection is up (kn-mesh.service stopped): the interface goes with it, at the next look
         with open(os.path.join(t, "at.2"), "w") as fh:
             fh.write('#!/bin/sh\n: > "$T/norule"\n')
