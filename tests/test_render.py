@@ -7655,6 +7655,22 @@ class TestAccess(unittest.TestCase):
         self.assertEqual(mine[0], "iptables -I INPUT 1 -p tcp --dport 51826 -j DROP")
         self.assertEqual([x for x in mine[1:] if " -i wg0 -s 10.8.0.0/" not in x], [])
         self.assertIn("( until bash /etc/wireguard/home.sh; do sleep 5; done )", start)
+        self.assertNotIn("51827", start)
+        self.assertIn(" port=51826 link=\n", read(out, "km-vpn-server/home.sh"))
+        # with another master in use: a ticket also over the link, on a port of its own, and the way there from here, whatever a group may reach
+        m["master"]["vpn-server"].update(other_master=self.OTHER, other_master_psk="D" * 42 + "A=")
+        out = self.render("gate-home-two", m)
+        start = read(out, "km-vpn-server/start.sh").splitlines()
+        self.assertIn(" port=51826 link=51827\n", read(out, "km-vpn-server/home.sh"))
+        self.assertNotIn("51827", read(out, "docker-compose.yml"))
+        link = [x for x in start if "51827" in x]
+        self.assertRegex(link[0], r"^iptables -t nat -A PREROUTING -i wg-masters -s 10\.8\.0\.0/\d+ -d 10\.8\.0\.1 -p tcp --dport 51826 -j DNAT --to-destination 10\.8\.0\.1:51827$")
+        self.assertEqual(link[1], "iptables -I INPUT 1 -p tcp --dport 51827 -j DROP")
+        self.assertEqual([x for x in link[2:] if " -i wg-masters -s 10.8.0.0/" not in x or " --ctstate DNAT " not in x], [])
+        self.assertEqual([x for x in start if "--dport 51826" in x and "-i wg-masters" in x and " DNAT " not in x], [])
+        on = ["iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d 10.8.0.2 -p " + x for x in ("tcp --dport 51826 -j ACCEPT", "icmp --icmp-type echo-request -j ACCEPT")]
+        self.assertEqual([x for x in start if x.startswith("iptables -A KIWI_MASTERS -i wg0 ")], on)
+        self.assertGreater(start.index(on[0]), max(i for i, x in enumerate(start) if x.startswith("iptables -A KIWI_MASTERS") and x.endswith("-j DROP")))
 
     def test_two_masters_in_use_have_a_link(self):
         """docs/design/two-masters.md (kiwi-server): with another master in use the VPN server has wg-masters beside wg0, its
