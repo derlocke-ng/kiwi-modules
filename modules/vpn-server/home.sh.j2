@@ -116,7 +116,7 @@ take() {
     [[ $node =~ $ip_re && $pc =~ $ip_re && $until =~ ^[1-9][0-9]{9}$ && $sig =~ ^[0-9a-f]{64}$ && -z $rest
         && ${#nodes} -le 512 && $nodes =~ ^[0-9.]+(,[0-9.]+)*$ ]] || { echo "no form"; return; }
     read -r _ key 2>/dev/null < <(grep '^key ' "$keyfile" 2>/dev/null)
-    [[ $key =~ ^[0-9a-f]{64}$ ]] && [ "$(hmac "$key" "$(printf 'kiwi-home\n%s\n%s\n%s\n%s' "$me" "$pc" "$until" "$nodes")")" = "$sig" ] || { echo "no signature"; return; }
+    [[ $key =~ ^[A-Za-z0-9]{64}$ ]] && [ "$(hmac "$key" "$(printf 'kiwi-home\n%s\n%s\n%s\n%s' "$me" "$pc" "$until" "$nodes")")" = "$sig" ] || { echo "no signature"; return; }
     wall=$EPOCHSECONDS
     (( until > wall )) || { echo "no old"; return; }
     (( until <= wall + LIFE )) || until=$(( wall + LIFE ))
