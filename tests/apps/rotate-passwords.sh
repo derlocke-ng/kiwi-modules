@@ -118,6 +118,8 @@ cloud() { # Nextcloud installed with SQLite in the image AIO runs; Talk's settin
     is "the TURN secret's command runs" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "Talk has it, and the server entered by hand stays" yes turn "$NEW"
     is "the signaling secret's command runs" yes rotate cloud cloud signaling_secret "$OLD" "$NEW"; is "Talk has it" yes signal "$NEW"
     is "twice is harmless" yes rotate cloud cloud turn_secret "$OLD" "$NEW"; is "and it stays" yes turn "$NEW"
+    is "a TURN secret that is neither is said" yes theirs cloud cloud turn_secret "$OWN" "$OLD"; is "and it stays" yes turn "$NEW"
+    is "a signaling secret that is neither is said" yes theirs cloud cloud signaling_secret "$OWN" "$OLD"; is "and it stays" yes signal "$NEW"
     occ config:system:set dbpassword --value "$OLD" >/dev/null          # (a line that an installation with PostgreSQL has)
     for _ in 1 2; do is "config.php takes the database's password" yes rotate cloud cloud database_password "$OLD" "$NEW" 0; done
     is "and has it" yes podman exec -e P="$NEW" "$pod-cloud" php -r 'include "/var/www/html/config/config.php"; exit($CONFIG["dbpassword"] === getenv("P") ? 0 : 1);'
