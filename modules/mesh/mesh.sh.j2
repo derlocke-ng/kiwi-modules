@@ -31,8 +31,11 @@ TABLES="main{{ ' 128' if gateway else '' }}"
 # reach who asked at all. Each packet that comes in through a master marks its connection with that master (a part of
 # the connection's mark of its own); what this machine and its containers send on a marked connection looks first in
 # that master's table, which holds the VPN subnet while that master answers, and the neighbours' direct routes.
-declare -A WAY=([a]=151 [b]=152 [pc]=153) MARK=([a]=0x00a10000 [b]=0x00b10000 [pc]=0x00c10000)
+declare -A WAY=([a]=151 [b]=152 [pc]=153 [out]=154) MARK=([a]=0x00a10000 [b]=0x00b10000 [pc]=0x00c10000 [out]=0x00d10000)
 MARKS=0x00ff0000
+# A gateway node carries the PCs that are at home (kiwi-server docs/design/pc-at-home.md): what they send into the VPN looks in table
+# 154 (out), which knows the masters only, and what they send to the Internet in the LAN's table 128
+CARRIES={{ '1' if gateway else '' }}
 # Where the first master answers, then each of its standby masters: address:WireGuard port:SSH port. A standby master has
 # its master's WireGuard key and VPN address (kiwi-server docs/design/standby.md). Which one the tunnel goes to now is
 # kept across a restart: the master may still be away then
@@ -326,34 +329,115 @@ N
     # given that address again (a PC reaches the second master's range alone through it). Its line counts for an hour
     # after the control node last said it (the machine's agent touches the file): a PC that was removed is out by then,
     # also while the control node cannot be reached.
-    declare -A n_line=() n_pub=() n_vpn=() n_miss=() n_direct=() n_pc=() n_rx=() n_heard=()
+    # On a gateway node every PC of the network is a peer, and its line goes on: `full` or `split`, and the nodes at this site that take
+    # the PC's address from here (`-`: none). Such a node has the gateway node's line with the PCs' addresses at its end (n_from). The
+    # lines `-A ...` say what the PCs' groups may reach: the masters' own rules (home_rules). Without them no PC is carried.
+    declare -A n_line=() n_pub=() n_vpn=() n_miss=() n_direct=() n_pc=() n_rx=() n_heard=() n_from=() n_full=() n_lan=()
     PC_LIFE=${KIWI_MESH_PC_LIFE:-3600} PC_QUIET=${KIWI_MESH_PC_QUIET:-60}
     key_re='^[A-Za-z0-9+/]{43}=$'; near_sum=''; pc_on=''
     site_down() {
         ip link delete "$SITE" 2>/dev/null || true; rm -f "$state"; pc_none
-        n_line=(); n_pub=(); n_vpn=(); n_miss=(); n_direct=(); n_pc=(); n_rx=(); n_heard=()
+        n_line=(); n_pub=(); n_vpn=(); n_miss=(); n_direct=(); n_pc=(); n_rx=(); n_heard=(); n_from=(); n_full=(); n_lan=()
     }
-    pc_rule() { for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "${WAY[pc]}" 2>/dev/null || break; done; }        # (the ones from before)
+    pc_rule() {     # (the ones from before)
+        local x; for x in 153 154 155; do for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "$x" 2>/dev/null || break; done; done
+    }
+    home_rules() {  # what the PCs' groups may reach, from the file's lines `-A ...` (kiwi-server took them from the master's own
+        # groups.rules): in a chain of its own, before this machine's address is given to a container. 1: not set, no PC then
+        local rules
+        rules=$(sed -n 's/^-A /-A KIWI_HOME /p' "$near" 2>/dev/null) || return 1
+        [ -n "$rules" ] && ! grep -qvE '^-A KIWI_HOME( [A-Za-z0-9./:,!_-]+)+$' <<<"$rules" || return 1
+        if [ "$rules" = "$home_had" ] && iptables -t mangle -C PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null; then return 0; fi
+        home_had=''
+        iptables-restore -w 5 --noflush 2>/dev/null <<<"$(printf '*mangle\n:KIWI_HOME - [0:0]\n%s\nCOMMIT' "$rules")" || return 1
+        iptables -w 5 -t mangle -C PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null || iptables -w 5 -t mangle -I PREROUTING 1 -i "$SITE" -j KIWI_HOME 2>/dev/null || return 1
+        home_had=$rules
+    }
+    home_had=''
+    gate_set() {    # SET ELEMENTS: whom the rule below lets through this machine (kiwi_mesh, the main run's table)
+        nft -f - 2>/dev/null <<<"flush set inet kiwi_mesh $1
+$( [ -z "$2" ] || echo "add element inet kiwi_mesh $1 { $2 }")"
+    }
+    pc_sets() {     # the sets of now, all at once: the PCs, those that come from a gateway node, the pairs of PC and node, full tunnels
+        local x y all='' from='' lan='' full=''
+        for x in "${!n_pc[@]}"; do
+            all+="${n_vpn[$x]}, "
+            [ "${n_full[$x]:-}" != full ] || full+="${n_vpn[$x]}, "
+            for y in ${n_lan[$x]//,/ }; do lan+="${n_vpn[$x]} . $y, "; done
+        done
+        for x in "${!n_from[@]}"; do for y in ${n_from[$x]//,/ }; do from+="$y, "; done; done
+        if [ "$all|$from|$lan|$full" = "$pc_said" ]; then return 0; fi
+        nft -f - 2>/dev/null <<N || return 1
+flush set inet kiwi_mesh_pc pcs
+flush set inet kiwi_mesh_pc from
+flush set inet kiwi_mesh_pc lan
+flush set inet kiwi_mesh_pc full
+$( [ -z "$all" ] || echo "add element inet kiwi_mesh_pc pcs { ${all%, } }"
+   [ -z "$from" ] || echo "add element inet kiwi_mesh_pc from { ${from%, } }"
+   [ -z "$lan" ] || echo "add element inet kiwi_mesh_pc lan { ${lan%, } }"
+   [ -z "$full" ] || echo "add element inet kiwi_mesh_pc full { ${full%, } }" )
+N
+        if [ -n "$CARRIES" ]; then gate_set pcs "${all%, }" && gate_set lan "${lan%, }" || return 1; fi
+        pc_said="$all|$from|$lan|$full"
+    }
+    pc_said=none
     pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went with it: ExecStopPost)
         [ -n "$pc_on" ] || return 0
-        pc_on=''
+        pc_on=''; pc_said=none; home_had=''
         nft delete table inet kiwi_mesh_pc 2>/dev/null || true
+        if [ -n "$CARRIES" ]; then
+            gate_set pcs '' || true; gate_set lan '' || true
+            iptables -w 5 -t mangle -D PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null || true
+            iptables -w 5 -t mangle -F KIWI_HOME 2>/dev/null || true
+        fi
         pc_rule
         ip route flush table "${WAY[pc]}" 2>/dev/null || true
     }
-    pc_table() {    # the PCs' own table: which PCs there are (pcs), and which were heard on kiwi-mesh-site last (here). What this
-        # machine, its containers and its LAN send to one of those leaves there. 1: it was not set, and there is no PC then
-        local x
+    pc_table() {    # the PCs' own table: which PCs there are (pcs: peers here; from: they come from the site's gateway node), and which were
+        # heard on kiwi-mesh-site last (here). What this machine, its containers and its LAN send to one of those leaves there. One
+        # that comes from the gateway node is here for three seconds after each packet: the way back through a master is right
+        # wherever it is, and nobody tells this machine that it left. 1: it was not set, and there is no PC then
+        local carry='' x
         [ -n "$pc_on" ] && nft list table inet kiwi_mesh_pc >/dev/null 2>&1 && return 0
+        if [ -n "$CARRIES" ]; then carry="
+    # What a PC sends on is passed on as it is: no connection is kept of it, so nothing translates it, and one that was opened elsewhere
+    # goes on. Into the VPN through the masters, to a node here that takes it from this one over the LAN; to the Internet as the LAN's,
+    # with a full tunnel. It never leaves by any other card: not into this LAN, not to a container
+    chain passes {
+        type filter hook prerouting priority raw + 1; policy accept;
+        iifname \"kiwi-mesh-*\" ip saddr @pcs ip daddr != $own notrack
+        iifname \"kiwi-mesh-*\" ip daddr @pcs ip saddr != $own notrack
+    }
+    chain on {
+        type filter hook prerouting priority mangle + 3; policy accept;
+        iifname { \"kiwi-mesh-a\", \"kiwi-mesh-b\" } ip daddr @pcs meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]} return
+        iifname != \"$SITE\" return
+        ip daddr @pcs ip daddr @here meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]} return
+        ip saddr != @pcs return
+        ip daddr $own return
+        ip saddr . ip daddr @lan return
+        meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[out]}
+    }
+    chain only {
+        type filter hook forward priority filter - 1; policy accept;
+        iifname != \"$SITE\" return
+        ct state != untracked return
+        ip saddr @pcs oifname != \"kiwi-mesh-*\" drop
+        ip saddr @pcs ip saddr != @full ip daddr != { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
+    }"; fi
         nft -f - 2>/dev/null <<N || return 1
 table inet kiwi_mesh_pc
 delete table inet kiwi_mesh_pc
 table inet kiwi_mesh_pc {
     set pcs { type ipv4_addr; }
-    set here { type ipv4_addr; size 1024; flags dynamic; }
+    set from { type ipv4_addr; }
+    set full { type ipv4_addr; }
+    set lan { type ipv4_addr . ipv4_addr; }
+    set here { type ipv4_addr; size 4096; flags dynamic,timeout; }
     chain came {
         type filter hook prerouting priority mangle + 2; policy accept;
         iifname "$SITE" ip saddr @pcs ip saddr != @here add @here { ip saddr }
+        iifname "$SITE" ip saddr @from update @here { ip saddr timeout 3s }
         iifname "kiwi-mesh-a" ip saddr @here delete @here { ip saddr }
         iifname "kiwi-mesh-b" ct state new ip saddr @here delete @here { ip saddr }
         iifname != "kiwi-mesh-*" ip daddr @here ct mark and $MARKS != ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
@@ -361,12 +445,15 @@ table inet kiwi_mesh_pc {
     chain goes {
         type route hook output priority mangle + 2; policy accept;
         ip daddr @here ct mark and $MARKS != ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
-    }
+    }$carry
 }
 N
-        pc_on=1; pc_rule
+        pc_on=1; pc_said=none; pc_rule
         ip rule add pref "${WAY[pc]}" fwmark "${MARK[pc]}/$MARKS" lookup "${WAY[pc]}" 2>/dev/null || { pc_none; return 1; }
-        for x in "${!n_pc[@]}"; do nft add element inet kiwi_mesh_pc pcs "{ ${n_vpn[$x]} }" 2>/dev/null || true; done
+        if [ -n "$CARRIES" ]; then      # (no route in either table: nowhere. The machine's own table leads out of its own line)
+            { ip rule add pref "${WAY[out]}" fwmark "${MARK[out]}/$MARKS" lookup "${WAY[out]}" && ip rule add pref 155 fwmark "${MARK[out]}/$MARKS" lookup 128; } 2>/dev/null || { pc_none; return 1; }
+        fi
+        pc_sets || { pc_none; return 1; }
     }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx
