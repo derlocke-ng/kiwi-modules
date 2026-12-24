@@ -3049,7 +3049,7 @@ trap 'test_clean' EXIT
         stubs = {"install": 'case "${@: -1}" in "$KIWI_MESH_NETWORKD"/*) cp "${@: -2:1}" "${@: -1}" ;; esac',
                  "wg": 'echo "$*" >> "$T/wg"', "timedatectl": "echo yes",
                  "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
-                 "nft": '[ "$1" != list ] || exit 0; n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
+                 "nft": '[ "$1" != list ] || exit 0; [ "$1" != delete ] || { echo "$*" >> "$T/nft.deleted"; exit 0; }; n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
         stubs.update(stand or {})
         gone, path = {k for k, v in stubs.items() if v is None}, os.environ["PATH"]
         if gone:        # (this computer may have them: a folder with links to all its other programs)
@@ -3222,6 +3222,8 @@ trap 'test_clean' EXIT
             "[Route]\nDestination=10.8.0.0/16\nPreferredSource=10.8.0.7\nTable=152\n"))
         # whoever sends as an address of the VPN on another card is dropped before anything looks at the packet
         self.assertIn('iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop', read(t, "nft.1"))
+        # no standby master here: what dropped one's address goes before the tunnel does
+        self.assertIn("delete table inet kiwi_mesh_left\n", read(t, "nft.deleted"))
         unit = read(out, "host-units/kn-mesh.service")
         self.assertIn("nft delete table inet kiwi_mesh 2>/dev/null;", unit)
         # started anew it keeps them: its ExecStop, run with a systemctl that says so and an nft that writes down what it is asked
