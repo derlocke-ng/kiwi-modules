@@ -4153,6 +4153,34 @@ class TestFederation(unittest.TestCase):
             gate = yaml.safe_load(f)["services"]
         self.assertNotIn("km-dns-up", gate)
 
+    def test_a_master_without_a_vpn_client_asks_over_tls(self):
+        """Its Pi-hole asked 1.1.1.1 in plain text: the hosting provider could read every name the network looks up (24 Dec 2026).
+        The resolver a node has in front, here with the fallbacks alone, in the VPN server's network where Pi-hole is."""
+        def master(name, **dns):
+            m = json.loads(json.dumps(MACHINES["gate"]))
+            m["master"].pop("vpn-client", None)
+            m["master"]["modules"] = ["vpn-server", "dns", "reverse-proxy"]
+            m["master"]["dns"] = dict(m["master"].get("dns") or {}, **dns)
+            out = self.render(name, m)
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                return out, yaml.safe_load(f)["services"]
+        out, svcs = master("gate-direct")
+        self.assertIn("FTLCONF_dns_upstreams=127.0.0.1#5335", svcs["km-pihole"]["environment"])
+        up = svcs["km-dns-up"]
+        self.assertEqual((up["network_mode"], up["depends_on"]), ("service:km-vpn-server", ["km-vpn-server"]))
+        core = read(out, "km-pihole/Corefile")
+        self.assertIn("    forward . tls://1.1.1.1 tls://1.0.0.1 {\n        tls_servername cloudflare-dns.com\n", core)
+        self.assertIn("bind 127.0.0.1", core)
+        self.assertNotIn("10.8.0.1", core)                              # (never itself)
+        self.assertTrue(core.startswith("# kiwi-server: behind Pi-hole"))
+        # in plain text only when asked so (a provider that blocks port 853); resolvers of one's own as they are written
+        for name, dns, asks in (("gate-direct-plain", {"fallback_tls_name": ""}, "1.1.1.1;1.0.0.1"),
+                                ("gate-direct-own", {"upstream_dns": "9.9.9.10"}, "9.9.9.10")):
+            out, svcs = master(name, **dns)
+            self.assertIn("FTLCONF_dns_upstreams=" + asks, svcs["km-pihole"]["environment"])
+            self.assertNotIn("km-dns-up", svcs)
+            self.assertFalse(os.path.exists(os.path.join(out, "km-pihole", "Corefile")))
+
     def test_a_nodes_pihole_asks_the_master_for_a_partners_names(self):
         m = json.loads(json.dumps(MACHINES["m1"]))
         m["node"]["dns"] = dict(m["node"]["dns"], partner_domains=["internal", m["domain"], ""])
