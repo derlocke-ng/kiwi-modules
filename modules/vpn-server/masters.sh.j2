@@ -79,7 +79,7 @@ tell() {        # for the other master: a number that grows with every look, who
         echo "at $1"
         for a in "${!here[@]}"; do if (( ${here[$a]} <= SLOW )) && [ -z "${via[$a]:-}" ]; then echo "$a ${here[$a]}"; fi; done
         # a PC that was at home and shook hands here since: the other master's peer for its node lets the address go (home.sh)
-        for a in "$home"/left/*; do if [ -e "$a" ] && read -r t < "$a" && (( $(now) - t < 3700 )); then echo "left ${a##*/} $(( $(now) - t ))"; else rm -f "$a"; fi; done
+        for a in "$home"/left/*; do if [ -e "$a" ] && read -r t < "$a" && (( EPOCHSECONDS - t < 3700 )); then echo "left ${a##*/} $t"; else rm -f "$a"; fi; done
         echo end
     } > "$run/heard.new" && mv -f "$run/heard.new" "$run/heard"
 }

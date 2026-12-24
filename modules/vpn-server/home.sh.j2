@@ -11,20 +11,19 @@
 # - In memory only: after a restart no address is at a node, and the PC, which notices, hands its ticket over again.
 #
 # home.sh: the service. home.sh take: one ticket, on stdin. home.sh again: wg0.conf was loaded, each address back to its node.
-# home.sh left ADDRESS SECONDS: the other master took this address back so long ago (masters.sh)
+# home.sh left ADDRESS TIME: the other master took this address back then (masters.sh)
 set -u
 me={{ server_ip }} port={{ home_port | int }}
 {% raw %}
 conf=/etc/wireguard/wg0.conf
 keyfile=/etc/wireguard/home.conf    # "key HEX": this master's key for tickets, and nobody's but the control node's
-run=/dev/shm/kiwi-home              # at/ADDRESS: "NODE UNTIL SINCE" (UNTIL in Unix time, SINCE of /proc/uptime); left/ADDRESS: SINCE
+run=/dev/shm/kiwi-home              # at/ADDRESS: "NODE UNTIL SINCE", SINCE its last ticket came; left/ADDRESS: when it left. All in Unix time
 LIFE=3600                           # no ticket holds longer, whatever it says
 WAIT=1                              # seconds the PC has to close its connection before its address moves
 umask 077
 mkdir -p "$run/at" "$run/left"
 ip_re='^(0|[1-9][0-9]{0,2})(\.(0|[1-9][0-9]{0,2})){3}$'; key_re='^[A-Za-z0-9+/]{43}=$'
 say() { echo "vpn-server: $*" > /proc/1/fd/1 2>/dev/null || echo "vpn-server: $*" >&2; }
-now() { local u; read -r u _ < /proc/uptime; echo "${u%.*}"; }
 
 # ---- what wg0 has -----------------------------------------------------------------------------------------------------------
 declare -A holder=() shook=()       # by address: the key that has it (as a /32); by key: its last handshake, 0 for none
@@ -111,7 +110,7 @@ from() {        # the address at the other end of stdin, as /proc/net/tcp writes
 }
 hex_of() { local -a o; IFS=. read -r -a o <<< "$1"; printf '%02X%02X%02X%02X\n' "${o[3]}" "${o[2]}" "${o[1]}" "${o[0]}"; }
 take() {
-    local node pc until nodes sig rest key='' t wall have='' had_until='' _
+    local node pc until nodes sig rest key='' wall have='' had_until='' _
     read -r -t 3 -n 1024 node pc until nodes sig rest || [ -n "$sig" ] || { echo "no form"; return; }
     sig=${sig%$'\r'}
     [[ $node =~ $ip_re && $pc =~ $ip_re && $until =~ ^[1-9][0-9]{9}$ && $sig =~ ^[0-9a-f]{64}$ && -z $rest
@@ -126,12 +125,11 @@ take() {
     locked
     look; read_keys; own_of "$pc"
     [ -n "${holder[$node]:-}" ] && [ -z "$(cat "$run/at/$node" 2>/dev/null)" ] && [ "${#OWN[@]}" != 0 ] || { echo "no node"; return; }
-    t=$(now)
     if [ -e "$run/at/$pc" ]; then       # it is at a node: this one came through that node, and makes it longer, nothing else
         read -r have had_until _ < "$run/at/$pc"
         [ "$have" = "$node" ] || { echo "no elsewhere"; return; }
         (( until > had_until )) || until=$had_until
-        keep "$pc" "$node" "$until" "$t"
+        keep "$pc" "$node" "$until"
         echo "ok $(( until - wall ))"
         return
     fi
@@ -141,9 +139,9 @@ take() {
     flock 9
     look; read_keys
     [ ! -e "$run/at/$pc" ] || return
-    if to_node "$pc" "$node"; then keep "$pc" "$node" "$until" "$(now)"; rm -f "$run/left/$pc"; say "$pc is at home: it comes through $node"; fi
+    if to_node "$pc" "$node"; then keep "$pc" "$node" "$until"; rm -f "$run/left/$pc"; say "$pc is at home: it comes through $node"; fi
 }
-keep() { echo "$2 $3 $4" > "$run/new.$$" && mv -f "$run/new.$$" "$run/at/$1"; }
+keep() { echo "$2 $3 $EPOCHSECONDS" > "$run/new.$$" && mv -f "$run/new.$$" "$run/at/$1"; }
 
 # ---- each look: is every address where it belongs ---------------------------------------------------------------------------------
 check() {       # (under the lock)
@@ -155,7 +153,7 @@ check() {       # (under the lock)
         own_of "$pc"; gone=''
         if [ "${#OWN[@]}" = 0 ]; then back "$pc" "" "is no peer any more: it is at no node"; continue; fi
         for k in "${OWN[@]}"; do if [ "${shook[$k]:-0}" != 0 ]; then gone=$k; fi; done
-        if [ -n "$gone" ]; then now > "$run/left/$pc"; back "$pc" "$gone" "has its own tunnel again"
+        if [ -n "$gone" ]; then echo "$EPOCHSECONDS" > "$run/left/$pc"; back "$pc" "$gone" "has its own tunnel again"
         elif (( until <= EPOCHSECONDS )); then back "$pc" "" "has no newer ticket: its own tunnel again"
         elif [ -z "${holder[$node]:-}" ]; then back "$pc" "" "is at $node, which is no peer any more: its own tunnel again"
         elif [ "${holder[$pc]:-}" != "${holder[$node]}" ]; then give "$pc" "${holder[$node]}"; fi     # (wg0.conf was loaded, or the node has another key)
@@ -165,9 +163,9 @@ case ${1:-} in
     take) take; exit 0 ;;
     again) locked; read_keys; check; exit 0 ;;
     left)       # the PC shook hands with the other master after it was last heard of here through the node: it is elsewhere
-        [[ ${2:-} =~ $ip_re && ${3:-} =~ ^[0-9]{1,6}$ ]] && [ -e "$run/at/$2" ] || exit 0
+        [[ ${2:-} =~ $ip_re && ${3:-} =~ ^[1-9][0-9]{9}$ ]] && [ -e "$run/at/$2" ] || exit 0
         locked; read -r _ _ since 2>/dev/null < "$run/at/$2" || exit 0
-        if (( $(now) - $3 > since + 2 )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
+        if (( $3 >= since )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
         exit 0 ;;
 esac
 old=''; read -r old _ 2>/dev/null < "$run/loop"
