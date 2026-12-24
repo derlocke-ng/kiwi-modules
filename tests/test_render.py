@@ -1950,7 +1950,7 @@ esac
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
                           for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore", "came_back", "over", "let_up"))
-        funcs += "\nkeep_down() { :; }"
+        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1992,7 +1992,8 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + "\nkeep_down() { :; }\nmine() { false; }"
+                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + \
+            "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
             prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
@@ -2462,9 +2463,64 @@ trap 'test_clean' EXIT
         self.assertIn('FREEZE[paperless]="kn-paperless-db"', script)
         # (and its pg_dumpall, made before the backup, in the same snapshot: kiwi/backup/dumps/<part>)
         self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db /home/user/docker/kiwi/backup/dumps/paperless:'
-                      '/source/home/user/docker/kiwi/backup/dumps/paperless"', script)
+                      '/source/home/user/docker/kiwi/backup/dumps/paperless '
+                      '/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless"', script)
         self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
+
+    def test_a_restore_knows_every_secret_an_app_keeps_in_its_data(self):
+        """An app restored from before a rotation: each setting with a `rotate:` command is set in it again, by that command."""
+        ms = modules.discover()
+        apps = {m.name: [s for s in m.settings if s.rotate == "exec"] for m in ms.modules.values()
+                if m.backup and not m.backup.get("no_restore") and any(s.rotate == "exec" for s in m.settings)}
+        self.assertLessEqual({"cloud", "immich", "paperless", "firefox-sync"}, set(apps))
+        node = {k: v for k, v in SH3["node"].items() if k != "preset"}
+        out = self.render("holds1", dict(SH3, node=dict(node, modules=["vpn-client", "reverse-proxy", *apps, "backup"], pub_iface="eth0",
+                                                        backup={"server": "https://backup.lychee.home"})))
+        script, given = read(out, "kiwi/backup.sh"), [x.split() for x in read(out, "kiwi/backup/secrets").splitlines()]
+        self.assertEqual({(m, k) for m, k, _v in given}, {(m, s.key) for m, ss in apps.items() for s in ss})
+        self.assertIn(("cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()),
+                      [(m, k, v.split(":")[1]) for m, k, v in given])
+        for module, ss in apps.items():
+            self.assertRegex(script, r'FROZEN\[%s\]=".*kiwi/backup/holds/%s' % (module, module))
+            for s in ss:
+                part = script.split('"%s %s")' % (module, s.key), 1)[1].split("\n            ;;\n", 1)[0]
+                self.assertEqual(part.count("            inside "), len(s.rotate_steps), s.key)
+                for step in s.rotate_steps:
+                    self.assertIn(shlex.quote(step["run"]), part)
+        for _m, _k, v in given:         # no value in the script
+            self.assertNotIn(base64.b64decode(v.split(":")[1]).decode(), script)
+        self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        unit = read(out, "host-units/kn-backup.service")
+        self.assertLess(unit.index("backup.sh set-secrets"), unit.index("backup.sh due"))
+
+    def test_the_sum_of_a_kept_secret(self):
+        """What goes into a backup for it: the same on every machine of the network and after a rotation, and another one for
+        another app, setting, value or network."""
+        class Network:
+            seed, before = b"A" * 32, None
+
+            def has_seed(self):
+                return True
+
+            def derive_secret(self, *parts, length=32):        # (the salt is pinned at a rotation)
+                return machine.derive_secret(self.before if self.before and parts == ("box", "salt") else self.seed, *parts, length=length)
+
+            def older_secrets(self, _host, _module, _key):
+                return ["newest", "v", "oldest", "newest"]
+        n = Network()
+        held = lambda host="fig", module="immich", key="db_password", value="v": modules.StackSpec(     # noqa: E731
+            "node", host, [], secrets=n).held(module, key, value)
+        got = held()
+        self.assertEqual([base64.b64decode(x.split(":")[1]).decode() for x in got], ["v", "newest", "oldest"])
+        self.assertEqual(len({x.split(":")[0] for x in got}), 3)
+        n.seed, n.before = b"B" * 32, n.seed
+        self.assertEqual(held(host="plum"), got)
+        n.before = None
+        for other in (held(), held(module="paperless"), held(key="admin_password"), held(value="w")):
+            self.assertNotEqual(other[0].split(":")[0], got[0].split(":")[0])
+        n.has_seed = lambda: False                          # (without a seed nothing keys them: a password could be guessed from one)
+        self.assertEqual((held(), modules.StackSpec("node", "fig", []).held("immich", "db_password", "v")), ([], []))
 
     def test_after_a_restore_nextcloud_scans_its_files(self):
         """Backlog 210 (kiwi-server, 18 Dec 2026): files uploaded while a backup ran are in its copy's folders but not in
@@ -2474,7 +2530,7 @@ trap 'test_clean' EXIT
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertIn('    stack_up || rc=1\n    for m in "${back[@]}"; do after_restore "$m"; done\n', script)
+        self.assertRegex(script, r'    stack_up \|\| rc=1\n(    .*\n){2}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
@@ -3559,10 +3615,13 @@ trap 'test_clean' EXIT
         self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', gw)    # the kill switch stays
         t = os.path.join(self.tmp, "gw2-run")
         log, said = self._run_gw(path, t, "start")
-        self.assertIn("ip rule add iif eth0 table 128\n", log)
+        self.assertIn("ip rule add pref 32710 iif eth0 table 128\n", log)
+        # by number, behind the way straight out for a LAN host's own tunnel to a master: without one the kernel put it in front, and
+        # a PC's tunnel went into this node's (24 Dec 2026)
+        self.assertIn("\nENDPOINT_PREF=32700\n", gw)
         # answers to what the machine's own containers opened: before table 128, and only to networks of this machine
-        replies = "ip rule add iif eth0 fwmark 0x4b000000/0xff000000 table main suppress_prefixlength 0\n"
-        self.assertGreater(log.index(replies), log.index("ip rule add iif eth0 table 128\n"))      # (added later: looked at first)
+        replies = "ip rule add pref 32705 iif eth0 fwmark 0x4b000000/0xff000000 table main suppress_prefixlength 0\n"
+        self.assertIn(replies, log)                                                              # (looked at first: the lower number)
         mark = "PREROUTING -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark 0x4b000000/0xff000000\n"
         self.assertIn("iptables -t mangle -C " + mark, log)
         self.assertIn("ip route replace table 128 10.8.0.0/16 dev kiwi-mesh-a proto static metric 10\n", log)
@@ -4235,6 +4294,34 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(self.render("gate-up", MACHINES["gate"]), "docker-compose.yml")) as f:
             gate = yaml.safe_load(f)["services"]
         self.assertNotIn("km-dns-up", gate)
+
+    def test_a_master_without_a_vpn_client_asks_over_tls(self):
+        """Its Pi-hole asked 1.1.1.1 in plain text: the hosting provider could read every name the network looks up (24 Dec 2026).
+        The resolver a node has in front, here with the fallbacks alone, in the VPN server's network where Pi-hole is."""
+        def master(name, **dns):
+            m = json.loads(json.dumps(MACHINES["gate"]))
+            m["master"].pop("vpn-client", None)
+            m["master"]["modules"] = ["vpn-server", "dns", "reverse-proxy"]
+            m["master"]["dns"] = dict(m["master"].get("dns") or {}, **dns)
+            out = self.render(name, m)
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                return out, yaml.safe_load(f)["services"]
+        out, svcs = master("gate-direct")
+        self.assertIn("FTLCONF_dns_upstreams=127.0.0.1#5335", svcs["km-pihole"]["environment"])
+        up = svcs["km-dns-up"]
+        self.assertEqual((up["network_mode"], up["depends_on"]), ("service:km-vpn-server", ["km-vpn-server"]))
+        core = read(out, "km-pihole/Corefile")
+        self.assertIn("    forward . tls://1.1.1.1 tls://1.0.0.1 {\n        tls_servername cloudflare-dns.com\n", core)
+        self.assertIn("bind 127.0.0.1", core)
+        self.assertNotIn("10.8.0.1", core)                              # (never itself)
+        self.assertTrue(core.startswith("# kiwi-server: behind Pi-hole"))
+        # in plain text only when asked so (a provider that blocks port 853); resolvers of one's own as they are written
+        for name, dns, asks in (("gate-direct-plain", {"fallback_tls_name": ""}, "1.1.1.1;1.0.0.1"),
+                                ("gate-direct-own", {"upstream_dns": "9.9.9.10"}, "9.9.9.10")):
+            out, svcs = master(name, **dns)
+            self.assertIn("FTLCONF_dns_upstreams=" + asks, svcs["km-pihole"]["environment"])
+            self.assertNotIn("km-dns-up", svcs)
+            self.assertFalse(os.path.exists(os.path.join(out, "km-pihole", "Corefile")))
 
     def test_a_nodes_pihole_asks_the_master_for_a_partners_names(self):
         m = json.loads(json.dumps(MACHINES["m1"]))
