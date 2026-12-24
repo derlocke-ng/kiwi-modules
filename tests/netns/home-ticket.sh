@@ -304,6 +304,36 @@ under "$(until_ok 8 at_peer a p)" 5 "and back at the PC's peer when it is over, 
 away; until_ok 5 at p ping -c 1 -W 1 10.8.0.1 >/dev/null; home g; until_ok 5 at_peer a g >/dev/null
 at a wg set wg0 peer "${P[p]}" remove; until_ok 3 at_peer a "" >/dev/null; is "$(who a)" "" "the PC is cut off at the first master: nobody has its address"
 is "$(others a | grep -c .)" "$(at a wg show wg0 peers | grep -c .)" "the others are peers as before"
+conf_of() {     # MASTER [NEXT-NODE NEXT-PC]: wg0.conf as kiwi-server writes it, with the next keys of g and of the PC while they are rotated
+    local n; printf '[Interface]\nPrivateKey = %s\nAddress = %s/24\nListenPort = 51820\nPostUp = bash /etc/wireguard/start.sh\nPostDown = true\n' "${K[$1]}" "${AT[$1]}"
+    for n in $PEERS; do
+        printf '\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n' "${P[$n]}" "${VPN[$n]}"
+        case $n in g) [ -z "${2:-}" ] || printf '\n# Next = %s %s %s/32\n[Peer]\nPublicKey = %s\n' "${P[g]}" "$2" "${VPN[g]}" "$2" ;; p) [ -z "${3:-}" ] || printf '\n# Next = %s %s %s/32\n[Peer]\nPublicKey = %s\n' "${P[p]}" "$3" "${VPN[p]}" "$3" ;; esac
+    done
+}
+echo "== 10 keys are rotated while the PC is at home"
+for m in a b; do conf_of $m > "$W/$m/wg/new" && mv "$W/$m/wg/new" "$W/$m/wg/wg0.conf"; done; sleep 12
+away; until_ok 10 at p ping -c 1 -W 1 10.8.0.1 >/dev/null; until_ok 10 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; until_ok 5 at_peer a g >/dev/null
+nk=$(wg genkey); np=$(wg pubkey <<<"$nk"); pk=$(wg genkey); pp=$(wg pubkey <<<"$pk")
+for m in a b; do conf_of $m "$np" "$pp" > "$W/$m/wg/new" && mv "$W/$m/wg/new" "$W/$m/wg/wg0.conf"; done
+under "$(until_ok 15 bash -c "nsenter --net=/run/netns/a wg show wg0 peers | grep -qF '$np'")" 13 "the next keys are known after, s"; sleep 3
+is "$(who a) $(at p ping -c 1 -W 1 10.8.0.1 >/dev/null 2>&1 && echo yes || echo no)" "g yes" "the address stays at the node"
+for m in a b; do at g wg set mesh-$m private-key <(echo "$nk"); done; P[g]=$np
+under "$(until_ok 20 at_peer a g)" 12 "the node takes its next key: the PC's address follows it after, s"
+under "$(until_ok 20 at p ping -c 1 -W 1 10.8.0.1)" 3 "and the PC is answered through it, s"
+for m in a b; do at p wg set vpn-$m private-key <(echo "$pk"); done; P[p]=$pp; away
+under "$(until_ok 10 at p ping -c 1 -W 1 10.8.0.1)" 5 "the PC leaves with its next key: its own tunnel after, s"; is "$(who a)" p "its address is at that key"
+echo "== 11 the PC leaves for a place that reaches the first master only"
+at g wg set site peer "$pp" allowed-ips 10.8.3.4/32; home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
+at p iptables-nft -I OUTPUT 1 -d "${PUB[b]}" -j DROP; away; until_ok 5 at p ping -c 1 -W 1 10.8.0.1 >/dev/null
+under "$(until_ok 20 at_peer b p)" 8 "the second one hears it from the first, and has the address back at the PC's own peer after, s"
+under "$(until_ok 40 at b ping -c 1 -W 1 10.8.3.4)" 25 "it reaches the PC through the first one after, s"
+at p iptables-nft -D OUTPUT -d "${PUB[b]}" -j DROP
+echo "== 12 the service is killed"
+loop() { local p; for p in $(ip netns pids a); do if tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^bash /etc/wireguard/home.sh $'; then echo "$p"; return; fi; done; }
+until_ok 20 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; until_ok 5 at_peer a g >/dev/null; kill -9 "$(loop)"; sleep 7
+is "$(who a) $(hand a g | cut -d' ' -f1)" "g ok" "the address stays at the node, and it takes a newer ticket"
+away; under "$(until_ok 5 at_peer a p)" 1.5 "it runs again: the PC leaves, and has its address after, s"
 [ "${1:-}" != show ] || for m in a b; do echo "---- $m"; at $m wg show wg0 allowed-ips; at $m ip route; cat "$W/$m/up.log" | tail -n 30; done
 [ "$bad" = 0 ] && echo "all as expected" || echo "NOT as expected"
 exit $bad
