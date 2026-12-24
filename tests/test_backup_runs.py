@@ -417,13 +417,29 @@ class BackupRuns(unittest.TestCase):
         for at in (self.tmp, home, home + "/photos"):                                   # above it, it, in it
             self.fstab("/dev/mapper/data %s auto nofail 0 2" % at.replace(" ", "\\040"))
             self.assertEqual(self.run_it("backup"), 1, self.said)
-            self.assertIn("the disk of %s is not mounted" % at, self.said)
+            self.assertIn("the disk of %s (/dev/mapper/data) is not mounted" % at, self.said)
             self.assertEqual(self.run_it("emptied", "paperless"), 0)                    # not what "emptied" is for
             self.assertEqual(self.run_it("backup"), 1, self.said)
         self.assertFalse([x for x in self.log() if x.startswith("stored paperless,bulk")][1:])
         self.fstab("/dev/mapper/data %s auto noauto 0 2" % home, "/dev/x %s-other auto nofail 0 2" % home, "/dev/y none swap sw 0 0")
         self.assertEqual(self.run_it("backup"), 0, self.said)                           # not meant to be there, or another's
         self.assertGreater(len(self.stored()), n)
+
+    def test_nothing_is_restored_where_the_disk_is_not_mounted(self):
+        """It would land on the system disk (backlog 251). The app is not touched, and the others come back."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.put("tuesday")
+        home = self.place(self.parts["BULK", "paperless"][0])
+        self.fstab("/dev/mapper/data %s auto nofail 0 2" % home)
+        self.assertEqual(self.run_it("restore", "paperless", "vault"), 1, self.said)
+        self.assertIn("paperless: the disk of %s (/dev/mapper/data) is not mounted" % home, self.said)
+        self.assertEqual((self.read("BULK", "paperless"), self.read("FROZEN", "paperless"), self.read("FROZEN", "vault")), ("tuesday", "tuesday", "monday"))
+        self.assertEqual((self.mark("not-back/paperless"), self.up("paperless")), (False, {"running"}))
+        self.assertFalse([x for x in self.log() if x.startswith("systemctl stop") and "paperless" in x], self.log())
+        self.fstab("/dev/mapper/data %s auto nofail 0 2" % home, mounted=[home])
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "monday")
 
     def test_a_folder_that_never_was_is_only_said(self):
         self.machine().put("monday")
