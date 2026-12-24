@@ -6218,6 +6218,31 @@ esac
         r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "fail2ban-own.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_the_networks_own_addresses_are_read_whole_ipv6_too(self):
+        """The rendered script's reading part, with a stand-in for the container runtime and every awk there is here."""
+        m = TestRender.public_hub(self)
+        m["master"] = dict(m["master"], modules=list(m["master"].get("modules") or
+                           ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"]) + ["fail2ban"])
+        m["dns_records"] = [["10.8.0.6", "m1.home"], ["10.8.0.25", "sh3.home"], ["10.8.0.9", "min.home"]]
+        with open(os.path.join(self.render("hub-f2b-own6", m), "kiwi", "fail2ban-own.sh")) as f:
+            sh = f.read()
+        ours = sh.split('machines=" ', 1)[1].split(' "', 1)[0].split()
+        self.assertGreater(len(ours), 2)
+        peers = [("203.0.113.7:51820", ours[0]), ("[2001:db8:1::7]:51820", ours[1]), ("(none)", ours[2]),
+                 ("198.51.100.10:51820", "192.0.2.10")]             # (the last one is a device, no machine)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "dump"), "w") as f:
+                f.write("private\tpublic\t51820\toff\n" + "".join("key\tpsk\t%s\t%s/32\t0\t0\t0\toff\n" % p for p in peers))
+            reading = "rt=runtime\nruntime() { cat %s; }\n" % shlex.quote(os.path.join(tmp, "dump")) \
+                + sh[sh.index('machines="'):sh.index("# the nodes it hands")] + 'echo "$now"\n'
+            for awk in ("awk", "gawk", "mawk", "busybox awk"):
+                if not shutil.which(awk.split()[0]):
+                    continue
+                with self.subTest(awk=awk):
+                    r = subprocess.run(["sh", "-c", ("" if awk == "awk" else 'awk() { %s "$@"; }\n' % awk) + reading],
+                                       capture_output=True, text=True, timeout=20)
+                    self.assertEqual((r.stdout.split(), r.stderr), (["2001:db8:1::7", "203.0.113.7"], ""))
+
     def test_a_public_node_bans_wrong_logins_in_nginx(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "git", "vault", "fail2ban"]
