@@ -476,7 +476,7 @@ for x in udp tcp; do        # (its published port, as podman and docker open one
 done
 at g iptables-nft -A FORWARD -i kb0 -j ACCEPT
 for n in a b; do at $n python3 "$W/dns.py" $n 10.8.254.53 & done; at d python3 "$W/dns.py" node 0.0.0.0 & D=$!
-is "$(names m)" "a a " "away, the first master answers it"
+under "$(until_ok 10 named m a)" 5 "away, the first master answers it after (this test's DNS servers just start), s"
 card home m; until_ok 10 echo_of m 10.8.0.1 >/dev/null; phone_home g; until_ok 5 echo_of m 10.8.0.1 >/dev/null; home w g; until_ok 5 echo_of w 10.8.0.1 >/dev/null
 under "$(until_ok 20 named m node)" 14 "the node's own DNS server answers the phone in its narrow group, by UDP and TCP, after, s"
 is "$(names w)" "node node " "and the PC in the wide one"
