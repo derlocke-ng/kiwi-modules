@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **A gateway node and a PC with a VPN of its own (gateway 1.3.3):** the PC's tunnel to a master goes straight out through the LAN's router again. Beside the mesh app it went into the node's own tunnel, one inside the other: slower, and in a lab the PC reached no master from home.
+
 ## 0.229.0 — DNS over TLS on every master; a restored app gets the secrets in force
 
 - **A restored app gets the service secrets in force (backup 1.7.0):** also when its backup is older than the last *Rotate service secrets*. After a restore of one app, of a whole machine, and of an app that moved. A backup holds none of these secrets, only a sum. Needs kiwi-server 2.424.0.
