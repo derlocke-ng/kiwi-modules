@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.231.0 — A PC at home through its site's gateway node
+
+- **PC at home (vpn-server 1.16.0, mesh 0.8.0, gateway 1.4.0):** a PC that is at home keeps its one VPN address, and its site's gateway node is the other end of its VPN there. The PC shows the masters a ticket the control node signed; away from home they are the other end again. Its traffic keeps the group rules it has at the masters. Needs kiwi-server 2.427.0; without its key nothing changes.
+
 ## 0.230.1 — The VPN on Fedora CoreOS and uCore
 
 - **Fedora CoreOS and uCore (mesh 0.7.1):** a node on a system without systemd-networkd gets its VPN: the mesh app sets up its interfaces itself there.
