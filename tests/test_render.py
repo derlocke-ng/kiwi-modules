@@ -3464,7 +3464,7 @@ trap 'test_clean' EXIT
                 with open(os.path.join(t, "plan." + ip), "w") as f:
                     f.write("".join(x + "\n" for x in states))
             did, said = self._watch(out, t, looks, {}, KIWI_MESH_EVERY="100")
-            return [re.search(r" dev kiwi-mesh-([ab]) ", x).group(1) for x in did if x.startswith("ip route replace %s/32 " % address)]
+            return [re.search(r" dev kiwi-mesh-([ab]) ", x).group(1) for x in did if x.startswith("ip route replace table main %s/32 " % address)]
         self.assertEqual(ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.2")[-2:], ["a", "b"])
         self.assertNotIn("b", ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.1"))
         self.assertEqual(ways(["gone"], ["here"], 5, "10.8.0.1")[-1], "b")
@@ -6218,6 +6218,31 @@ esac
         r = subprocess.run(["sh", "-n", os.path.join(out, "kiwi", "fail2ban-own.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_the_networks_own_addresses_are_read_whole_ipv6_too(self):
+        """The rendered script's reading part, with a stand-in for the container runtime and every awk there is here."""
+        m = TestRender.public_hub(self)
+        m["master"] = dict(m["master"], modules=list(m["master"].get("modules") or
+                           ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"]) + ["fail2ban"])
+        m["dns_records"] = [["10.8.0.6", "m1.home"], ["10.8.0.25", "sh3.home"], ["10.8.0.9", "min.home"]]
+        with open(os.path.join(self.render("hub-f2b-own6", m), "kiwi", "fail2ban-own.sh")) as f:
+            sh = f.read()
+        ours = sh.split('machines=" ', 1)[1].split(' "', 1)[0].split()
+        self.assertGreater(len(ours), 2)
+        peers = [("203.0.113.7:51820", ours[0]), ("[2001:db8:1::7]:51820", ours[1]), ("(none)", ours[2]),
+                 ("198.51.100.10:51820", "192.0.2.10")]             # (the last one is a device, no machine)
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "dump"), "w") as f:
+                f.write("private\tpublic\t51820\toff\n" + "".join("key\tpsk\t%s\t%s/32\t0\t0\t0\toff\n" % p for p in peers))
+            reading = "rt=runtime\nruntime() { cat %s; }\n" % shlex.quote(os.path.join(tmp, "dump")) \
+                + sh[sh.index('machines="'):sh.index("# the nodes it hands")] + 'echo "$now"\n'
+            for awk in ("awk", "gawk", "mawk", "busybox awk"):
+                if not shutil.which(awk.split()[0]):
+                    continue
+                with self.subTest(awk=awk):
+                    r = subprocess.run(["sh", "-c", ("" if awk == "awk" else 'awk() { %s "$@"; }\n' % awk) + reading],
+                                       capture_output=True, text=True, timeout=20)
+                    self.assertEqual((r.stdout.split(), r.stderr), (["2001:db8:1::7", "203.0.113.7"], ""))
+
     def test_a_public_node_bans_wrong_logins_in_nginx(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "git", "vault", "fail2ban"]
@@ -7752,6 +7777,27 @@ class TestAccess(unittest.TestCase):
         start = read(self.render("gate-notor", m), "km-vpn-server/start.sh")
         self.assertNotIn("--dport 9150", start)
         self.assertNotIn("--dport 9050", start)
+
+    def test_a_master_is_reached_through_one_tunnel_also_after_networkd_added_its_own_route(self):
+        """mesh.sh's one_way with the kernel's routes, in a network of its own: `ip route replace` refuses with "File exists" when
+        the wanted route stands behind the one to replace, and the wrong one stayed for good (kiwi2, 24 Dec 2026)."""
+        for tool in ("unshare", "ip"):
+            if shutil.which(tool) is None:
+                self.skipTest("no %s here" % tool)
+        if subprocess.run(["unshare", "-rn", "ip", "link", "add", "d0", "type", "dummy"], capture_output=True).returncode != 0:
+            self.skipTest("no network namespace for a user here")
+        with open(os.path.join(ROOT, "modules", "mesh", "mesh.sh.j2")) as f:
+            one_way = re.search(r"^    one_way\(\) \{.*?^    \}$", f.read(), re.S | re.M)[0]
+        r = subprocess.run(["unshare", "-rn", "bash", "-euc", one_way + """
+            for x in a b; do ip link add kiwi-mesh-$x type dummy; ip link set kiwi-mesh-$x up; ip addr add 10.10.0.5/32 dev kiwi-mesh-$x; done
+            said() { ip route show 10.10.0.10 | awk '{printf "%s ", $3}'; echo; }
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            one_way main 10.10.0.10/32 a src 10.10.0.5; said            # (its master does not answer: through the other one)
+            ip route append 10.10.0.10/32 dev kiwi-mesh-b proto static src 10.10.0.5; said      # (systemd-networkd)
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            """], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.splitlines(), ["kiwi-mesh-b ", "kiwi-mesh-a ", "kiwi-mesh-a kiwi-mesh-b ", "kiwi-mesh-b ", "kiwi-mesh-b "], r.stderr)
 
     def test_the_masters_rules_hold_in_a_network_namespace(self):
         """The rendered INPUT rules loaded into a throwaway network namespace (inside a user namespace: no root,
