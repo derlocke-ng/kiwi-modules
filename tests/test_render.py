@@ -3811,7 +3811,7 @@ trap 'test_clean' EXIT
             threading.Thread(target=serve, args=(s,), daemon=True).start()
             self.addCleanup(s.close)
         write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
-        nft = ('case $1 in list) exit 0 ;; -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; '
+        nft = ('case $1 in list|add) exit 0 ;; -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; '
                '*) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"')
 
         def watch(looks):
