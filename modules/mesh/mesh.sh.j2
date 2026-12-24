@@ -194,9 +194,9 @@ N
     route_to() {    # LETTER on|off|aside: in the machine's tables, and in the master's own (what came through it is answered
         # there). aside: in its own only
         local t
-        for t in $TABLES ${WAY[$1]}; do
+        for t in $TABLES ${CARRIES:+${WAY[out]}} ${WAY[$1]}; do
             if [ "$2" = off ] || { [ "$2" = aside ] && [ "$t" != "${WAY[$1]}" ]; }; then ip route del table "$t" "$subnet" dev "kiwi-mesh-$1" 2>/dev/null || true
-            elif [ "$t" = 128 ]; then ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true
+            elif [ "$t" = 128 ] || [ "$t" = "${WAY[out]}" ]; then ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static metric "${METRIC[$1]}" 2>/dev/null || true
             else ip route replace table "$t" "$subnet" dev "kiwi-mesh-$1" proto static src "$own" metric "${METRIC[$1]}" 2>/dev/null || true; fi
         done
     }
@@ -205,6 +205,7 @@ N
     declare -A by=([a]=a [b]=b)
     master_by() {   # LETTER LETTER: the first one's own address goes through the second one's tunnel
         if ip route replace "${MASTER[$1]}/32" dev "kiwi-mesh-$2" proto static src "$own" 2>/dev/null; then by[$1]=$2; fi
+        [ -z "$CARRIES" ] || ip route replace table "${WAY[out]}" "${MASTER[$1]}/32" dev "kiwi-mesh-$2" proto static 2>/dev/null || true
     }
     # ---- where the masters are -----------------------------------------------------------------------------------------
     # A finding lies in its file of $looks until it is read; an empty file is none
@@ -359,11 +360,11 @@ N
 $( [ -z "$2" ] || echo "add element inet kiwi_mesh $1 { $2 }")"
     }
     pc_sets() {     # the sets of now, all at once: the PCs, those that come from a gateway node, the pairs of PC and node, full tunnels
-        local x y all='' from='' lan='' full=''
+        local x y all='' from='' lan='' full='' answers=''
         for x in "${!n_pc[@]}"; do
             all+="${n_vpn[$x]}, "
             [ "${n_full[$x]:-}" != full ] || full+="${n_vpn[$x]}, "
-            for y in ${n_lan[$x]//,/ }; do lan+="${n_vpn[$x]} . $y, "; done
+            for y in ${n_lan[$x]//,/ }; do lan+="${n_vpn[$x]} . $y, "; answers+="$y . ${n_vpn[$x]}, "; done
         done
         for x in "${!n_from[@]}"; do for y in ${n_from[$x]//,/ }; do from+="$y, "; done; done
         if [ "$all|$from|$lan|$full" = "$pc_said" ]; then return 0; fi
@@ -377,7 +378,7 @@ $( [ -z "$all" ] || echo "add element inet kiwi_mesh_pc pcs { ${all%, } }"
    [ -z "$lan" ] || echo "add element inet kiwi_mesh_pc lan { ${lan%, } }"
    [ -z "$full" ] || echo "add element inet kiwi_mesh_pc full { ${full%, } }" )
 N
-        if [ -n "$CARRIES" ]; then gate_set pcs "${all%, }" && gate_set lan "${lan%, }" || return 1; fi
+        if [ -n "$CARRIES" ]; then gate_set pcs "${all%, }" && gate_set back "${answers%, }" || return 1; fi
         pc_said="$all|$from|$lan|$full"
     }
     pc_said=none
@@ -386,7 +387,7 @@ N
         pc_on=''; pc_said=none; home_had=''
         nft delete table inet kiwi_mesh_pc 2>/dev/null || true
         if [ -n "$CARRIES" ]; then
-            gate_set pcs '' || true; gate_set lan '' || true
+            gate_set pcs '' || true; gate_set back '' || true
             iptables -w 5 -t mangle -D PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null || true
             iptables -w 5 -t mangle -F KIWI_HOME 2>/dev/null || true
         fi
@@ -473,8 +474,12 @@ N
         # with the one that lets a peer there reach this machine's own address alone: the main run sets it, but not
         # while the machine had no address yet, so it is looked for and set here
         [ -n "$DIRECT" ] && [ -n "$own" ] && command -v nft >/dev/null 2>&1 || return 1
-        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "iifname \"$SITE\" ip daddr != $own drop" && return 0
-        nft add rule inet kiwi_mesh in iifname "\"$SITE\"" ip daddr != "$own" drop 2>/dev/null
+        local rule="iifname \"$SITE\" ip daddr != $own drop"
+        [ -z "$CARRIES" ] || rule="iifname \"$SITE\" ip daddr != $own ip saddr != @pcs ip saddr . ip daddr != @back drop"
+        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "$rule" && return 0
+        [ -z "$CARRIES" ] || nft -f - 2>/dev/null <<<"add set inet kiwi_mesh pcs { type ipv4_addr; }
+add set inet kiwi_mesh back { type ipv4_addr . ipv4_addr; }" || return 1
+        nft -f - 2>/dev/null <<<"add rule inet kiwi_mesh in $rule"
     }
     own_key() { cat "$net/kiwi-mesh-a.key" 2>/dev/null || cat "$net/kiwi-mesh-b.key" 2>/dev/null || true; }     # this machine's WireGuard key
     site_mtu=1280; why=''; keyed=''; key_now=''
@@ -517,14 +522,13 @@ N
     gone() {        # NAME: no peer any more
         if [ -n "${n_pc[$1]:-}" ]; then
             nft "delete element inet kiwi_mesh_pc here { ${n_vpn[$1]} }" 2>/dev/null || true
-            nft "delete element inet kiwi_mesh_pc pcs { ${n_vpn[$1]} }" 2>/dev/null || true
             ip route del table "${WAY[pc]}" "${n_vpn[$1]}/32" 2>/dev/null || true
         else way "$1" master; fi
         wg set "$SITE" peer "${n_pub[$1]}" remove 2>/dev/null || true
-        unset "n_line[$1]" "n_pub[$1]" "n_vpn[$1]" "n_miss[$1]" "n_direct[$1]" "n_pc[$1]" "n_rx[$1]" "n_heard[$1]"
+        unset "n_line[$1]" "n_pub[$1]" "n_vpn[$1]" "n_miss[$1]" "n_direct[$1]" "n_pc[$1]" "n_rx[$1]" "n_heard[$1]" "n_from[$1]" "n_full[$1]" "n_lan[$1]"
     }
     neighbours() {  # the file as it is now
-        local name pub psk vpn lan rest line sum same pc
+        local name pub psk vpn lan rest line sum same pc full more x ok carry=''
         local -A seen=()
         sum=none
         if [ -n "$DIRECT" ] && [ -s "$near" ]; then sum=$(sha256sum < "$near" 2>/dev/null) || sum=none; fi
@@ -544,24 +548,34 @@ N
             echo "mesh: no direct connections: $why. Its neighbours are reached through a master"
             return 0
         fi
-        while read -r name pub psk vpn lan rest; do
-            case $name in ''|'#'*) continue ;; esac
-            if ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && $pub =~ $key_re && $psk =~ $key_re && -z $rest
+        if [ -n "$CARRIES" ] && [ "${pcs_count:-0}" = 1 ]; then
+            if home_rules; then carry=1; elif grep -q ' - ' "$near"; then echo "mesh: what the PCs at home may reach is not known or was not set: none comes through this machine"; fi
+        fi
+        while read -r name pub psk vpn lan full more rest; do
+            case $name in ''|'#'*|-A) continue ;; esac
+            # NAME KEY KEY VPN-ADDRESS LAN-ADDRESS:PORT [the PCs that come from this gateway node], or a PC on a gateway node:
+            # NAME KEY KEY VPN-ADDRESS - full|split [the nodes here that take it from this one]
+            if [ "$lan" != - ]; then rest=$more$rest; more=$full; full=''; fi
+            if [ "$more" = - ]; then more=''; fi
+            ok=1; case ${full:-none} in full|split|none) ;; *) ok='' ;; esac
+            for x in ${more//,/ }; do if ! [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || ! inside "$x" "$subnet" || [ "$x" = "$own" ] || [ "$x" = "$vpn" ] || [ "$x" = "${MASTER[a]}" ] || [ "$x" = "${MASTER[b]}" ]; then ok=''; fi; done
+            if [ -z "$ok" ] || ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ && $pub =~ $key_re && $psk =~ $key_re && -z $rest
                     && $vpn =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ && $lan =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}:[0-9]{1,5}|-)$ ]] \
                     || ! inside "$vpn" "$subnet" || [ "$vpn" = "$own" ] || [ "$vpn" = "${MASTER[a]}" ] || [ "$vpn" = "${MASTER[b]}" ] \
                     || [ -n "${seen[$name]:-}" ]; then
                 echo "mesh: a line of $near is not a neighbour: left out (${name:0:40})"; continue
             fi
-            pc=''; if [ "$lan" = - ]; then pc=1; [ "${pcs_count:-0}" = 1 ] || continue; fi
-            seen[$name]=1; line="$name $pub $psk $vpn $lan"
+            pc=''; if [ "$lan" = - ]; then pc=1; [ "${pcs_count:-0}" = 1 ] || continue; [ -z "$CARRIES" ] || [ -n "$carry" ] || continue
+            elif [ "${pcs_count:-0}" != 1 ]; then more=''; fi
+            if [ -n "$pc" ]; then n_full[$name]=$full; n_lan[$name]=$more; fi
+            seen[$name]=1; line="$name $pub $psk $vpn ${pc:+$lan}${pc:-$more $lan}"
             [ "${n_line[$name]:-}" != "$line" ] || continue
             same=''
             if [ -n "${n_line[$name]:-}" ]; then        # another key or VPN address: the peer it was goes first
                 if [ "${n_pub[$name]}" = "$pub" ] && [ "${n_vpn[$name]}" = "$vpn" ] && [ "${n_pc[$name]:-}" = "$pc" ]; then same=${n_line[$name]##* }; else gone "$name"; fi
             fi
             if [ -n "$pc" ]; then           # a PC at home: for its one address, and nobody looks for it
-                if pc_table && nft "add element inet kiwi_mesh_pc pcs { $vpn }" 2>/dev/null \
-                        && ip route replace table "${WAY[pc]}" "$vpn/32" dev "$SITE" proto static src "$own" 2>/dev/null \
+                if pc_table && ip route replace table "${WAY[pc]}" "$vpn/32" dev "$SITE" proto static src "$own" 2>/dev/null \
                         && wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32" 2>/dev/null; then
                     n_pc[$name]=1; n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn
                 else
@@ -573,10 +587,13 @@ N
             # (the endpoint only when it is another than the one named before: WireGuard follows a neighbour's new
             # address itself, and the one in the file is from its last report)
             # shellcheck disable=SC2046
-            if wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32,$(check_of "$vpn")/128" \
+            x=''; for ok in ${more//,/ }; do x+=",$ok/32"; done
+            if [ -n "$more" ] && ! pc_table; then x=''; more=''; fi
+            if wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32,$(check_of "$vpn")/128$x" \
                     $( [ "$same" = "$lan" ] || echo "endpoint $lan" ) 2>/dev/null; then
                 if [ -z "$same" ]; then n_miss[$name]=0; n_direct[$name]=0; fi
-                n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn
+                n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn; n_from[$name]=$more
+                for ok in ${more//,/ }; do ip route replace table "${WAY[pc]}" "$ok/32" dev "$SITE" proto static src "$own" 2>/dev/null || true; done
             else
                 if [ -n "$same" ]; then gone "$name"; fi
                 echo "mesh: $name could not be made a peer of $SITE: reached through a master"
@@ -585,7 +602,7 @@ N
         for name in "${!n_line[@]}"; do
             if [ -z "${seen[$name]:-}" ]; then gone "$name"; echo "mesh: $name is no neighbour any more"; fi
         done
-        if [ -z "${!n_line[*]}" ]; then site_down; fi
+        if [ -z "${!n_line[*]}" ]; then site_down; elif [ -n "$pc_on" ]; then pc_sets || pc_none; fi
     }
     says() {        # for kiwi-server, which reads this file with each look at the machine:
         # - "away ADDRESS SINCE": a master that does not answer here while the other one does
@@ -624,7 +641,9 @@ N
         if (( tick % every == 0 )); then
             if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum)
             pcs_count=1; if [ -e "$near" ] && (( EPOCHSECONDS - $(stat -c %Y "$near" 2>/dev/null || echo 0) > PC_LIFE )); then pcs_count=0; fi
-            if [ -n "${!n_pc[*]}" ] && ! pc_table; then pcs_count=0; fi         # (somebody took the table away, and it does not come back)
+            if [ -n "$pc_on" ] && ! pc_table; then pcs_count=0; fi
+            if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
+         # (somebody took the table away, and it does not come back)
             pc_quiet
         fi
         neighbours
@@ -751,6 +770,10 @@ one() {     # LETTER
     # the Internet
     routes+=$(printf '\n[Route]\nDestination=%s\nTable=128\nMetric=%s' "$subnet" "${METRIC[$1]}")
     if [ "$1" = a ]; then routes+=$'\n[Route]\nDestination=0.0.0.0/0\nTable=128\nMetric=100'; fi
+    # and in the table of the PCs that come through here: the masters only, never a neighbour's direct route
+    routes+=$(printf '\n[Route]\nDestination=%s\nTable=%s\nMetric=%s' "$subnet" "${WAY[out]}" "${METRIC[$1]}")
+    if [ -n "${MASTER[$1]}" ]; then routes+=$(printf '\n[Route]\nDestination=%s/32\nTable=%s' "${MASTER[$1]}" "${WAY[out]}"); fi
+    if [ "$1" = b ] && [ -n "$phones" ]; then routes+=$(printf '\n[Route]\nDestination=%s\nTable=%s' "$phones" "${WAY[out]}"); fi
 {% endif %}
     local was=$changed; changed=0
     # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
@@ -840,12 +863,18 @@ else
 table inet kiwi_mesh
 delete table inet kiwi_mesh
 table inet kiwi_mesh {
+{% if gateway %}
+    set pcs { type ipv4_addr; }
+    set back { type ipv4_addr . ipv4_addr; }
+{% endif %}
     chain in {
         type filter hook prerouting priority raw; policy accept;
         iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
-        # Who is a peer here asks this machine and nothing behind it: not its containers' addresses, not its LAN, not another
-        # machine or PC. A master sends only what goes to this address too
-        $( [ -z "$own" ] || echo "iifname \"$SITE\" ip daddr != $own drop" )
+        # Who is a peer here asks this machine and nothing behind it: not its containers' addresses, not its LAN, not
+        # another machine or PC. A master sends only what goes to this address too{% if gateway %}. On a gateway node a PC at home does, and
+        # a node here that takes its address from this one answers it{% endif %}
+
+        $( [ -z "$own" ] || echo "iifname \"$SITE\" ip daddr != $own {{ 'ip saddr != @pcs ip saddr . ip daddr != @back ' if gateway else '' }}drop" )
     }
 }
 N
