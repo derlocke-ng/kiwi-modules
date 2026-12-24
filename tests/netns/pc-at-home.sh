@@ -496,10 +496,10 @@ newer() {       # NAMESPACE MASTER ADDRESS: a newer ticket to that master, asked
     x=${x:-none}; case $x in ok*) echo ok ;; *) echo "$x" ;; esac
 }
 at_node() { at "$1" wg show wg0 allowed-ips | awk -v k="${P[g]}" '$1 == k' | grep -c "[ 	]${VPN[$2]}/32"; }     # MASTER PC: 1: that master has its address at g
-own_way() {     # PC: as its agent does while the second master does not answer in its range through the node: by its own tunnel there, for that one address
-    local x
-    at $1 ip route replace 10.9.0.2/32 dev vpn-b src "${VPN[$1]}"; at $1 wg set vpn-b peer "${P[b]}" remove peer "${P[b]}" endpoint "${PUB[b]}:51820" allowed-ips 10.9.0.2/32
-    x=$(hand b g $1); at $1 wg set vpn-b peer "${P[b]}" remove peer "${P[b]}" endpoint "${PUB[b]}:51820" allowed-ips ""; at $1 ip route del 10.9.0.2/32 dev vpn-b; echo "${x%% *}"
+look() {        # PC: what its agent does at home (kiwi-server's home_stays): each master is asked for an echo at its own VPN address, through the node,
+    # and one that answers gets the newer ticket the same way. One that does not would get it by the PC's own tunnel: the way each took
+    local x said=
+    for x in a b; do if at $1 ping -n -q -c 3 -i 0.2 -W 1 -I vpn-a "${AT[$x]}" >/dev/null 2>&1; then said+="$(newer $1 $x "${AT[$x]}") "; else said+="own-tunnel "; fi; done; echo "$said"
 }
 by() { at g ip route get "$1" | grep -q "dev kiwi-mesh-$2 "; }          # MASTER'S-ADDRESS LETTER: the gateway node reaches it through that tunnel
 shut() { at "${4:-r}" iptables-nft "$1" FORWARD -s "$2" -d "${PUB[$3]}" -p udp -j DROP; }     # -I|-D WHO MASTER [ROUTER]: that one's own tunnel to a master
@@ -530,13 +530,13 @@ P
 ask() { at "$1" python3 "$W/ask.py" "${@:2}"; }
 at net ip link set vhainet up; until_ok 20 by 10.8.0.1 a >/dev/null; pc p; for n in p w; do own_tunnel $n; until_ok 10 echo_of $n 10.8.0.1 >/dev/null; until_ok 10 echo_of $n 10.9.0.2 >/dev/null; home $n g; done; phone_home g
 until_ok 10 echo_of m 10.8.0.2 >/dev/null
-is "$(newer p a 10.8.0.1) $(newer p b 10.9.0.2)" "ok ok" "a PC in the narrow group, at both masters"; is "$(newer w a 10.8.0.1) $(newer w b 10.9.0.2)" "ok ok" "a PC in the wide one"
+is "$(look p)" "ok ok " "a PC in the narrow group, at both masters"; is "$(look w)" "ok ok " "a PC in the wide one"
 is "$(newer m a 10.8.0.1) $(newer m b 10.8.0.2)" "ok ok" "a phone in the narrow group"
 shut -I 192.168.1.2 b; under "$(until_ok 20 by 10.8.0.2 a)" 10 "the gateway node reaches the second master through the first one alone after, s"
 under "$(until_ok 20 echo_of w 10.8.0.2)" 15 "and the second master answers that way after, s"
-is "$(newer p a 10.8.0.1) $(newer p b 10.8.0.2)" "ok ok" "a PC in the narrow group, at both masters"; is "$(newer w a 10.8.0.1) $(newer w b 10.8.0.2)" "ok ok" "a PC in the wide one"
-is "$(newer m a 10.8.0.1) $(newer m b 10.8.0.2)" "ok ok" "a phone in the narrow group"
-is "$(own_way p) $(own_way w)" "ok ok" "a PC that asks in the second master's range: by its own tunnel"
+is "$(look p)" "ok ok " "a PC in the narrow group, at both masters"; is "$(look w)" "ok ok " "a PC in the wide one"
+is "$(newer m a 10.8.0.1) $(newer m b 10.8.0.2)" "ok ok" "a phone in the narrow group"; is "$(yes echo_of m 10.8.0.1) $(yes echo_of m 10.8.0.2)" "yes yes" "and its ping, by which the app tells that both are there"
+sleep 8; is "$(look p)$(look w)" "ok ok ok ok " "the PCs' next look"; is "$(at_node a p)$(at_node a w)$(at_node a m) $(at_node b p)$(at_node b w)$(at_node b m)" "111 111" "both masters have all three at the node, all the time"
 echo "== 9b the second master's tickets run out meanwhile"
 for n in p w; do own_tunnel $n; until_ok 10 echo_of $n 10.8.0.1 >/dev/null; until_ok 10 echo_of $n 10.9.0.2 >/dev/null; home $n g 6; done; phone_home g 6; is "${A%% *} ${B%% *}" "ok ok" "home again, with six seconds at the second master"
 sleep 9; is "$(at_node b p)$(at_node b w)$(at_node b m) $(at_node a p)$(at_node a w)$(at_node a m)" "000 111" "it has forgotten the PCs and the phone, the first one has not"
@@ -549,12 +549,13 @@ echo "== 9c nothing else comes with it"
 at b python3 "$W/serve.py" 8000 "$W/b/seen" & at b python3 "$W/serve.py" 443 "$W/b/seen" & sleep 1
 said=; for n in m p; do for x in 53 443 8000 51825 51827; do said+="$(ask $n - 10.8.0.2 $x) "; done; done
 is "$said" "none none none none none none none none none none " "the narrow group at the second master: names, a page, a program, the masters' list, the link's own port"
+is "$(yes echo_of m 10.8.0.9) $(yes echo_of p 10.8.0.9)" "no no" "nor a ping to another machine"
 is "$(ask w - 10.8.0.2 51825) $(ask w - 10.8.0.2 51827) $(ask w - 10.8.0.1 51827)" "none none none" "nor the wide one at the masters' own ports"
 ask m many 10.8.0.2 51826 60 > "$W/many" & MANY=$!; sleep 0.4; is "$(ask p many 10.8.0.2 51826 5)" 5 "while the phone opens 60 connections at once the second master takes all of the PC's 5"
 wait $MANY; x=$(cat "$W/many"); under "$x" 40 "and of the phone's"; [ "$x" -ge 20 ] || no "too few: $x"
 echo "== 9d the other way round: the gateway node reaches the first master through the second one"
 shut -D 192.168.1.2 b; until_ok 20 by 10.8.0.2 b >/dev/null; shut -I 192.168.1.2 a; under "$(until_ok 20 by 10.8.0.1 b)" 10 "after, s"; until_ok 20 echo_of w 10.8.0.1 >/dev/null
-is "$(newer p a 10.8.0.1) $(newer w a 10.8.0.1)" "ok ok" "the first master takes the narrow group's and the wide one's"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
+is "$(look p)$(look w)" "ok ok ok ok " "both masters answer the PC in the narrow group and the one in the wide one"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
 echo "== 9e nodes that lie: with a ticket they saw, from an address that is not theirs"
 thief() {       # NODE MASTER ADDRESS...: z with this node's key, at that master alone, and these addresses beside the node's
     local n=$1 m=$2 x; shift 2

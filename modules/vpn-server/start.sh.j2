@@ -493,8 +493,10 @@ iptables -A KIWI_MASTERS ! -d {{ mesh_subnet }} -j DROP
 iptables -A KIWI_MASTERS -d {{ boot }} -j DROP
 {% endif %}
 {% if home_key %}
-# a PC's ticket for the other master, whatever its group may reach: this port of that master and nothing else
+# a PC or a phone at home, whatever its group may reach: its ticket for the other master, and a ping, by which it tells that this master is
+# there. Every group has both at a master itself. Nothing else of that master
 iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d {{ other_master.address }} -p tcp --dport {{ home_port }} -j ACCEPT
+iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d {{ other_master.address }} -p icmp --icmp-type echo-request -j ACCEPT
 {% endif %}
 # the answer to what the other master itself asked: a machine's group need not reach that master for it (as INPUT has it there)
 iptables -A KIWI_MASTERS -o wg-masters -d {{ other_master.address }} -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT

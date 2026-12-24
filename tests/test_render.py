@@ -7643,8 +7643,9 @@ class TestAccess(unittest.TestCase):
         self.assertEqual(link[1], "iptables -I INPUT 1 -p tcp --dport 51827 -j DROP")
         self.assertEqual([x for x in link[2:] if " -i wg-masters -s 10.8.0.0/" not in x or " --ctstate DNAT " not in x], [])
         self.assertEqual([x for x in start if "--dport 51826" in x and "-i wg-masters" in x and " DNAT " not in x], [])
-        on = "iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d 10.8.0.2 -p tcp --dport 51826 -j ACCEPT"
-        self.assertGreater(start.index(on), max(i for i, x in enumerate(start) if x.startswith("iptables -A KIWI_MASTERS") and x.endswith("-j DROP")))
+        on = ["iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d 10.8.0.2 -p " + x for x in ("tcp --dport 51826 -j ACCEPT", "icmp --icmp-type echo-request -j ACCEPT")]
+        self.assertEqual([x for x in start if x.startswith("iptables -A KIWI_MASTERS -i wg0 ")], on)
+        self.assertGreater(start.index(on[0]), max(i for i, x in enumerate(start) if x.startswith("iptables -A KIWI_MASTERS") and x.endswith("-j DROP")))
 
     def test_two_masters_in_use_have_a_link(self):
         """docs/design/two-masters.md (kiwi-server): with another master in use the VPN server has wg-masters beside wg0, its
