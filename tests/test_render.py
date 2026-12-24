@@ -1941,7 +1941,7 @@ esac
         self.assertEqual(ask("away", "some")[0], "rc=2 away=a.home")             # the one away could hold the fresher copy
         self.assertIn("did not answer: nothing was restored, the restore is tried again", script)
         restore = re.search(r"^restore\(\) \{.*?^\}$", script, re.S | re.M).group(0)
-        self.assertLess(restore.index("found == 2"), restore.index("service stop"))   # before anything stops
+        self.assertLess(restore.index("found == 2"), restore.index("take_down"))   # before anything stops
         self.assertLess(restore.index("found == 2"), restore.index('settled "$@"'))
 
     def test_a_database_and_its_files_come_from_one_run(self):
@@ -1949,7 +1949,7 @@ esac
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "restore", "came_back", "over", "let_up"))
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "unmounted", "take_down", "restore", "came_back", "over", "let_up"))
         funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
@@ -1992,7 +1992,7 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
             "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2015,7 +2015,7 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
             "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
@@ -2033,6 +2033,53 @@ esac
             self.assertEqual((r.returncode, "put back vault: inactive" in r.stdout, "put back" in r.stdout), (0 if back else 1, back, back), r.stdout + r.stderr)
             self.assertIn("unit active, kept down \n", r.stdout)           # it runs again either way, and nothing holds it
             self.assertEqual("not all of it stopped" in r.stderr, not back, r.stderr)
+
+    def test_a_restore_and_a_start_of_the_stack_take_turns_on_docker(self):
+        """A `compose up` that had looked before the restore marked the app started it while its data was put back (docker 29 in
+        a VM, 24 Dec 2026). The start holds a lock, the restore waits for it, and stops what came up; the start after it
+        waits until the app is marked. podman's masked unit needs none of that."""
+        script = read(self.backup_node("st3", backup={"server": "https://backup.lychee.home"}, runtime="docker"), "kiwi/backup.sh")
+        self.assertNotIn("in_turn", read(self.backup_node("st4", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh"))
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
+                          for f in ("service", "ask", "runs", "in_turn", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+            "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
+        for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
+            d = tempfile.mkdtemp(dir=self.tmp)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+                    + funcs + "\nhas_mine() { :; }\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
+                    "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1: $(cat $DIR/unit)\"; }\nKIWI_RESTORING=$DIR/run/restoring KS_STARTS_LOCK=$DIR/run/starts.lock KS_STARTS_WAIT=%s\n"
+                    "echo true > $DIR/unit; echo %d > $DIR/again; mkdir $DIR/run\n"
+                    "keep_down() { mkdir -p $DIR/not-back; echo kn-vault > $DIR/not-back/$1; flock -n $KS_STARTS_LOCK true && echo 'marked, and a start may come in between'; return 0; }\n"
+                    "docker() { local n; n=$(cat $DIR/again); case $1 in inspect) cat $DIR/unit ;; container) ;;\n"
+                    "stop) if (( n > 0 )); then echo $(( n - 1 )) > $DIR/again; else echo false > $DIR/unit; fi ;; start) echo true > $DIR/unit ;; esac; }\n"
+                    # a start of the stack that is under way: the app comes up at its end
+                    "( flock 7; touch $DIR/on; command sleep 1; echo true > $DIR/unit; echo started ) 7>$KS_STARTS_LOCK & while [[ ! -e $DIR/on ]]; do command sleep 0.05; done\n"
+                    "sleep() { :; }\nrestore vault; rc=$?; wait; echo \"unit $(cat $DIR/unit), kept down $(ls $DIR/not-back 2>/dev/null)\"; exit $rc" % (wait, again))
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            self.assertEqual((r.returncode, "started\nput back vault: false\n" in r.stdout, "put back" in r.stdout), (0 if back else 1, back, back), r.stdout + r.stderr)
+            self.assertNotIn("in between", r.stdout)
+            self.assertIn("unit true, kept down \n", r.stdout)
+            self.assertEqual("the stack has been starting" in r.stderr, not back, r.stderr)
+
+    def test_a_container_asks_for_the_disk_of_its_data(self):
+        """nofail starts the machine without a data disk, and the app would begin anew in the empty folder (backlog 251). Docker
+        makes the folder; a quadlet's RequiresMountsFor= does not follow a link (/mnt on CoreOS; both seen in a VM, 24 Dec 2026)."""
+        ask = "/usr/local/bin/kiwi-stack mounted "
+        settings = {"immich": {"library_dir": "/mnt/photos", "external_dirs": ["/mnt/usb"]}, "backup-server": {"data_dir": "/mnt/b/store"},
+                    "cloud": {"nextcloud_datadir": "/mnt/our data/nc", "nextcloud_mount": "/mnt/usb", "shared_folders": {"Docs": "/srv/docs"}}}
+        out = self.backup_node("disks", modules=("vault", "immich", "cloud", "backup-server"), **settings)
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            services = yaml.safe_load(f)["services"]
+        asks = {name: body["x-kiwi-check"] for name, body in services.items() if "x-kiwi-check" in body}
+        # what is the app's own data; not a folder somebody else fills, which may well be away
+        self.assertEqual(asks, {"kn-immich": ask + "/mnt/photos", "kn-backup-server": ask + "/mnt/b/store",
+                                "nextcloud-aio-nextcloud": ask + "'/mnt/our data/nc' /srv/docs"})
+        self.assertIn("\nExecStartPre=%s/mnt/photos\n" % ask, read(out, "quadlets/kn-immich.container"))
+        self.assertNotIn("kiwi-stack mounted", read(out, "quadlets/kn-vault.container"))
+        # beside the question of an app that goes out through the VPN only
+        out = self.backup_node("disks2", modules=("immich",), immich={"library_dir": "/mnt/100%", "through_vpn": True})
+        unit = read(out, "quadlets/kn-immich.container")
+        self.assertRegex(unit, r"\nExecStartPre=/usr/bin/bash \S+/through-vpn\.sh has [0-9.]+\nExecStartPre=%s/mnt/100%%%%\n" % re.escape(ask))
 
     def test_a_rebuilt_machine_does_not_call_an_empty_restore_done(self):
         """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
@@ -2903,7 +2950,7 @@ trap 'test_clean' EXIT
         script = read(self.render("norestore1", data), "kiwi/backup.sh")
         self.assertIn('NO_RESTORE[vpn-server]="it carries the mesh', script)
         self.assertIn("is not restored from here", script)
-        self.assertLess(script.index("is not restored from here"), script.index("service stop"))
+        self.assertLess(script.index("is not restored from here"), script.index("take_down \"$m\""))
 
     def test_a_restore_brings_back_what_shares_a_network(self):
         script = read(self.backup_node("norestore2"), "kiwi/backup.sh")
@@ -7272,6 +7319,8 @@ esac
         with open(os.path.join(out, "docker-compose.yml")) as f:
             web = yaml.safe_load(f)["services"]["nextcloud-aio-apache"]
         self.assertEqual((web["command"], web["stop_grace_period"]), (["/bin/sh", "/kiwi-start.sh"], "135s"))
+        # the proxy has the whole upload before Nextcloud sees any of it: it stops last, on both runtimes
+        self.assertIn("kn-nginx", web["depends_on"])
         self.assertIn("/home/user/docker/nextcloud-aio-apache/kiwi-start.sh:/kiwi-start.sh:ro,z", web["volumes"])
         self.assertIn("TimeoutStopSec=150\n", read(out, "quadlets/nextcloud-aio-apache.container"))
         # the script for real: the image's services, each with the time, and dinit with all of them

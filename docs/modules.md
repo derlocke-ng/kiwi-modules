@@ -320,10 +320,14 @@ that over. The fault is Nextcloud's own (nextcloud/server, issue 62853), and no
 release has the fix yet.
 
 When Nextcloud stops for an update, an apply, a switchover or a restart, it
-takes no new requests and gives those that run up to two minutes to end. An
-upload that needs longer is cut off. So is one during a power cut or a crash.
-Two things help then: the file's versions in Nextcloud, and the backup, which
-keeps earlier versions of every file.
+takes no new requests and gives those that run up to two minutes to end. The
+reverse proxy keeps an upload until it has all of it, and only then does
+Nextcloud write it. An upload that is still on its way when the stop comes
+fails, and the file stays as it was: the client has to send it again. An upload
+that Nextcloud is writing has the two minutes, whatever the client's connection.
+A file whose writing takes longer is cut off. So is one during a power cut or a
+crash. Two things help then: the file's versions in Nextcloud, and the backup,
+which keeps earlier versions of every file.
 
 ## From Immich 3 to 4
 
