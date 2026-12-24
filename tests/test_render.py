@@ -3518,6 +3518,18 @@ trap 'test_clean' EXIT
         did, said = self._watch(out, t, 4, {"nft": nft, "wg": wg}, KIWI_MESH_PC_QUIET="0")
         self.assertIn("nft delete element inet kiwi_mesh_pc here { 10.8.6.2 }", did)
         self.assertNotIn("wg set kiwi-mesh-site peer %s remove" % key, did)
+        # the main run ran before this machine had an address: its table lacks the rule for what comes in there. The watch sets
+        # it; where it cannot, there is no peer at all, and with the rule there it is set once
+        rule = 'nft add rule inet kiwi_mesh in iifname "kiwi-mesh-site" ip daddr != 10.8.0.7 drop'
+        self.assertIn(rule, did)
+        self.assertLess(did.index(rule), did.index("ip link add kiwi-mesh-site type wireguard"))
+        near()
+        did, said = self._watch(out, t, 3, {"nft": nft + '; case "$*" in "add rule inet kiwi_mesh "*) exit 1 ;; esac'})
+        self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site") or x.startswith("ip link add")], did)
+        there = '"list chain inet kiwi_mesh in") echo "iifname \\"kiwi-mesh-site\\" ip daddr != 10.8.0.7 drop" ;; "list table inet kiwi_mesh_pc")'
+        did, said = self._watch(out, t, 3, {"nft": nft.replace('"list table inet kiwi_mesh_pc")', there, 1)})
+        self.assertTrue([x for x in did if x.startswith("wg set kiwi-mesh-site peer " + key)], did)
+        self.assertNotIn(rule, did)
         # without nftables there is no way to tell where a PC was heard: it stays with the masters
         did, said = self._watch(out, t, 3, {"nft": '[ "$1" != -f ] && [ "$*" != "list table inet kiwi_mesh_pc" ]'})
         self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site peer") and "allowed-ips" in x], did)

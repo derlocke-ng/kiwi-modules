@@ -382,8 +382,12 @@ N
         done
     }
     able() {        # may this machine have direct connections at all? Only with the rule that keeps the VPN's addresses off
-        # its other cards (the main run's nftables table): without it a stranger on the LAN could send as a neighbour
-        [ -n "$DIRECT" ] && command -v nft >/dev/null 2>&1 && nft list table inet kiwi_mesh >/dev/null 2>&1
+        # its other cards (the main run's nftables table): without it a stranger on the LAN could send as a neighbour. And
+        # with the one that lets a peer there reach this machine's own address alone: the main run sets it, but not
+        # while the machine had no address yet, so it is looked for and set here
+        [ -n "$DIRECT" ] && [ -n "$own" ] && command -v nft >/dev/null 2>&1 || return 1
+        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "iifname \"$SITE\" ip daddr != $own drop" && return 0
+        nft add rule inet kiwi_mesh in iifname "\"$SITE\"" ip daddr != "$own" drop 2>/dev/null
     }
     own_key() { cat "$net/kiwi-mesh-a.key" 2>/dev/null || cat "$net/kiwi-mesh-b.key" 2>/dev/null || true; }     # this machine's WireGuard key
     site_mtu=1280; why=''; keyed=''; key_now=''
@@ -392,9 +396,9 @@ N
         # (a machine's key can be another one meanwhile: the interface is made anew with it, as the masters' are)
         if [ -n "$keyed" ] && [ "$keyed" != "$key_now" ]; then site_down; fi
         if ip link show "$SITE" >/dev/null 2>&1; then return 0; fi
-        if ! able; then why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"; return 1; fi
         for x in a b; do if [ -s "$net/kiwi-mesh-$x.key" ]; then k=$net/kiwi-mesh-$x.key; break; fi; done
         if [ -z "$k" ] || [ -z "$own" ]; then why="this machine has no WireGuard key or VPN address yet"; return 1; fi
+        if ! able; then why="nothing keeps the VPN's addresses off this machine's other cards (no nftables rule: is nft installed?)"; return 1; fi
         # as big as the masters' tunnels, so that a connection fits both ways; never under 1280, which IPv6 needs
         m=$(cat "$sys/kiwi-mesh-a/mtu" 2>/dev/null || cat "$sys/kiwi-mesh-b/mtu" 2>/dev/null || echo {{ wg_mtu }})
         case $m in ''|*[!0-9]*) m={{ wg_mtu }} ;; esac
