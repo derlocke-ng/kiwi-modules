@@ -741,6 +741,9 @@ for x in a b; do
     elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done
+# (the network had a standby master, and what came from it was dropped: it may be the master now. Before the tunnel goes
+# there: WireGuard asks again only 5 s after an answer that was dropped, and once more after the next)
+[ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true
 # The tunnels are connected once the clock is right: a master remembers the time of a machine's last handshake, so one
 # made while the clock was ahead shuts the machine out until that time has come. A minute and a half at most, once a boot
 clock=${KIWI_MESH_CLOCK:-/run/kiwi-mesh/clock}
