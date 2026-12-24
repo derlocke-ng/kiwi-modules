@@ -3532,10 +3532,13 @@ trap 'test_clean' EXIT
         self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', gw)    # the kill switch stays
         t = os.path.join(self.tmp, "gw2-run")
         log, said = self._run_gw(path, t, "start")
-        self.assertIn("ip rule add iif eth0 table 128\n", log)
+        self.assertIn("ip rule add pref 32710 iif eth0 table 128\n", log)
+        # by number, behind the way straight out for a LAN host's own tunnel to a master: without one the kernel put it in front, and
+        # a PC's tunnel went into this node's (24 Dec 2026)
+        self.assertIn("\nENDPOINT_PREF=32700\n", gw)
         # answers to what the machine's own containers opened: before table 128, and only to networks of this machine
-        replies = "ip rule add iif eth0 fwmark 0x4b000000/0xff000000 table main suppress_prefixlength 0\n"
-        self.assertGreater(log.index(replies), log.index("ip rule add iif eth0 table 128\n"))      # (added later: looked at first)
+        replies = "ip rule add pref 32705 iif eth0 fwmark 0x4b000000/0xff000000 table main suppress_prefixlength 0\n"
+        self.assertIn(replies, log)                                                              # (looked at first: the lower number)
         mark = "PREROUTING -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED --ctdir REPLY -j MARK --set-xmark 0x4b000000/0xff000000\n"
         self.assertIn("iptables -t mangle -C " + mark, log)
         self.assertIn("ip route replace table 128 10.8.0.0/16 dev kiwi-mesh-a proto static metric 10\n", log)
