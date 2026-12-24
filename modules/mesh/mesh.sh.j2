@@ -474,12 +474,13 @@ N
         # with the one that lets a peer there reach this machine's own address alone: the main run sets it, but not
         # while the machine had no address yet, so it is looked for and set here
         [ -n "$DIRECT" ] && [ -n "$own" ] && command -v nft >/dev/null 2>&1 || return 1
-        local rule="iifname \"$SITE\" ip daddr != $own drop"
-        [ -z "$CARRIES" ] || rule="iifname \"$SITE\" ip daddr != $own ip saddr != @pcs ip saddr . ip daddr != @back drop"
-        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "$rule" && return 0
-        [ -z "$CARRIES" ] || nft -f - 2>/dev/null <<<"add set inet kiwi_mesh pcs { type ipv4_addr; }
-add set inet kiwi_mesh back { type ipv4_addr . ipv4_addr; }" || return 1
-        nft -f - 2>/dev/null <<<"add rule inet kiwi_mesh in $rule"
+        # (on a gateway node: what a PC at home sends goes on, and what a node that takes it from this one answers)
+        local but=(); [ -z "$CARRIES" ] || but=(ip saddr != @pcs ip saddr . ip daddr != @back)
+        nft list chain inet kiwi_mesh in 2>/dev/null | grep -qF "iifname \"$SITE\" ip daddr != $own ${but[*]:+${but[*]} }drop" && return 0
+        if [ -n "$CARRIES" ]; then
+            { nft add set inet kiwi_mesh pcs '{ type ipv4_addr; }' && nft add set inet kiwi_mesh back '{ type ipv4_addr . ipv4_addr; }'; } 2>/dev/null || return 1
+        fi
+        nft add rule inet kiwi_mesh in iifname "\"$SITE\"" ip daddr != "$own" ${but[@]+"${but[@]}"} drop 2>/dev/null
     }
     own_key() { cat "$net/kiwi-mesh-a.key" 2>/dev/null || cat "$net/kiwi-mesh-b.key" 2>/dev/null || true; }     # this machine's WireGuard key
     site_mtu=1280; why=''; keyed=''; key_now=''
