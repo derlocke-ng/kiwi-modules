@@ -272,7 +272,7 @@ under "$(until_ok 5 at p ping -c 1 -W 1 10.8.0.1)" 2 "the first master answers a
 wait $open $open2
 got=$(cat "$W/open"); is "${got%% *}" same "the connection to o, open all the time"; under "${got##* }" 3 "its longest silence, s"
 got=$(cat "$W/open2"); is "${got%% *}" same "the one from q to the PC"; under "${got##* }" 3 "its longest silence, s"
-echo "== 6 the node wants it back with the ticket it read"
+echo "== 6 a ticket counts from the PC's own address only, and that is its own peer's again"
 at g ip addr add 10.8.3.4/32 dev lo; at g ip route del 10.8.3.4/32 dev site 2>/dev/null
 t=$(ticket a); is "$(at g timeout 4 python3 -c 'import socket, sys
 c = socket.socket(); c.settimeout(3); c.bind(("10.8.3.4", 0)); c.connect(("10.8.0.1", 51826)); c.sendall(sys.argv[1].encode() + b"\n"); print(c.recv(99).decode())' "10.8.0.5 $t" 2>/dev/null | grep . || echo none)" none "from the PC's address, which is not its own any more"
