@@ -2966,6 +2966,7 @@ trap 'test_clean' EXIT
         # firewalld refuses forwarded LAN traffic without a policy, and a reload must not untrust the stack
         self.assertIn("--policy=kiwi-lan-gateway --set-target=ACCEPT", text)
         self.assertLess(text.index('--permanent --zone=trusted --add-source="$DOCKER_SUBNET"'), text.index("firewall-cmd -q --reload"))
+        self.assertNotIn("--change-interface=kiwi-mesh-site", text)          # (no mesh app here: nobody comes in there)
         # the node's own mesh address goes straight to its proxy for a LAN client
         self.assertRegex(text, r'-d "\$OWN_MESH_IP" -p tcp -m multiport --dports 80,443 -j DNAT --to-destination "\$PROXY_IP"')
         # the kill switch: a LAN client's traffic never leaves by the card it came in on. It is the
@@ -3612,6 +3613,20 @@ trap 'test_clean' EXIT
         for way in ("-i kiwi-mesh-site -o kiwi-mesh-+", "-i kiwi-mesh-+ -o kiwi-mesh-site"):
             self.assertIn("iptables -I FORWARD %s -j ACCEPT\n" % way, gw)
             self.assertIn("iptables -D FORWARD %s -j ACCEPT 2>/dev/null || true\n" % way, gw)
+        # what a PC at home sends on through this node comes in on kiwi-mesh-site: into the zone trusted, for good and now, once
+        # (firewalld refused all of it in the default zone, while the node itself answered: review of 24 Dec 2026)
+        block = gw[gw.index("    for r in --permanent ''; do"):]
+        block = block[:block.index("    done\n") + 9]
+        self.assertLess(gw.index(block), gw.index("firewall-cmd -q --reload"))
+        t = os.path.join(self.tmp, "home-fw")
+        os.makedirs(t)
+        with open(os.path.join(t, "firewall-cmd"), "w") as f:
+            f.write('#!/bin/bash\na="$*"; case "$*" in *--permanent*) z=%s/for-good ;; *) z=%s/now ;; esac\n'
+                    'case "$*" in *--query-interface=*) grep -qx "${a##*=}" $z 2>/dev/null ;; *"--zone=trusted --change-interface="*) echo "${a##*=}" >> $z ;; *) exit 9 ;; esac\n' % (t, t))
+        os.chmod(os.path.join(t, "firewall-cmd"), 0o755)
+        for _ in range(2):
+            subprocess.run(["bash", "-ec", block], env=dict(os.environ, PATH=t + ":" + os.environ["PATH"]), check=True)
+        self.assertEqual((read(t, "for-good"), read(t, "now")), ("kiwi-mesh-site\n", "kiwi-mesh-site\n"))
         self.assertIn("ip saddr != @pcs ip saddr . ip daddr != @back drop", read(out, "kiwi/mesh.sh"))
         plain = self.render("plain", self._mesh_node("plain"))
         self.assertNotIn("untracked", read(plain, "kiwi/vpn-ports.sh"))
@@ -3646,6 +3661,9 @@ trap 'test_clean' EXIT
                      "add element inet kiwi_mesh_pc lan { 10.8.6.2 . 10.8.0.6 }", "add element inet kiwi_mesh back { 10.8.0.6 . 10.8.6.2 }",
                      'iifname "kiwi-mesh-*" ip saddr @pcs ip daddr != 10.8.0.7 notrack', 'ip saddr @pcs oifname != "kiwi-mesh-*" drop'):
             self.assertIn(want, table)
+        # the node's addresses on its LAN and to its containers, and broadcasts, are no way around the group's rules, which name VPN addresses
+        self.assertLess(table.index("ip daddr 10.8.0.7 return"), table.index("ip saddr @pcs fib daddr type != unicast drop"))
+        self.assertLess(table.index("ip saddr @pcs fib daddr type != unicast drop"), table.index("ip saddr . ip daddr @lan return"))
         self.assertIn("ip rule add pref 154 fwmark 0x00d10000/0x00ff0000 lookup 154", did)
         self.assertIn("ip route replace table 154 10.8.0.0/16 dev kiwi-mesh-a proto static metric 10", did)
         self.assertFalse([x for x in did if "table 154" in x and "kiwi-mesh-site" in x])        # (never a neighbour's direct route there)
@@ -3656,6 +3674,13 @@ trap 'test_clean' EXIT
             got, did, said = carried(lines)
             self.assertEqual(got, [], lines)
             self.assertIn("none comes through this machine", said)
+        # rules that did not load once are tried again with the next slow look, not only when the file is another one
+        with open(os.path.join(t, "at.1"), "w") as f:
+            f.write('#!/bin/sh\nrm -f "$T/refuse"\n')
+        os.chmod(os.path.join(t, "at.1"), 0o755)
+        got, did, said = carried(pcs + rules)
+        self.assertEqual(got, ["10.8.6.2/32", "10.8.6.3/32"], said)
+        self.assertGreater(next(i for i, x in enumerate(did) if x.startswith("wg set kiwi-mesh-site peer")), did.index("look"))
 
     def test_a_node_takes_pcs_from_its_sites_gateway_node(self):
         """The gateway node's line names the PCs that come from it: their addresses are that peer's too, and they are answered over the LAN for

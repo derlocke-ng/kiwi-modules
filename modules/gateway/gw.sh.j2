@@ -248,6 +248,13 @@ if systemctl is-active -q firewalld 2>/dev/null; then
     # that: containers could no longer reach each other. Made permanent before any reload.
     firewall-cmd -q --permanent --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --permanent --zone=trusted --add-source="$DOCKER_SUBNET"
     firewall-cmd -q --zone=trusted --query-source="$DOCKER_SUBNET" || firewall-cmd -q --zone=trusted --add-source="$DOCKER_SUBNET"
+{% if mesh %}
+    # What a PC at home sends comes in on kiwi-mesh-site and goes on from there: firewalld refuses that in the default zone.
+    # Who is a peer there, and what he reaches, says the mesh app (mesh.sh, vpn-ports.sh), before firewalld looks.
+    for r in --permanent ''; do
+        firewall-cmd -q $r --zone=trusted --query-interface=kiwi-mesh-site || firewall-cmd -q $r --zone=trusted --change-interface=kiwi-mesh-site
+    done
+{% endif %}
     # firewalld judges forwarded packets itself, whatever the rules below say, and refuses
     # LAN clients unless a policy lets them through. Made once: it takes a reload.
     if ! firewall-cmd -q --permanent --info-policy=kiwi-lan-gateway >/dev/null 2>&1; then
