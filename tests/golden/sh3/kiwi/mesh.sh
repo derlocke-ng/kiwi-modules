@@ -415,7 +415,12 @@ N
         iifname != \"$SITE\" return
         ct state != untracked return
         ip saddr @pcs oifname != \"kiwi-mesh-*\" drop
-        ip saddr @pcs ip saddr != @full ip daddr != { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
+        ip saddr @full return
+        ip daddr $subnet return
+        $( [ -z "$phones" ] || echo "ip daddr $phones return" )
+        # (a linked network: the master knows them, and who may go there)
+        ip daddr { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 } return
+        ip saddr @pcs drop
     }"; fi
         nft -f - 2>/dev/null <<N || return 1
 table inet kiwi_mesh_pc
