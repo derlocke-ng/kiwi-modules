@@ -3492,6 +3492,11 @@ trap 'test_clean' EXIT
         self.assertFalse([x for x in did if x.startswith("wg set") or "link add" in x], did)
         self.assertEqual(said.count("no direct connections: nothing keeps the VPN's addresses off this machine's other cards"), 1)
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
+        # no config of a master yet, so no VPN address: that is the reason it says, nothing about nft
+        did, said = self._watch(out, t, 3, {}, KIWI_MESH_EVERY="100", KIWI_MESH_DIR=os.path.join(t, "none"))
+        self.assertFalse([x for x in did if x.startswith("wg set") or "link add" in x], did)
+        self.assertIn("no direct connections: this machine has no VPN address yet. Its neighbours", said)
+        self.assertNotIn("is nft installed?", said)
         # the rule goes while a direct connection is up (kn-mesh.service stopped): the interface goes with it, at the next look
         with open(os.path.join(t, "at.2"), "w") as fh:
             fh.write('#!/bin/sh\n: > "$T/norule"\n')
@@ -3506,6 +3511,89 @@ trap 'test_clean' EXIT
         self.assertFalse(os.path.exists(os.path.join(t, "state")))
         os.remove(os.path.join(t, "at.2"))
         os.remove(os.path.join(t, "norule"))
+
+    def test_a_pc_at_home_is_a_peer_that_is_answered_where_it_was_heard(self):
+        """docs/design/one-address.md, "A PC at home": a line with `-` for the LAN address is a PC. It is a peer of
+        kiwi-mesh-site for its one address, without an endpoint: it connects. No route to it but in a table of its own,
+        which only what goes to a PC heard there last takes; nobody pings it, and it is no neighbour in what is reported.
+        Not named any more, or its file an hour old: out."""
+        out = self.render("pc", self._mesh_node("pc"))
+        sh = read(out, "kiwi/mesh.sh")
+        t = os.path.join(self.tmp, "pc-run")
+        os.makedirs(t)
+        key, psk = "K" * 43 + "=", "P" * 43 + "="
+        for ip in ("10.8.0.1", "10.8.0.2"):
+            with open(os.path.join(t, "plan." + ip), "w") as f:
+                f.write("here\n")
+        line = "desk %s %s 10.8.6.2 -\n" % (key, psk)
+
+        def near(text=line, age=0):
+            with open(os.path.join(t, "near"), "w") as f:
+                f.write(text)
+            os.utime(os.path.join(t, "near"), (time.time() - age,) * 2)
+
+        def at(look, body):
+            with open(os.path.join(t, "at.%d" % look), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(t, "at.%d" % look), 0o755)
+        # nft as the kernel keeps it: which tables there are, what each run was given
+        nft = 'echo "nft $*" >> "$T/log"; case "$*" in "-f -") cat >> "$T/tables" ;; "list table inet kiwi_mesh_pc") grep -q kiwi_mesh_pc "$T/tables" 2>/dev/null ;; "delete table inet kiwi_mesh_pc") rm -f "$T/tables" ;; esac'
+        other = "y %s %s 10.8.0.6 192.168.1.21:51830\n" % ("Y" * 43 + "=", psk)
+        near(line + other)
+        at(3, 'cp "$T/state" "$T/state.seen"; cp "$T/tables" "$T/tables.seen"; sed -i /^desk/d "$T/near"')
+        did, said = self._watch(out, t, 5, {"nft": nft})
+        peers = [x for x in did if x.startswith("wg set kiwi-mesh-site peer " + key)]
+        self.assertEqual(peers, ["wg set kiwi-mesh-site peer %s preshared-key /dev/fd/63 allowed-ips 10.8.6.2/32" % key,
+                                 "wg set kiwi-mesh-site peer %s remove" % key], said)
+        self.assertEqual([x for x in did if "10.8.6.2" in x and x.startswith("ip ")],
+                         ["ip route replace table 153 10.8.6.2/32 dev kiwi-mesh-site proto static src 10.8.0.7",
+                          "ip route del table 153 10.8.6.2/32"])
+        self.assertIn("ip rule add pref 153 fwmark 0x00c10000/0x00ff0000 lookup 153", did)
+        self.assertIn("nft add element inet kiwi_mesh_pc pcs { 10.8.6.2 }", did)
+        self.assertIn("nft delete element inet kiwi_mesh_pc here { 10.8.6.2 }", did)
+        self.assertEqual(read(t, "state.seen"), "port 51830\ny master\n")
+        table = read(t, "tables.seen")
+        self.assertIn('iifname "kiwi-mesh-site" ip saddr @pcs ip saddr != @here add @here { ip saddr }', table)
+        self.assertIn('iifname "kiwi-mesh-a" ip saddr @here delete @here { ip saddr }', table)
+        # a connection in the second master's range stays with that master, and says nothing about where the PC is
+        self.assertIn('iifname "kiwi-mesh-b" ct state new ip saddr @here delete @here { ip saddr }', table)
+        self.assertEqual(table.count("ip daddr @here ct mark and 0x00ff0000 != 0x00b10000 meta mark set meta mark and 4278255615 or 0x00c10000"), 2)
+        # who comes in there reaches this machine alone: nothing behind it, no other peer
+        self.assertIn('echo "iifname \\"$SITE\\" ip daddr != $own drop"', sh)
+        # an address of the network's own machines, or no such address, is no PC
+        for bad in ("10.8.0.7", "10.8.0.1", "192.168.1.9"):
+            near(line.replace("10.8.6.2", bad))
+            did, said = self._watch(out, t, 2, {"nft": nft})
+            self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site peer")], bad)
+        # the control node has not named it for an hour (no word from it at all): out; the neighbours stay
+        os.remove(os.path.join(t, "at.3"))
+        near(line + other)
+        at(3, 'touch -d "2 hours ago" "$T/near"')
+        did, said = self._watch(out, t, 6, {"nft": nft})
+        self.assertIn("wg set kiwi-mesh-site peer %s remove" % key, did)
+        self.assertNotIn("wg set kiwi-mesh-site peer %s remove" % ("Y" * 43 + "="), did)
+        # nothing was heard of it there for a minute: through a master again
+        os.remove(os.path.join(t, "at.3"))
+        near()
+        wg = 'echo "wg $*" >> "$T/log"; [ "$*" != "show kiwi-mesh-site transfer" ] || echo "%s 500 900"' % key
+        did, said = self._watch(out, t, 4, {"nft": nft, "wg": wg}, KIWI_MESH_PC_QUIET="0")
+        self.assertIn("nft delete element inet kiwi_mesh_pc here { 10.8.6.2 }", did)
+        self.assertNotIn("wg set kiwi-mesh-site peer %s remove" % key, did)
+        # the main run ran before this machine had an address: its table lacks the rule for what comes in there. The watch sets
+        # it; where it cannot, there is no peer at all, and with the rule there it is set once
+        rule = 'nft add rule inet kiwi_mesh in iifname "kiwi-mesh-site" ip daddr != 10.8.0.7 drop'
+        self.assertIn(rule, did)
+        self.assertLess(did.index(rule), did.index("ip link add kiwi-mesh-site type wireguard"))
+        near()
+        did, said = self._watch(out, t, 3, {"nft": nft + '; case "$*" in "add rule inet kiwi_mesh "*) exit 1 ;; esac'})
+        self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site") or x.startswith("ip link add")], did)
+        there = '"list chain inet kiwi_mesh in") echo "iifname \\"kiwi-mesh-site\\" ip daddr != 10.8.0.7 drop" ;; "list table inet kiwi_mesh_pc")'
+        did, said = self._watch(out, t, 3, {"nft": nft.replace('"list table inet kiwi_mesh_pc")', there, 1)})
+        self.assertTrue([x for x in did if x.startswith("wg set kiwi-mesh-site peer " + key)], did)
+        self.assertNotIn(rule, did)
+        # without nftables there is no way to tell where a PC was heard: it stays with the masters
+        did, said = self._watch(out, t, 3, {"nft": '[ "$1" != -f ] && [ "$*" != "list table inet kiwi_mesh_pc" ]'})
+        self.assertFalse([x for x in did if x.startswith("wg set kiwi-mesh-site peer") and "allowed-ips" in x], did)
 
     def test_a_gateway_on_the_mesh_app_sends_the_lan_through_each_master(self):
         """The gateway with the mesh app (two masters in use): no VPN client comes with it. The LAN goes through the
@@ -3787,7 +3875,7 @@ trap 'test_clean' EXIT
             threading.Thread(target=serve, args=(s,), daemon=True).start()
             self.addCleanup(s.close)
         write("names.conf", "[Resolve]\nDNS=%s %s\nDomains=~example.internal\n" % (A, B))
-        nft = ('case $1 in list) exit 0 ;; -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; '
+        nft = ('case $1 in list|add) exit 0 ;; -f) cat > "$T/rules"; echo "$(grep -m1 -o "ip daddr.*;" "$T/rules")" ;; '
                '*) [ -e "$T/rules" ] && rm "$T/rules" && echo back ;; esac >> "$T/log"')
 
         def watch(looks):
