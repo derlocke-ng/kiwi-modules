@@ -3464,7 +3464,7 @@ trap 'test_clean' EXIT
                 with open(os.path.join(t, "plan." + ip), "w") as f:
                     f.write("".join(x + "\n" for x in states))
             did, said = self._watch(out, t, looks, {}, KIWI_MESH_EVERY="100")
-            return [re.search(r" dev kiwi-mesh-([ab]) ", x).group(1) for x in did if x.startswith("ip route replace %s/32 " % address)]
+            return [re.search(r" dev kiwi-mesh-([ab]) ", x).group(1) for x in did if x.startswith("ip route replace table main %s/32 " % address)]
         self.assertEqual(ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.2")[-2:], ["a", "b"])
         self.assertNotIn("b", ways(["here"], ["here", "gone", "gone", "here"], 8, "10.8.0.1"))
         self.assertEqual(ways(["gone"], ["here"], 5, "10.8.0.1")[-1], "b")
