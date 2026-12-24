@@ -621,13 +621,12 @@ to_set() { # MODULE: the keys whose value in force its data does not have yet. A
 
 # One try at one of them, with every value the data may have as OLD. A command cut off right after it has worked is run again,
 # and ends well: the app has the one in force then
-declare -A NOBODYS=()           # "MODULE KEY": none of the values signs in, and what the data has is not known
+declare -A NOBODYS=()           # "MODULE KEY": none of the values signs in
 set_one() { # MODULE KEY      0: done, or none of them signs in; 1: not now
-    local x new was rc known='' all=()
+    local x new rc all=()
     mapfile -t all < <(values "$1" "$2")
-    new=${all[0]:-} was=$(holds "$1" "$2")
+    new=${all[0]:-}
     [[ -n $new ]] || return 1
-    for x in "${all[@]}"; do [[ ${x%%:*} != "$was" ]] || known=1; done
     # (none from before: a value nothing has)
     [[ -n ${all[1]:-} ]] || all+=("none:$(head -c 24 /dev/urandom | base64 | base64 -w 0)")
     for x in "${all[@]:1}"; do
@@ -638,13 +637,9 @@ set_one() { # MODULE KEY      0: done, or none of them signs in; 1: not now
         hold_line "$1" "$2" "${new%%:*}" && echo "backup: $1: the $2 in force is set in it"
         return
     done
-    if [[ -n $known ]]; then        # (its data had one of the network's: a person gave it another one)
-        echo "backup: $1: its $2 stays the one it was given in the app: none of the network's works. Change it there if nobody knows it" >&2
-        hold_line "$1" "$2" "${new%%:*}"
-    else
-        echo "backup: $1: its $2 is none that the network had, and its backup does not say which. Set the one the network shows in the app" >&2
-        NOBODYS["$1 $2"]=1
-    fi
+    # (also when the copy's sum was one of the network's: a person had given it another one before that backup). Said once
+    grep -qsx "$1 $2 unknown" "$DIR/not-set" || echo "backup: $1: its $2 is none that the network had. Set the one the network shows in the app" >&2
+    NOBODYS["$1 $2"]=1
 }
 
 set_secrets() { # SECONDS MODULE...: tried until each has them, for so long. 1: not all of it yet. not-set says for kiwi-server

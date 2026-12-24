@@ -2519,9 +2519,8 @@ trap 'test_clean' EXIT
         n.before = None
         for other in (held(), held(module="paperless"), held(key="admin_password"), held(value="w")):
             self.assertNotEqual(other[0].split(":")[0], got[0].split(":")[0])
-        alone = lambda host: modules.StackSpec("node", host, []).held("immich", "db_password", "v")      # noqa: E731
-        self.assertEqual(len(alone("fig")), 1)
-        self.assertNotEqual(alone("fig"), alone("plum"))
+        n.has_seed = lambda: False                          # (without a seed nothing keys them: a password could be guessed from one)
+        self.assertEqual((held(), modules.StackSpec("node", "fig", []).held("immich", "db_password", "v")), ([], []))
 
     def test_after_a_restore_nextcloud_scans_its_files(self):
         """Backlog 210 (kiwi-server, 18 Dec 2026): files uploaded while a backup ran are in its copy's folders but not in

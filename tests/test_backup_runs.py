@@ -876,7 +876,7 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
         self.assertEqual((self.app(), self.mark("not-set")), (self.NOW, False), self.said)
 
-    def test_an_admin_with_a_password_of_their_own_keeps_it(self):
+    def test_an_admin_with_a_password_of_their_own_keeps_it_and_is_named(self):
         self.given(1).put("monday")
         self.app(db="db-1", admin="admin-1")
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
@@ -885,11 +885,29 @@ class BackupRuns(unittest.TestCase):
         self.given(2)
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         self.assertEqual(self.app(), {"db": "db-2", "admin": "their own"}, self.said)
-        self.assertIn("paperless: its admin_password stays the one it was given in the app", self.said)
+        self.assertIn("paperless: its admin_password is none that the network had", self.said)
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        for _ in range(2):
+            self.assertEqual(self.run_it("set-secrets"), 0, self.said)          # said once
+            self.assertNotIn("none that the network had", self.said)
+        self.assertEqual((self.left(), self.app()["admin"]), (["paperless admin_password unknown"], "their own"))
+
+    def test_a_password_of_then_that_comes_back_is_named(self):
+        """A person had given the admin another password when the backup was made, and the network's one was set in the app since."""
+        self.given(1).put("monday")
+        self.app(db="db-1", admin="admin-1")
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.app(db="db-1", admin="of somebody who left")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.given(2).app(**self.NOW)
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
         self.assertFalse(self.mark("not-set"))
-        n = len(self.log())
-        self.assertEqual(self.run_it("set-secrets"), 0, self.said)              # said once, not tried at every start
-        self.assertEqual(len(self.log()), n)
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        self.assertIn("Set the one the network shows in the app", self.said)
+        self.app(**self.NOW)                                                    # a person does
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(self.mark("not-set"), self.said)
 
     def test_a_restore_that_meets_a_rotation(self):
         """The restore sets what the machine's files say; an apply that brings newer ones sets those."""

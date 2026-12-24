@@ -636,9 +636,12 @@ class StackSpec:
         """A secret that an app keeps in its own data, for backup.sh: ["SUM:VALUE"], the one in force first, then the ones it was
         before a rotation, the newest first (kiwi-server knows them; a render without it has none). VALUE in base64. The sum goes
         into the app's backups in the value's place: it says which of them the data has, and nobody signs in with it. Its key
-        derives from the network's seed and stays the same through a rotation, so a typed password cannot be guessed from it."""
+        derives from the network's seed and stays the same through a rotation, so a typed password cannot be guessed from it. No
+        seed, no sums: then nothing rotates either, and backup.sh leaves the app's secrets alone."""
         keep = self.secrets
-        salt = keep.derive_secret("box", "salt") if keep is not None and keep.has_seed() else self.hostname
+        if keep is None or not keep.has_seed():
+            return []
+        salt = keep.derive_secret("box", "salt")
         older = keep.older_secrets(self.hostname, module, key) if hasattr(keep, "older_secrets") else []
         return ["%s:%s" % (hmac.new(salt.encode(), ("%s:%s:%s" % (module, key, v)).encode(), hashlib.sha256).hexdigest()[:32],
                            base64.b64encode(v.encode()).decode()) for v in dict.fromkeys([str(value), *older])]
@@ -916,6 +919,7 @@ class Renderer:
             secrets = [{"key": s.key, "values": spec.held(name, s.key, ctx[s.key]),
                         "steps": [(x["name"] or "%s-%s" % (ctx["container_prefix"], x["in"]), x["run"]) for x in s.rotate_steps]}
                        for s in self.ms.get(name).settings if s.rotate == "exec" and ctx.get(s.key) and not b.get("no_restore")]
+            secrets = [x for x in secrets if x["values"]]
             dumps += ["%s/kiwi/backup/holds/%s" % (ctx["docker_dir"], name)] if secrets else []
             sources.append({
                 "name": name, "services": bundle.module_services.get(name) or [],
