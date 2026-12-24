@@ -632,7 +632,12 @@ N
                 if [ -n "${MASTER[$x]}" ] && [ -e "$sys/$ifc" ]; then masters+=("${MASTER[$x]}"); fi
                 [ -f "$net/50-$ifc.netdev" ] || { away[$x]=0; continue; }
                 f=$(cat "$sys/$ifc/flags" 2>/dev/null || echo 0)
-                if (( f & 1 )) && [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then away[$x]=0; loose "$ifc"; continue; fi
+                if (( f & 1 )) && [ -n "$(ip -4 -o addr show dev "$ifc" 2>/dev/null)" ]; then
+                    away[$x]=0; loose "$ifc"
+                    # (the one route of it that nothing else here puts back: gone when the interface was down for a moment)
+                    [ -n "$netd" ] || [ "$x" = a ] || [ -z "$phones" ] || ip route replace "$phones" dev "$ifc" proto static src "$own" 2>/dev/null || true
+                    continue
+                fi
                 away[$x]=$(( ${away[$x]} + 1 ))
                 (( ${away[$x]} % 3 == 0 )) || continue
                 echo "mesh: $ifc is not up: set up again"
@@ -694,7 +699,8 @@ PersistentKeepalive=25
 N
     # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
     if [ "$changed" = 1 ] && [ -e "${KIWI_MESH_SYS:-/sys/class/net}/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
-    [ "$was" = 0 ] || changed=1
+    [ "$changed" = 0 ] || was=1
+    changed=0
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc
@@ -704,6 +710,9 @@ MTUBytes=$mtu
 Address=$own/32
 $routes
 N
+    # (systemd-networkd takes away what the file no longer names, an address or a route: by hand the interface is made anew)
+    if [ "$changed" = 1 ] && [ -z "$netd" ] && [ -e "$sys/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
+    [ "$was" = 0 ] || changed=1
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
@@ -724,9 +733,11 @@ elif ! command -v wg >/dev/null 2>&1; then
 elif [ -d /etc/NetworkManager/conf.d ] && [ "$changed" = 1 ]; then
     nmcli general reload conf >/dev/null 2>&1 || true       # (before the interfaces are there: it would take them on)
 fi
+failed=''
 for x in a b; do
     if [ -z "$netd" ]; then
-        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; exit 1; }
+        # (the other master's goes on, and so do the rules below: the error is this script's end)
+        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; }
     elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done
@@ -883,3 +894,4 @@ N
     fi
 fi
 echo "mesh: $(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^kiwi-mesh-/ {printf "%s %s  ", $2, $4}')"
+[ -z "$failed" ]

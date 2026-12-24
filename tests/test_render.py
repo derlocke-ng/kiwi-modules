@@ -3330,9 +3330,24 @@ trap 'test_clean' EXIT
             self.assertEqual(sum(d.startswith("route replace ") and " dev %s proto static " % ifc in d for d in did),
                              read(net, "50-%s.network" % ifc).count("[Route]"))
         self.assertFalse(os.path.exists(os.path.join(t, "systemctl")))       # (nothing asked of a service it has not)
-        # an interface that cannot be made ends it with an error that says which, and so does a machine without wg
-        self._run_mesh(out, t, {"networkctl": None, "ip": ip.replace("esac;", '"link add") exit 2 ;; esac;')}, code=1)
+        # another VPN address, or a route less: systemd-networkd takes the old one away, here the interface is made anew
+        os.makedirs(os.path.join(t, "sys", "kiwi-mesh-a"))
+        env = {"KIWI_MESH_SYS": os.path.join(t, "sys")}
+        os.remove(os.path.join(t, "ip"))
+        self._run_mesh(out, t, {"networkctl": None, "ip": ip}, **env)
+        self.assertNotIn("link delete kiwi-mesh-a", read(t, "ip"))                      # (nothing changed: it stays)
+        conf = os.path.join(out, "kiwi", "mesh", "a.conf")
+        text = read(out, "kiwi/mesh/a.conf")
+        with open(conf, "w") as f:
+            f.write(text.replace("10.8.0.7", "10.8.0.8"))
+        self._run_mesh(out, t, {"networkctl": None, "ip": ip}, **env)
+        did = read(t, "ip").splitlines()
+        self.assertLess(did.index("link delete kiwi-mesh-a"), did.index("addr replace 10.8.0.8/32 dev kiwi-mesh-a"))
+        # an interface that cannot be made ends it with an error that says which, after the other one had its turn, and
+        # so does a machine without wg
+        self._run_mesh(out, t, {"networkctl": None, "ip": ip.replace("esac;", '"link add") [ "$3" = kiwi-mesh-b ] || exit 2 ;; esac;')}, code=1)
         self.assertIn("mesh: kiwi-mesh-a could not be set up", self.said)
+        self.assertNotIn("kiwi-mesh-b could not", self.said)
         self._run_mesh(out, os.path.join(self.tmp, "bare-run2"), {"networkctl": None, "wg": None, "ip": ip}, code=1)
         self.assertIn("neither systemd-networkd nor wireguard-tools", self.said)
 
