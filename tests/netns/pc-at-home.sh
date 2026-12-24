@@ -34,7 +34,7 @@ until_ok() {    # SECONDS COMMAND...: how long until the command succeeds, or "n
     done
 }
 # the VPN server's image has busybox; without one here, a stand-in for `busybox nc -lk -p PORT -s ADDRESS -e COMMAND...`
-if command -v busybox >/dev/null && busybox nc --help 2>&1 | grep -q -- '-e PROG'; then echo "nc: busybox"
+if [[ $(busybox nc --help 2>&1) == *'-e PROG'* ]]; then echo "nc: busybox"
 else mkdir -p "$W/bin"; PATH=$W/bin:$PATH; cat > "$W/bin/busybox" <<'P'
 #!/usr/bin/env python3
 import socket, subprocess, sys
@@ -379,5 +379,22 @@ is "$(word p 10.8.0.9 8000)" refused "without the groups' rules it carries no PC
 peers g "$(line g p full 10.8.0.7)" "$(rules g)"; under "$(until_ok 40 echo_of p 10.8.0.1)" 25 "with them it does again (WireGuard's own retry), after, s"
 at g iptables-nft -t mangle -F KIWI_HOME; at g iptables-nft -t mangle -D PREROUTING -i kiwi-mesh-site -j KIWI_HOME; sleep 14
 is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "somebody took them away: the watch sets them again"
+# the group's rules name VPN addresses: the node's others (its LAN's, its stack's, broadcasts) are no way around them
+cat > "$W/udp.py" <<'P'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+if sys.argv[1] == "in":
+    s.bind(("0.0.0.0", 8053))
+    while True: d, _ = s.recvfrom(99); open(sys.argv[2], "a").write(d.decode() + "\n")
+if sys.argv[2] != "-": s.setsockopt(socket.SOL_SOCKET, 25, sys.argv[2].encode()); s.bind((sys.argv[3], 0))
+for a in sys.argv[4:]: s.sendto((sys.argv[2] + ":" + a).encode(), (a, 8053))
+P
+: > "$W/udp.seen"; at g python3 "$W/udp.py" in "$W/udp.seen" & U=$!; sleep 0.5
+lan=$(at g ip -4 -o addr show dev lan | awk '{print $4; exit}'); lan=${lan%/*}
+# (the PC sends them into its tunnel: it is on that LAN itself, where they would go past the node's rules)
+ips=$(at p wg show vpn-a allowed-ips | awk -v k="${P[g]}" '$1 == k {$1 = ""; gsub(/ /, ","); print substr($0, 2)}')
+at p wg set vpn-a peer "${P[g]}" allowed-ips "$ips,${lan%.*}.0/24"
+at t python3 "$W/udp.py" out - - "$lan"; at p python3 "$W/udp.py" out vpn-a "${VPN[p]}" "$lan" "${lan%.*}.255" "${VPN[g]}"; sleep 1; kill $U 2>/dev/null
+is "$(tr '\n' ' ' < "$W/udp.seen")" "-:$lan " "UDP to the node's LAN address, its broadcast and its VPN address: the television's alone arrives"
 [ "$bad" = 0 ] && echo "all as expected" || { echo "NOT as expected"; for n in g h l; do echo "---- $n"; tail -n 12 "$W/$n/watch.log" "$W/$n/mesh.log" "$W/$n/gw.log" 2>/dev/null; done; at g nft list table inet kiwi_mesh_pc; at g ip rule; at g ip route show table 154; at g wg show kiwi-mesh-site allowed-ips; at g iptables-nft -t mangle -S KIWI_HOME; }
 exit $bad

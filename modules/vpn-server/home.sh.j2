@@ -168,8 +168,7 @@ case ${1:-} in
     left)       # the PC shook hands with the other master after it was last heard of here through the node: it is elsewhere
         [[ ${2:-} =~ $ip_re && ${3:-} =~ ^[1-9][0-9]{9}$ ]] && [ -e "$run/at/$2" ] || exit 0
         locked; read -r _ _ since 2>/dev/null < "$run/at/$2" || exit 0
-        # (in the very second in which its ticket came it did not leave: it left and came home again. Its own handshake here counts anyway)
-        if (( $3 > since )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
+        if (( $3 >= since )); then look; read_keys; back "$2" "" "left its node, says the other master"; fi
         exit 0 ;;
 esac
 old=''; read -r old _ 2>/dev/null < "$run/loop"
