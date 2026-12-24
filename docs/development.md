@@ -83,6 +83,29 @@ seed. Any other code is tried again. A command passes both values on through the
 as arguments of a program.
 `tests/apps/rotate-passwords.sh` runs the commands in the apps' own images.
 
+The backup module runs the same commands on the machine. `kiwi/backup/secrets`
+(mode `0600`, never in a backup) has the value in force of each such setting and
+the ones it had before, which kiwi-server derives from the network's older seeds.
+An app's backup carries only a keyed sum of the value its data has
+(`kiwi/backup/holds/<module>/secrets`): enough to see whether it is the one in
+force, and nothing that signs in. Where it is not, `backup.sh` sets the one in
+force, with each of the earlier ones as `$OLD`: after a restore, and at every start
+of the stack. So a command also runs in an app that was just restored: it ends with
+another code than 0 or 77 until the app can take the value. `$OLD` is a value
+nothing has when there is none from before. `tests/apps/restore-old-backup.sh`
+tries it with Paperless.
+A machine file without a `seed` has nothing to key the sums with, so none of this is
+written, and a restored app keeps the passwords of its backup.
+
+`kiwi/backup/not-set` names what is left, a line `MODULE KEY waits` or
+`MODULE KEY unknown`. *waits*: the app did not take it yet, and the next start or
+backup tries again. *unknown*: every command ended with 77, so a person gave the app
+another one. A person sets the one in force in the app, or leaves it.
+
+Between the start of a restored app and the moment its secrets are set, the app
+takes the passwords of its backup: seconds as a rule, up to 15 minutes for an app
+that starts slowly, and until the next start or backup for one that `not-set` names.
+
 ## Images a script runs
 
 A module whose own scripts start a container (the backup part's restic, the reverse proxy's certbot) names those
