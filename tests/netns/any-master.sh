@@ -8,8 +8,10 @@
 #
 # A master a, its standby master s (the same WireGuard key and VPN address on another machine) and a machine n that has
 # the mesh.sh this repository renders for it. Its times are short here: 12 s until the standby, 9 s until it goes back.
+# NETD=no: n has no systemd-networkd, as Fedora CoreOS and uCore.
 set -u
-[ -z "${1:-${NETNS_VM:-}}" ] || exec "$(dirname "$0")/on-vm.sh" "${1:-$NETNS_VM}" "$0"
+case ${1:-} in netd=*) NETD=${1#netd=}; shift; unset NETNS_VM ;; esac
+[ -z "${1:-${NETNS_VM:-}}" ] || exec "$(dirname "$0")/on-vm.sh" "${1:-$NETNS_VM}" "$0" "netd=${NETD:-yes}"
 [ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,7p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/any-master.XXXXXX)
@@ -33,7 +35,7 @@ for m in a s; do    # the same key and address; the standby master's VPN server 
     at $m ip addr add 10.8.0.1/16 dev wg0; at $m ip link set wg0 up mtu 1380
 done
 mkdir -p "$W/bin" "$W/secrets" "$W/network"
-# NETD=no: a machine without systemd-networkd (Fedora CoreOS, uCore), where mesh.sh makes the interfaces itself
+# (NETD=no: mesh.sh makes the interfaces itself)
 if [ "${NETD:-yes}" = no ]; then for d in /usr/bin/networkctl /bin/networkctl; do [ -e "$d" ] && mount --bind /dev/null "$d"; done; fi
 cat > "$W/bin/networkctl" <<'S'
 #!/bin/bash

@@ -94,7 +94,7 @@ connect() { # LETTER ADDRESS:PORT. The peer is made anew there: another machine 
         peer "$pub" ${psk[@]+"${psk[@]}"} endpoint "$2" allowed-ips "$allowed" persistent-keepalive 25 2>/dev/null
 }
 # Fedora CoreOS and uCore have no systemd-networkd: there this script makes the two interfaces itself, from the same files
-netd=1; if ! command -v networkctl >/dev/null 2>&1; then netd=''; fi
+netd=1; [ -x "$(command -v networkctl 2>/dev/null)" ] || netd=''
 set_up() {  # INTERFACE: as its files say. systemd-networkd's part, or by hand: the interface, its key and peer, its address
     # and its routes. A peer that is connected stays connected (`wg set` leaves its endpoint alone)
     if [ -n "$netd" ]; then networkctl reconfigure "$1" >/dev/null 2>&1; return; fi

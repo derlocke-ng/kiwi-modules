@@ -3039,10 +3039,10 @@ trap 'test_clean' EXIT
         with open(os.path.join(t, "log")) as f:
             return f.read(), r.stdout
 
-    def _run_mesh(self, out, t, **env):
+    def _run_mesh(self, out, t, stand=None, code=0, **env):
         """mesh.sh with stand-ins for systemd-networkd, ip and nft: its .netdev and .network files land in T/network
         (which is returned), what it gives nft in T/nft.1 to T/nft.3, what it asks of ip in T/ip, what it says in
-        self.said."""
+        self.said. `stand`: {program: another body, or None: the machine has no such program}; `code`: how it ends."""
         net = os.path.join(t, "network")
         for d in (net, os.path.join(t, "bin")):
             os.makedirs(d, exist_ok=True)
@@ -3050,16 +3050,26 @@ trap 'test_clean' EXIT
                  "wg": 'echo "$*" >> "$T/wg"', "timedatectl": "echo yes",
                  "systemctl": "exit 0", "networkctl": "exit 0", "ip": 'echo "$*" >> "$T/ip"; [ "$1 $2" = "rule add" ]',
                  "nft": '[ "$1" != list ] || exit 0; n=$(( $(cat "$T/nfts" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/nfts"; cat > "$T/nft.$n"'}
-        for name, body in stubs.items():
+        stubs.update(stand or {})
+        gone, path = {k for k, v in stubs.items() if v is None}, os.environ["PATH"]
+        if gone:        # (this computer may have them: a folder with links to all its other programs)
+            path = os.path.join(t, "programs")
+            os.makedirs(path, exist_ok=True)
+            for d in os.environ["PATH"].split(":"):
+                for name in os.listdir(d) if os.path.isdir(d) else ():
+                    if name not in gone and not os.path.lexists(os.path.join(path, name)):
+                        os.symlink(os.path.join(d, name), os.path.join(path, name))
+        for name in sorted(set(stubs) - gone):
+            body = stubs[name]
             with open(os.path.join(t, "bin", name), "w") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
             os.chmod(os.path.join(t, "bin", name), 0o755)
         r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh")], capture_output=True, text=True, timeout=60,
-                           env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, KIWI_MESH_NETWORKD=net,
+                           env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + path, T=t, KIWI_MESH_NETWORKD=net,
                                          KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_CONF4=os.path.join(t, "conf4"),
                                          KIWI_MESH_CLOCK=os.path.join(t, "clock"), KIWI_MESH_AT=os.path.join(t, "standby"),
                                          KIWI_MESH_CLOCK_WAIT="0", KIWI_MESH_LINK_WAIT="0"), **env))
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, code, r.stderr)
         self.said, self.printed = r.stderr, r.stdout
         return net
 
@@ -3299,6 +3309,32 @@ trap 'test_clean' EXIT
         self.assertTrue(os.path.exists(os.path.join(t, "clock")))
         self._run_mesh(out, t)
         self.assertNotIn("clock", self.printed)                                         # once a boot
+
+    def test_without_systemd_networkd_the_script_makes_the_interfaces(self):
+        """Fedora CoreOS and uCore have no systemd-networkd (24 Dec 2026: a new machine stayed without its VPN): mesh.sh
+        makes the interfaces from the same files. tests/netns/any-master.sh with NETD=no: with the kernel."""
+        out = self.render("bare", self._mesh_node("bare"))
+        t = os.path.join(self.tmp, "bare-run")
+        ip = 'echo "$*" >> "$T/ip"; case "$1 $2" in "link show") exit 1 ;; "rule del"|"addr show") exit 1 ;; esac; exit 0'
+        ctl = 'echo "$*" >> "$T/systemctl"; exit 0'
+        net = self._run_mesh(out, t, {"networkctl": None, "ip": ip, "systemctl": ctl})
+        did, wg = read(t, "ip").splitlines(), read(t, "wg")
+        for x, metric in (("a", "10"), ("b", "20")):
+            ifc = "kiwi-mesh-" + x
+            self.assertIn("link add %s type wireguard" % ifc, did)
+            self.assertIn("addr replace 10.8.0.7/32 dev " + ifc, did)
+            self.assertIn("link set %s mtu 1380 up" % ifc, did)
+            self.assertIn("route replace 10.8.0.0/16 dev %s proto static src 10.8.0.7 metric %s table main" % (ifc, metric), did)
+            self.assertIn("set %s private-key %s/%s.key peer " % (ifc, net, ifc), wg)
+            # every route of its file, and none that the file has not
+            self.assertEqual(sum(d.startswith("route replace ") and " dev %s proto static " % ifc in d for d in did),
+                             read(net, "50-%s.network" % ifc).count("[Route]"))
+        self.assertFalse(os.path.exists(os.path.join(t, "systemctl")))       # (nothing asked of a service it has not)
+        # an interface that cannot be made ends it with an error that says which, and so does a machine without wg
+        self._run_mesh(out, t, {"networkctl": None, "ip": ip.replace("esac;", '"link add") exit 2 ;; esac;')}, code=1)
+        self.assertIn("mesh: kiwi-mesh-a could not be set up", self.said)
+        self._run_mesh(out, os.path.join(self.tmp, "bare-run2"), {"networkctl": None, "wg": None, "ip": ip}, code=1)
+        self.assertIn("neither systemd-networkd nor wireguard-tools", self.said)
 
     def test_a_tunnel_that_goes_nowhere_is_connected_and_a_standby_master_followed(self):
         """What the VPN client did, for the mesh app: a tunnel without an endpoint is connected at the next look; the

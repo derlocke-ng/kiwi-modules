@@ -85,6 +85,29 @@ connect() { # LETTER ADDRESS:PORT. The peer is made anew there: another machine 
     wg set "kiwi-mesh-$1" peer "$pub" remove \
         peer "$pub" ${psk[@]+"${psk[@]}"} endpoint "$2" allowed-ips "$allowed" persistent-keepalive 25 2>/dev/null
 }
+# Fedora CoreOS and uCore have no systemd-networkd: there this script makes the two interfaces itself, from the same files
+netd=1; [ -x "$(command -v networkctl 2>/dev/null)" ] || netd=''
+set_up() {  # INTERFACE: as its files say. systemd-networkd's part, or by hand: the interface, its key and peer, its address
+    # and its routes. A peer that is connected stays connected (`wg set` leaves its endpoint alone)
+    if [ -n "$netd" ]; then networkctl reconfigure "$1" >/dev/null 2>&1; return; fi
+    local nd=$net/50-$1.netdev nw=$net/50-$1.network psk dst src metric table
+    [ -f "$nd" ] && [ -f "$nw" ] || { ip link delete "$1" 2>/dev/null || true; return 0; }
+    said() { sed -n "s/^$1=//p" "$2" | head -n 1; }
+    ip link show "$1" >/dev/null 2>&1 || ip link add "$1" type wireguard || return 1
+    psk=$(said PresharedKeyFile "$nd")
+    wg set "$1" private-key "$(said PrivateKeyFile "$nd")" peer "$(said PublicKey "$nd")" ${psk:+preshared-key "$psk"} \
+        allowed-ips "$(said AllowedIPs "$nd")" persistent-keepalive "$(said PersistentKeepalive "$nd")" || return 1
+    ip addr replace "$(said Address "$nw")" dev "$1" && ip link set "$1" mtu "$(said MTUBytes "$nw")" up || return 1
+    while read -r dst src metric table; do
+        [ "$metric" != - ] || metric=0
+        [ "$table" != - ] || table=main
+        if [ "$src" = - ]; then ip route replace "$dst" dev "$1" proto static metric "$metric" table "$table"
+        else ip route replace "$dst" dev "$1" proto static src "$src" metric "$metric" table "$table"; fi || return 1
+    done < <(awk 'function out() { if (d != "") print d, s, m, t }
+        /^\[/ { out(); d = ""; s = m = t = "-"; r = ($0 == "[Route]"); next }
+        r && /^Destination=/ { d = substr($0, 13) } r && /^PreferredSource=/ { s = substr($0, 17) }
+        r && /^Metric=/ { m = substr($0, 8) } r && /^Table=/ { t = substr($0, 7) } END { out() }' "$nw")
+}
 loose() {   # INTERFACE: what comes from an address the machine reaches another way is let in. A neighbour's packet may
     # come through a master while this machine reaches it directly, and one address is reached through either master
     { echo 2 > "$conf4/$1/rp_filter"; } 2>/dev/null || true
@@ -613,8 +636,8 @@ N
                 away[$x]=$(( ${away[$x]} + 1 ))
                 (( ${away[$x]} % 3 == 0 )) || continue
                 echo "mesh: $ifc is not up: set up again"
-                networkctl reload >/dev/null 2>&1 || true
-                networkctl reconfigure "$ifc" >/dev/null 2>&1 || true
+                [ -z "$netd" ] || networkctl reload >/dev/null 2>&1 || true
+                set_up "$ifc" || true
             done
             [ "${masters[1]:-}" = "" ] && [ -z "$out" ] || names_aside "${masters[@]:-}"
         fi
@@ -692,11 +715,19 @@ one b
 if [ -d /etc/NetworkManager/conf.d ]; then
     printf '[keyfile]\nunmanaged-devices=interface-name:kiwi-mesh-*\n' | put /etc/NetworkManager/conf.d/kiwi-mesh.conf 0644 root
 fi
-systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
-systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
-if [ "$changed" = 1 ]; then networkctl reload; fi
+if [ -n "$netd" ]; then
+    systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
+    systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
+    if [ "$changed" = 1 ]; then networkctl reload; fi
+elif ! command -v wg >/dev/null 2>&1; then
+    echo "mesh: this machine has neither systemd-networkd nor wireguard-tools: nothing here can set up its VPN" >&2; exit 1
+elif [ -d /etc/NetworkManager/conf.d ] && [ "$changed" = 1 ]; then
+    nmcli general reload conf >/dev/null 2>&1 || true       # (before the interfaces are there: it would take them on)
+fi
 for x in a b; do
-    ip link show "kiwi-mesh-$x" >/dev/null 2>&1 && networkctl reconfigure "kiwi-mesh-$x" >/dev/null 2>&1 || true
+    if [ -z "$netd" ]; then
+        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; exit 1; }
+    elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done
 # The tunnels are connected once the clock is right: a master remembers the time of a machine's last handshake, so one
