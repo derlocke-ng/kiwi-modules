@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.233.0 — An app waits for its data disk
+
+- **An app whose data disk is missing stays down (backup 1.7.2):** each app with a folder outside the stack asks for its disk before it starts, and it is neither backed up nor restored while the disk is not mounted. Needs kiwi-stack 0.9.93.
+- **An upload ends before Nextcloud stops (cloud 2.8.2):** a stop of the whole stack stops Nextcloud before its proxy and its database.
+- **A home that reaches the master over IPv6 is never banned (fail2ban):** its address was cut at the first colon, so the master could lock the network's own home out of its public names.
+- **Two masters (mesh):** a machine that had reached the second master through the first one goes back to its direct way. Before, it could stay on the way through the first one for good, and the second master's web pages did not answer from there.
+
 ## 0.232.1 — At home with two masters
 
 - **At home with two masters (vpn-server 1.16.1):** where a site's gateway node reaches one master through the other, a phone or PC at home renews its place at both, whatever its group may reach, and may ping both.
