@@ -7778,6 +7778,27 @@ class TestAccess(unittest.TestCase):
         self.assertNotIn("--dport 9150", start)
         self.assertNotIn("--dport 9050", start)
 
+    def test_a_master_is_reached_through_one_tunnel_also_after_networkd_added_its_own_route(self):
+        """mesh.sh's one_way with the kernel's routes, in a network of its own: `ip route replace` refuses with "File exists" when
+        the wanted route stands behind the one to replace, and the wrong one stayed for good (kiwi2, 24 Dec 2026)."""
+        for tool in ("unshare", "ip"):
+            if shutil.which(tool) is None:
+                self.skipTest("no %s here" % tool)
+        if subprocess.run(["unshare", "-rn", "ip", "link", "add", "d0", "type", "dummy"], capture_output=True).returncode != 0:
+            self.skipTest("no network namespace for a user here")
+        with open(os.path.join(ROOT, "modules", "mesh", "mesh.sh.j2")) as f:
+            one_way = re.search(r"^    one_way\(\) \{.*?^    \}$", f.read(), re.S | re.M)[0]
+        r = subprocess.run(["unshare", "-rn", "bash", "-euc", one_way + """
+            for x in a b; do ip link add kiwi-mesh-$x type dummy; ip link set kiwi-mesh-$x up; ip addr add 10.10.0.5/32 dev kiwi-mesh-$x; done
+            said() { ip route show 10.10.0.10 | awk '{printf "%s ", $3}'; echo; }
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            one_way main 10.10.0.10/32 a src 10.10.0.5; said            # (its master does not answer: through the other one)
+            ip route append 10.10.0.10/32 dev kiwi-mesh-b proto static src 10.10.0.5; said      # (systemd-networkd)
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            one_way main 10.10.0.10/32 b src 10.10.0.5; said
+            """], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.splitlines(), ["kiwi-mesh-b ", "kiwi-mesh-a ", "kiwi-mesh-a kiwi-mesh-b ", "kiwi-mesh-b ", "kiwi-mesh-b "], r.stderr)
+
     def test_the_masters_rules_hold_in_a_network_namespace(self):
         """The rendered INPUT rules loaded into a throwaway network namespace (inside a user namespace: no root,
         nothing of this computer's network touched) whose wg0 leads to a client with an address in each group.
