@@ -327,9 +327,16 @@ under "$(until_ok 10 at p ping -c 1 -W 1 10.8.0.1)" 5 "the PC leaves with its ne
 echo "== 11 the PC leaves for a place that reaches the first master only"
 at g wg set site private-key <(echo "$nk") peer "$pp" allowed-ips 10.8.3.4/32; until_ok 15 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
 at p iptables-nft -I OUTPUT 1 -d "${PUB[b]}" -j DROP; away; until_ok 5 at p ping -c 1 -W 1 10.8.0.1 >/dev/null
-under "$(until_ok 20 at_peer b p)" 8 "the second one hears it from the first, and has the address back at the PC's own peer after, s"
+at p ping -q -i 1 10.8.0.1 >/dev/null 2>&1 & S=$!     # (it sends, as a PC does: a silent one goes over the link only after 60 s, masters.sh)
+under "$(until_ok 20 at_peer b p)" 12 "the second one hears it from the first, and has the address back at the PC's own peer after, s"
 under "$(until_ok 40 at b ping -c 1 -W 1 10.8.3.4)" 25 "it reaches the PC through the first one after, s"
-at p iptables-nft -D OUTPUT -d "${PUB[b]}" -j DROP
+kill $S; at p iptables-nft -D OUTPUT -d "${PUB[b]}" -j DROP
+echo "== 11b it leaves and comes home again at once, six times"
+lost=''; for i in 1 2 3 4 5 6; do
+    until_ok 10 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; sleep 6; away; until_ok 5 at_peer b p >/dev/null; until_ok 5 at_peer a p >/dev/null; home g; sleep 5
+    [ "$(who a)$(who b)" = gg ] || lost="$lost $i:$(who a)$(who b)"; away
+done
+is "${lost:-none}" none "times it lost the address it had just taken home"
 echo "== 12 the service is killed"
 loop() { local p; for p in $(ip netns pids a); do if tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^bash /etc/wireguard/home.sh $'; then echo "$p"; return; fi; done; }
 until_ok 20 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; until_ok 5 at_peer a g >/dev/null; kill -9 "$(loop)"; sleep 7

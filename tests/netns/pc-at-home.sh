@@ -8,9 +8,10 @@
 # Two masters a and b, each behind its host as a container is. Home: a LAN behind the router r, with the gateway nodes g and h, the node l
 # and a television t that g translates. o is a node elsewhere, i a server on the Internet. The PC p (group web: port 8000 of l and o, and
 # the Internet) comes and goes; the PC w (group inside: every node, no Internet) is at home. 20 ms there and back on each line to the Internet.
-# What the PC's agent and the control node do is written here.
+# What the PC's agent and the control node do is written here. NETD=no: the nodes have no systemd-networkd, as Fedora CoreOS and uCore.
 set -u
-[ -z "${1:-${NETNS_VM:-}}" ] || exec "$(dirname "$0")/on-vm.sh" "${1:-$NETNS_VM}" "$0"
+case ${1:-} in netd=*) NETD=${1#netd=}; shift; unset NETNS_VM ;; esac
+[ -z "${1:-${NETNS_VM:-}}" ] || exec "$(dirname "$0")/on-vm.sh" "${1:-$NETNS_VM}" "$0" "netd=${NETD:-yes}"
 [ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,8p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/pc-at-home.XXXXXX)
@@ -244,8 +245,10 @@ run() {     # NAME COMMAND...: on that machine, as its units run mesh.sh
     at "$n" env PATH="$W/bin:$PATH" KIWI_MESH_NETWORKD="$W/$n/network" KIWI_MESH_NEAR="$W/$n/peers" KIWI_MESH_STATE="$W/$n/state" \
         KIWI_MESH_AT="$W/$n/standby" KIWI_MESH_CLOCK="$W/$n/clock" "$@"
 }
+# (NETD=no: mesh.sh makes the interfaces itself)
+if [ "${NETD:-yes}" = no ]; then rm "$W/bin/networkctl"; for d in /usr/bin/networkctl /bin/networkctl; do [ -e "$d" ] && mount --bind /dev/null "$d"; done; fi
 boot() {    # NAME: systemd-networkd with the files it has, kn-mesh.service, then kn-mesh-watch.service
-    run "$1" networkctl reload
+    [ "${NETD:-yes}" = no ] || run "$1" networkctl reload
     run "$1" bash "$W/$1/out/kiwi/mesh.sh" > "$W/$1/mesh.log" 2>&1 || no "$1: mesh.sh failed: $(tail -n 2 "$W/$1/mesh.log")"
     run "$1" bash "$W/$1/out/kiwi/mesh.sh" watch >> "$W/$1/watch.log" 2>&1 &
     echo $! > "$W/$1/watch.pid"
@@ -379,6 +382,10 @@ is "$(word p 10.8.0.9 8000)" refused "without the groups' rules it carries no PC
 peers g "$(line g p full 10.8.0.7)" "$(rules g)"; under "$(until_ok 40 echo_of p 10.8.0.1)" 25 "with them it does again (WireGuard's own retry), after, s"
 at g iptables-nft -t mangle -F KIWI_HOME; at g iptables-nft -t mangle -D PREROUTING -i kiwi-mesh-site -j KIWI_HOME; sleep 14
 is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "somebody took them away: the watch sets them again"
+if [ "${NETD:-yes}" = no ]; then
+    at g ip link set kiwi-mesh-b down; at g ip link set kiwi-mesh-b up
+    under "$(until_ok 20 bash -c "nsenter --net=/run/netns/g ip route show table 154 | grep -q '^10.9.0.0/16 dev kiwi-mesh-b'")" 15 "the second master's interface was down for a moment: the way to its range for the PCs again after, s"
+fi
 # the group's rules name VPN addresses: the node's others (its LAN's, its stack's, broadcasts) are no way around them
 cat > "$W/udp.py" <<'P'
 import socket, sys
