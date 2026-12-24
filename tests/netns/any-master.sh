@@ -33,6 +33,8 @@ for m in a s; do    # the same key and address; the standby master's VPN server 
     at $m ip addr add 10.8.0.1/16 dev wg0; at $m ip link set wg0 up mtu 1380
 done
 mkdir -p "$W/bin" "$W/secrets" "$W/network"
+# NETD=no: a machine without systemd-networkd (Fedora CoreOS, uCore), where mesh.sh makes the interfaces itself
+if [ "${NETD:-yes}" = no ]; then for d in /usr/bin/networkctl /bin/networkctl; do [ -e "$d" ] && mount --bind /dev/null "$d"; done; fi
 cat > "$W/bin/networkctl" <<'S'
 #!/bin/bash
 # reload: every interface that has files, as systemd-networkd makes the ones that are new; reconfigure IFC: that one
@@ -67,6 +69,7 @@ a=(); while [ $# -gt 0 ]; do case $1 in -o|-g) shift 2 ;; *) a+=("$1"); shift ;;
 exec /usr/bin/install "${a[@]}"
 S
 chmod 0755 "$W"/bin/*
+[ "${NETD:-yes}" = yes ] || rm "$W/bin/networkctl"
 echo "203.0.113.1 vpn.example.org" > "$W/names"
 head -c 32 /dev/urandom | base64 > "$W/secrets/seed"
 printf '[Interface]\nPrivateKey = %s\nAddress = 10.8.0.5/24\nDNS = 10.8.0.1\n\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n' \
