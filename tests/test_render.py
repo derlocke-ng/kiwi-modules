@@ -2009,6 +2009,31 @@ esac
             self.assertEqual("put back vault, marked 1" in r.stdout, want[1], r.stdout)
             self.assertEqual(sorted(os.listdir(os.path.join(d, "run"))), ["restoring.ended"])
 
+    def test_a_stop_that_another_start_cancels_is_asked_again(self):
+        """On a machine that was just applied somebody else started the app while the restore stopped it: systemd cancelled the
+        stop, and nothing was restored for an hour (24 Dec 2026). It is stopped again, and once more when it is marked: until
+        then it may come up again."""
+        script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
+        funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
+                          for f in ("service", "restore", "settled", "came_back", "over", "let_up")) + \
+            "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
+        # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
+        for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+                    + funcs + "\nhas_mine() { :; }\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
+                    "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1: $(cat $DIR/unit)\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
+                    "echo active > $DIR/unit; echo %d > $DIR/cancel\n"
+                    "keep_down() { mkdir -p $DIR/not-back; echo kn-vault > $DIR/not-back/$1; [[ %d == 0 ]] || echo active > $DIR/unit; }\n"
+                    "systemctl() { local n; n=$(cat $DIR/cancel); case $1 in is-active) cat $DIR/unit ;;\n"
+                    "stop) if (( n > 0 )); then echo $(( n - 1 )) > $DIR/cancel; return 1; fi; [[ %d == 1 && -e $DIR/not-back/vault ]] || echo inactive > $DIR/unit ;;\n"
+                    "start) echo active > $DIR/unit ;; esac; }\n"
+                    "restore vault; rc=$?; echo \"unit $(cat $DIR/unit), kept down $(ls $DIR/not-back 2>/dev/null)\"; exit $rc" % (cancelled, before, after))
+            r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
+            self.assertEqual((r.returncode, "put back vault: inactive" in r.stdout, "put back" in r.stdout), (0 if back else 1, back, back), r.stdout + r.stderr)
+            self.assertIn("unit active, kept down \n", r.stdout)           # it runs again either way, and nothing holds it
+            self.assertEqual("not all of it stopped" in r.stderr, not back, r.stderr)
+
     def test_a_rebuilt_machine_does_not_call_an_empty_restore_done(self):
         """Nothing to restore yet, with automatic restores: it marked itself restored and backed its empty apps up as the
         newest state (a review, 18 Dec 2026). It waits until a server has its backups."""
