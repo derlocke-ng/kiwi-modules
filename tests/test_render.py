@@ -3667,7 +3667,7 @@ trap 'test_clean' EXIT
             self.assertIn("iptables -I FORWARD %s -j ACCEPT\n" % way, gw)
             self.assertIn("iptables -D FORWARD %s -j ACCEPT 2>/dev/null || true\n" % way, gw)
         # what a PC at home sends on through this node comes in on kiwi-mesh-site: into the zone trusted, for good and now, once
-        # (firewalld refused all of it in the default zone, while the node itself answered: review of 24 Dec 2026)
+        # (the default zone passes nothing on)
         block = gw[gw.index("    for r in --permanent ''; do"):]
         block = block[:block.index("    done\n") + 9]
         self.assertLess(gw.index(block), gw.index("firewall-cmd -q --reload"))
