@@ -337,8 +337,8 @@ is "$(word p 10.8.0.9 8000)$(word p 10.8.0.9 8001)$(word p 10.8.0.7 8000)$(word 
 at r ip addr add 192.168.77.1/32 dev lo; at g ip route add 192.168.77.1/32 via 192.168.1.1; for x in 172.128.0.0/24 192.168.77.0/24; do at p ip route add $x dev vpn-a src 10.8.3.4; done
 is "$(word p 10.8.0.5 8001)$(word p 10.8.0.6 8000)$(word p 172.128.0.1 8000)$(word p 192.168.77.1 8000)" refusedrefusedrefusedrefused "not the gateway nodes' ports, not a stack network, not the LAN behind it"
 is "$(yes echo_of p 10.8.0.5)" yes "the gateway node itself answers the PC's echo"
-is "$(word p 10.9.0.9 8000)" same "a connection by the second master's range, through the node"
 is "$(tail -n 1 "$W/o/seen.8000") $(tail -n 1 "$W/l/seen.8000")" "10.8.3.4 10.8.3.4" "the node elsewhere and the one at home see the PC's own address"
+is "$(word p 10.9.0.9 8000)" same "a connection by the second master's range, through the node"
 is "$(tail -n 1 "$W/i/seen.8000")" 203.0.113.1 "the Internet sees the first master"
 is "$(tail -n 1 <(at g conntrack -L -s 10.8.3.4 2>/dev/null | grep -v 'dst=10.8.0.5 ' | grep -c .))" 0 "connections of the PC the gateway node keeps"
 under "$(rtt p 10.8.0.5)" 5 "to the gateway node, ms (away: $from_away to the master)"
