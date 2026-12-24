@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.232.1 — At home with two masters
+
+- **At home with two masters (vpn-server 1.16.1):** where a site's gateway node reaches one master through the other, a phone or PC at home renews its place at both, whatever its group may reach, and may ping both.
+- **Restore on a rebuilt machine (backup 1.7.1):** an app that something else starts while the restore stops it is stopped again. Before, nothing of it was restored and the next try came an hour later.
+
 ## 0.232.0 — A phone at home
 
 - **A phone at home (mesh 0.9.0, control 1.10.0, control-spare 1.2.0):** a phone that is at home reaches the machines there through its site's gateway node and keeps its one VPN address and its one name server. The gateway node answers names with its own DNS server; where it has none, or it does not answer, a master does. Needs kiwi-server 2.428.0 and Kiwi for Android with the same feature; without them nothing changes.
