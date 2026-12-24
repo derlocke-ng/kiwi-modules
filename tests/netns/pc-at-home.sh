@@ -313,20 +313,23 @@ card() {    # home|away [m]: the PC's card is on that LAN, or the phone's
     else at $n ip addr add 10.50.0.$(( 9 + last ))/24 dev lan; at $n ip route replace default via 10.50.0.1; fi
 }
 tun='' made=0
-fresh() {   # masters|g|h: the phone's tunnel started anew, as Android does it: another interface with its one key and address and no session
-    # of before, then the last one goes. Its peers: the two masters, or that gateway node alone
+fresh() {   # masters [g|h]|g|h: the phone's tunnel started anew, as Android does it: another interface with its one key and address and no session
+    # of before, then the last one goes. Its peers: the two masters (and a gateway node that is tried, for its own address), or that gateway node alone
     local was=$tun x; made=$(( made + 1 )); tun=tun$made
     at m ip link add $tun type wireguard; at m wg set $tun private-key <(echo "${K[m]}") fwmark 0x4b57
     if [ "$1" = masters ]; then
         at m wg set $tun peer "${P[a]}" endpoint "${PUB[a]}:51820" persistent-keepalive 25 allowed-ips "${RANGE[a]}" \
             peer "${P[b]}" endpoint "${PUB[b]}:51820" persistent-keepalive 25 allowed-ips "${RANGE[b]},${AT[b]}/32"
+        [ -z "${2:-}" ] || at m wg set $tun peer "${P[$2]}" preshared-key <(pair m "$2") endpoint "${LAN[$2]}:51830" allowed-ips "${VPN[$2]}/32"
     else at m wg set $tun peer "${P[$1]}" preshared-key <(pair m "$1") endpoint "${LAN[$1]}:51830" persistent-keepalive 25 allowed-ips 0.0.0.0/0; fi
     at m ip addr add "${VPN[m]}/32" dev $tun; at m ip link set $tun up mtu 1380
     for x in 10.8.0.0/16 10.9.0.0/16 $INTERNET/32; do at m ip route replace "$x" dev $tun src "${VPN[m]}"; done
     [ -z "$was" ] || at m ip link del "$was"
 }
-phone_home() {  # g|h: a ticket to each master at its own address, through the phone's own tunnel, to the one in use last; then the fresh tunnel
-    local x; A='' B=''
+phone_home() {  # g|h: the node answers a full-size ping while the masters carry all; a ticket to each master at its own address, through the
+    # phone's own tunnel, to the one in use last; then the fresh tunnel
+    local x; A='' B='' TRIED=no; fresh masters "$1"
+    until_ok 5 at m ping -c 1 -W 1 -M do -s 1352 "${VPN[$1]}" >/dev/null && TRIED=yes; until_ok 5 echo_of m 10.8.0.2 >/dev/null
     for x in b a; do
         printf -v "${x^}" '%s' "$(at m timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/51826" && printf "%s\n" "$2" >&3 && head -n 1 <&3' _ "${AT[$x]}" "${VPN[$1]} $(ticket $x 3600 "" m)" 2>/dev/null)"
     done
@@ -455,8 +458,8 @@ under "$(until_ok 20 echo_of m 10.8.0.1)" 15 "away: its own tunnel after, s"; un
 under "$(until_ok 20 at g nft get element inet kiwi_mesh_pc pcs "{ 10.8.3.5 }")" 15 "the gateway node knows it after, s"; until_ok 20 at h nft get element inet kiwi_mesh_pc pcs "{ 10.8.3.5 }" >/dev/null
 ( get m 10.8.0.9 8000 35 > "$W/open1" ) & O1=$!; ( get m 10.8.0.7 8000 35 > "$W/open2" ) & O2=$!; ( get m $INTERNET 8000 35 > "$W/open3" ) & O3=$!
 sleep 3; card home m; under "$(until_ok 10 echo_of m 10.8.0.1)" 5 "on the LAN at home, its own tunnel after, s"
-phone_home g; is "${A%% *} ${B%% *}" "ok ok" "both masters take its ticket, each at its own address"
-under "$(until_ok 5 echo_of m 10.8.0.1)" 2 "the first master through the node after, s"
+phone_home g; is "$TRIED" yes "the node answers it while the masters still carry it"; is "${A%% *} ${B%% *}" "ok ok" "both masters take its ticket, each at its own address"
+under "$(until_ok 5 echo_of m 10.8.0.1)" 2 "the first master through the node after, s"; under "$(until_ok 5 echo_of m 10.8.0.2)" 2 "the second, s"
 is "$(at m wg show $tun peers)" "${P[g]}" "its one peer is the gateway node"
 is "$(word m 10.8.0.9 8000)$(word m 10.8.0.9 8001)$(word m 10.8.0.7 8000)$(word m 10.8.0.7 8001)$(word m $INTERNET 8000)" samerefusedsamerefusedsame "its group through the node: o and l at port 8000, not 8001; the Internet"
 is "$(tail -n 1 "$W/o/seen.8000") $(tail -n 1 "$W/l/seen.8000")" "10.8.3.5 10.8.3.5" "the node elsewhere and the one at home see its own address"
@@ -466,7 +469,7 @@ card away m; fresh masters; under "$(until_ok 10 echo_of m 10.8.0.1)" 5 "it leav
 wait $O1 $O2 $O3
 for x in "1 the node elsewhere" "2 the node at home" "3 the Internet"; do got=$(cat "$W/open${x%% *}"); is "${got%% *}" same "the connection to ${x#* }, open all the time"; under "${got##* }" 6 "its longest silence, s"; done
 echo "== 8 the one address for names: at the gateway node with a DNS server, at a master through the one without"
-own=$(sed -n 's/^DNS_AT=.* DNS_OWN="\([0-9.]*\)"$/\1/p' "$W/g/out/kiwi/mesh.sh"); [ -n "$own" ] || no "g: its mesh.sh names no DNS server"
+own=$(awk '/^  [^ ].*pihole:$/ {f = 1} f && /ipv4_address:/ {print $2; exit}' "$W/g/out/docker-compose.yml"); [ -n "$own" ] || no "g: its compose file names no address for its DNS server"
 ip link add vd netns g type veth peer name eth0 netns d; at g ip link set vd master kb0 up; at d ip addr add "$own/24" dev eth0; at d ip link set eth0 up; at d ip route add default via 172.128.0.1
 for x in udp tcp; do        # (its published port, as podman and docker open one)
     at g iptables-nft -t nat -A PREROUTING -m addrtype --dst-type LOCAL -p $x --dport 53 -j DNAT --to-destination "$own"; at g iptables-nft -A FORWARD -o kb0 -d "$own" -p $x --dport 53 -j ACCEPT
