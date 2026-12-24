@@ -7641,7 +7641,7 @@ class TestAccess(unittest.TestCase):
         link = [x for x in start if "51827" in x]
         self.assertRegex(link[0], r"^iptables -t nat -A PREROUTING -i wg-masters -s 10\.8\.0\.0/\d+ -d 10\.8\.0\.1 -p tcp --dport 51826 -j DNAT --to-destination 10\.8\.0\.1:51827$")
         self.assertEqual(link[1], "iptables -I INPUT 1 -p tcp --dport 51827 -j DROP")
-        self.assertEqual([x for x in link[2:] if " -i wg-masters -s 10.8.0.0/" not in x], [])
+        self.assertEqual([x for x in link[2:] if " -i wg-masters -s 10.8.0.0/" not in x or " --ctstate DNAT " not in x], [])
         self.assertEqual([x for x in start if "--dport 51826" in x and "-i wg-masters" in x and " DNAT " not in x], [])
         on = "iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d 10.8.0.2 -p tcp --dport 51826 -j ACCEPT"
         self.assertGreater(start.index(on), max(i for i, x in enumerate(start) if x.startswith("iptables -A KIWI_MASTERS") and x.endswith("-j DROP")))

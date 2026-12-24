@@ -504,8 +504,9 @@ own_way() {     # PC: as its agent does while the second master does not answer 
 by() { at g ip route get "$1" | grep -q "dev kiwi-mesh-$2 "; }          # MASTER'S-ADDRESS LETTER: the gateway node reaches it through that tunnel
 shut() { at "${4:-r}" iptables-nft "$1" FORWARD -s "$2" -d "${PUB[$3]}" -p udp -j DROP; }     # -I|-D WHO MASTER [ROUTER]: that one's own tunnel to a master
 cat > "$W/ask.py" <<'P'
-import socket, sys, threading
-# SOURCE ADDRESS PORT [LINE]: the answer to one line, from that source address; "many" ADDRESS PORT N: how many of N connections at once are taken
+import socket, sys, threading, time
+# SOURCE ADDRESS PORT [LINE [SECONDS]]: the answer to one line, from that source address, or to one again and again for so long; "many" ADDRESS
+# PORT N: how many of N connections at once are taken
 def one(at, src=None, most=3.0):
     s = socket.socket(); s.settimeout(most)
     if src: s.bind((src, 0))
@@ -516,11 +517,15 @@ if sys.argv[1] == "many":
         try: one((sys.argv[2], int(sys.argv[3])), None, 0.8).close(); got.append(1)
         except OSError: pass
     t = [threading.Thread(target=go) for _ in range(int(sys.argv[4]))]; [x.start() for x in t]; [x.join() for x in t]; print(len(got)); sys.exit(0)
-try:
-    s = one((sys.argv[2], int(sys.argv[3])), None if sys.argv[1] == "-" else sys.argv[1])
-    if len(sys.argv) < 5: print("open"); sys.exit(0)
-    s.sendall(sys.argv[4].encode() + b"\n"); print(s.recv(99).decode().strip() or "none")
-except OSError: print("none")
+end = time.time() + float(sys.argv[5] if len(sys.argv) > 5 else 0)
+while True:
+    try:
+        s = one((sys.argv[2], int(sys.argv[3])), None if sys.argv[1] == "-" else sys.argv[1], 3.0 if len(sys.argv) < 6 else 0.8)
+        if len(sys.argv) < 5: print("open"); break
+        s.sendall(sys.argv[4].encode() + b"\n"); print(s.recv(99).decode().strip() or "none", flush=True); s.close()
+    except OSError: print("none", flush=True)
+    if time.time() > end: break
+    time.sleep(0.4)
 P
 ask() { at "$1" python3 "$W/ask.py" "${@:2}"; }
 at net ip link set vhainet up; until_ok 20 by 10.8.0.1 a >/dev/null; pc p; for n in p w; do own_tunnel $n; until_ok 10 echo_of $n 10.8.0.1 >/dev/null; until_ok 10 echo_of $n 10.9.0.2 >/dev/null; home $n g; done; phone_home g
@@ -545,8 +550,8 @@ at b python3 "$W/serve.py" 8000 "$W/b/seen" & at b python3 "$W/serve.py" 443 "$W
 said=; for n in m p; do for x in 53 443 8000 51825 51827; do said+="$(ask $n - 10.8.0.2 $x) "; done; done
 is "$said" "none none none none none none none none none none " "the narrow group at the second master: names, a page, a program, the masters' list, the link's own port"
 is "$(ask w - 10.8.0.2 51825) $(ask w - 10.8.0.2 51827) $(ask w - 10.8.0.1 51827)" "none none none" "nor the wide one at the masters' own ports"
-x=$(ask m many 10.8.0.2 51826 60); under "$x" 40 "of 60 connections of the phone at once the second master takes"; [ "$x" -ge 20 ] || no "too few: $x"
-is "$(newer m b 10.8.0.2) $(newer p b 10.8.0.2)" "none ok" "the phone has to wait, the PC does not"
+ask m many 10.8.0.2 51826 60 > "$W/many" & MANY=$!; sleep 0.4; is "$(ask p many 10.8.0.2 51826 5)" 5 "while the phone opens 60 connections at once the second master takes all of the PC's 5"
+wait $MANY; x=$(cat "$W/many"); under "$x" 40 "and of the phone's"; [ "$x" -ge 20 ] || no "too few: $x"
 echo "== 9d the other way round: the gateway node reaches the first master through the second one"
 shut -D 192.168.1.2 b; until_ok 20 by 10.8.0.2 b >/dev/null; shut -I 192.168.1.2 a; under "$(until_ok 20 by 10.8.0.1 b)" 10 "after, s"; until_ok 20 echo_of w 10.8.0.1 >/dev/null
 is "$(newer p a 10.8.0.1) $(newer w a 10.8.0.1)" "ok ok" "the first master takes the narrow group's and the wide one's"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
@@ -565,12 +570,13 @@ thief g a 10.8.3.4; until_ok 20 echo_of z 10.8.0.2 >/dev/null
 ta="10.8.0.5 $(ticket a 3600 "" p)" tb="10.8.0.5 $(ticket b 3600 "" p)"
 is "$(ask z 10.8.3.4 10.8.0.1 51826 "$ta" | cut -c1-2) $(at_node a p)$(at_node b p)" "ok 11" "the gateway node that carries the PC can send as the PC: the tickets hold it there"
 ( while :; do ask z 10.8.3.4 10.8.0.1 51826 "$ta"; sleep 1.1; done > "$W/lies" 2>&1 ) & LIES=$!
-card away; shut -I 10.50.0.9 a e; own_tunnel p; under "$(until_ok 10 echo_of p 10.9.0.2)" 5 "the PC leaves for a place that reaches the second master alone: its own tunnel there after, s"
-( get p 10.9.0.7 8000 24 > "$W/open1" ) & O1=$!; sleep 1
-is "$(at_node b p)" 0 "that master has its address back"
-said=; for _ in 1 2 3; do said+="$(ask z 10.8.3.4 10.8.0.2 51826 "$tb" | cut -d' ' -f1), "; sleep 1.5; done
-case $said in *ok*) no "the node takes the PC's address there over the link: $said" ;; *) ok "the node does not get it over the link: $said" ;; esac
-is "$(at_node b p)" 0 "the second master still has it at the PC"
+# (the first master hears three seconds late that the PC left: until then the PC is at the node there, and the second one has to know better)
+word_of() { local x; for x in $(ip netns pids a); do case $(tr '\0' ' ' < "/proc/$x/cmdline" 2>/dev/null) in "bash /etc/wireguard/masters.sh "*) kill "-$1" "$x" ;; esac; done; }
+card away; shut -I 10.50.0.9 a e; word_of STOP; ( sleep 3; word_of CONT ) & ask z 10.8.3.4 10.8.0.2 51826 "$tb" 5 > "$W/lies2" & LIES2=$!
+own_tunnel p; under "$(until_ok 10 echo_of p 10.9.0.2)" 5 "the PC leaves for a place that reaches the second master alone: its own tunnel there after, s"
+( get p 10.9.0.7 8000 24 > "$W/open1" ) & O1=$!; wait $LIES2; said=$(sed 's/^ok .*/ok/' "$W/lies2" | uniq | tr '\n' ','); case $said in *elsewhere*) ;; *) no "no lie came in time to show anything" ;; esac
+case ${said#*elsewhere} in *ok*) no "the node gets the PC's address there again, over the link: $said" ;; *) ok "the node, over the link: $said" ;; esac
+is "$(at_node b p)" 0 "the second master has it at the PC"
 gone() { [ "$(at_node a p)" = 0 ]; }; under "$(until_ok 20 gone)" 12 "the first master takes it back though the node goes on handing over its ticket, after, s"
 sleep 3; is "$(at_node a p)$(at_node b p)" 00 "and it stays with the PC at both"; kill $LIES 2>/dev/null
 wait $O1; got=$(cat "$W/open1"); is "${got%% *}" same "the PC's connection through the second master meanwhile"; under "${got##* }" 3 "its longest silence, s"
