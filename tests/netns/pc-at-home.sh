@@ -9,6 +9,7 @@
 # and a television t that g translates. o is a node elsewhere, i a server on the Internet. The PC p (group web: port 8000 of l and o, and
 # the Internet) comes and goes; the PC w (group inside: every node, no Internet) is at home. 20 ms there and back on each line to the Internet.
 # The phone m (group web) comes and goes too, with a fresh tunnel each time. The masters have a DNS server, and of the gateway nodes g alone (d).
+# z is a thief's computer with a node's key (9).
 # What the PC's agent, the phone's app and the control node do is written here. NETD=no: the nodes have no systemd-networkd, as Fedora CoreOS and uCore.
 set -u
 case ${1:-} in netd=*) NETD=${1#netd=}; shift; unset NETNS_VM ;; esac
@@ -49,7 +50,7 @@ P
 fi
 
 
-N="net ha hb a b r e g h l o p w t i m d"
+N="net ha hb a b r e g h l o p w t i m d z"
 for n in $N; do ip netns add "$n" || exit 1; at "$n" ip link set lo up; done
 for s in inet lan away; do at net ip link add "$s" type bridge; at net ip link set "$s" up; done
 plug() {    # NAMESPACE BRIDGE ADDRESS
@@ -63,7 +64,7 @@ PEERS="g h l o p w m"; INTERNET=198.51.100.9
 plug ha inet 203.0.113.1/24; plug hb inet 203.0.113.2/24; plug o inet 203.0.113.50/24; plug i inet 203.0.113.99/24; at i ip addr add $INTERNET/32 dev lo
 plug r inet 203.0.113.9/24; plug r lan 192.168.1.1/24; plug e inet 203.0.113.10/24; plug e away 10.50.0.1/24
 for n in g h l; do plug $n lan "${LAN[$n]}/24"; at $n ip route add default via 192.168.1.1; done
-plug w lan 192.168.1.51/24; at w ip route add default via 192.168.1.1; plug t lan 192.168.1.60/24; at t ip route add default via 192.168.1.2
+plug z inet 203.0.113.70/24; plug w lan 192.168.1.51/24; at w ip route add default via 192.168.1.1; plug t lan 192.168.1.60/24; at t ip route add default via 192.168.1.2
 for n in ha hb o r e; do at $n tc qdisc add dev inet root netem delay 10ms; at $n ip route replace $INTERNET via 203.0.113.99 2>/dev/null; done
 for n in r e; do at $n sysctl -qw net.ipv4.ip_forward=1; at $n iptables-nft -t nat -A POSTROUTING -o inet -j MASQUERADE; done
 for n in p m; do ip link add v$n type veth peer name lan netns $n; ip link set v$n netns net; at net ip link set v$n up; done
@@ -303,8 +304,8 @@ to() {          # PC g|h: that node carries the ranges, and the masters' peers h
     at $1 ip route replace 10.9.0.0/16 dev vpn-a src "${VPN[$1]}"
     at $1 wg set vpn-a peer "${P[$2]}" preshared-key <(pair "$1" "$2") endpoint "${LAN[$2]}:51830" persistent-keepalive 25 allowed-ips "10.8.0.0/16,10.9.0.0/16,$INTERNET/32,172.128.0.0/24,192.168.77.0/24"
 }
-hand() { say "$3" "$1" "${VPN[$2]} $(ticket "$1" 3600 "" "$3")"; }     # MASTER g|h PC
-home() { A=$(hand a "$2" "$1"); B=$(hand b "$2" "$1"); to "$1" "$2"; }           # PC g|h
+hand() { say "$3" "$1" "${VPN[$2]} $(ticket "$1" "${4:-3600}" "" "$3")"; }     # MASTER g|h PC [SECONDS]
+home() { A=$(hand a "$2" "$1"); B=$(hand b "$2" "$1" "${3:-}"); to "$1" "$2"; }           # PC g|h [SECONDS, the second master's]
 card() {    # home|away [m]: the PC's card is on that LAN, or the phone's
     local n=${2:-p} last=0; [ "${2:-p}" = p ] || last=2
     at net ip link set v$n down; at net ip link set v$n nomaster; at $n ip addr flush dev lan; at $n ip link set lan up
@@ -312,26 +313,26 @@ card() {    # home|away [m]: the PC's card is on that LAN, or the phone's
     if [ "$1" = home ]; then at $n ip addr add 192.168.1.5$last/24 dev lan; at $n ip route replace default via 192.168.1.1
     else at $n ip addr add 10.50.0.$(( 9 + last ))/24 dev lan; at $n ip route replace default via 10.50.0.1; fi
 }
-tun='' made=0
+tun='' made=0 ph=m          # (ph: the phone these are about)
 fresh() {   # masters [g|h]|g|h: the phone's tunnel started anew, as Android does it: another interface with its one key and address and no session
     # of before, then the last one goes. Its peers: the two masters (and a gateway node that is tried, for its own address), or that gateway node alone
     local was=$tun x; made=$(( made + 1 )); tun=tun$made
-    at m ip link add $tun type wireguard; at m wg set $tun private-key <(echo "${K[m]}") fwmark 0x4b57
+    at "$ph" ip link add $tun type wireguard; at "$ph" wg set $tun private-key <(echo "${K[$ph]}") fwmark 0x4b57
     if [ "$1" = masters ]; then
-        at m wg set $tun peer "${P[a]}" endpoint "${PUB[a]}:51820" persistent-keepalive 25 allowed-ips "${RANGE[a]}" \
+        at "$ph" wg set $tun peer "${P[a]}" endpoint "${PUB[a]}:51820" persistent-keepalive 25 allowed-ips "${RANGE[a]}" \
             peer "${P[b]}" endpoint "${PUB[b]}:51820" persistent-keepalive 25 allowed-ips "${RANGE[b]},${AT[b]}/32"
-        [ -z "${2:-}" ] || at m wg set $tun peer "${P[$2]}" preshared-key <(pair m "$2") endpoint "${LAN[$2]}:51830" allowed-ips "${VPN[$2]}/32"
-    else at m wg set $tun peer "${P[$1]}" preshared-key <(pair m "$1") endpoint "${LAN[$1]}:51830" persistent-keepalive 25 allowed-ips 0.0.0.0/0; fi
-    at m ip addr add "${VPN[m]}/32" dev $tun; at m ip link set $tun up mtu 1380
-    for x in 10.8.0.0/16 10.9.0.0/16 $INTERNET/32; do at m ip route replace "$x" dev $tun src "${VPN[m]}"; done
-    [ -z "$was" ] || at m ip link del "$was"
+        [ -z "${2:-}" ] || at "$ph" wg set $tun peer "${P[$2]}" preshared-key <(pair "$ph" "$2") endpoint "${LAN[$2]}:51830" allowed-ips "${VPN[$2]}/32"
+    else at "$ph" wg set $tun peer "${P[$1]}" preshared-key <(pair "$ph" "$1") endpoint "${LAN[$1]}:51830" persistent-keepalive 25 allowed-ips 0.0.0.0/0; fi
+    at "$ph" ip addr add "${VPN[$ph]}/32" dev $tun; at "$ph" ip link set $tun up mtu 1380
+    for x in 10.8.0.0/16 10.9.0.0/16 $INTERNET/32; do at "$ph" ip route replace "$x" dev $tun src "${VPN[$ph]}"; done
+    [ -z "$was" ] || at "$ph" ip link del "$was"
 }
-phone_home() {  # g|h: the node answers a full-size ping while the masters carry all; a ticket to each master at its own address, through the
-    # phone's own tunnel, to the one in use last; then the fresh tunnel
+phone_home() {  # g|h [SECONDS]: the node answers a full-size ping while the masters carry all; a ticket to each master at its own address, through the
+    # phone's own tunnel, to the one in use last; then the fresh tunnel. SECONDS: how long the second master's ticket holds
     local x; A='' B='' TRIED=no; fresh masters "$1"
-    until_ok 5 at m ping -c 1 -W 1 -M do -s 1352 "${VPN[$1]}" >/dev/null && TRIED=yes; until_ok 5 echo_of m 10.8.0.2 >/dev/null
+    until_ok 5 at "$ph" ping -c 1 -W 1 -M do -s 1352 "${VPN[$1]}" >/dev/null && TRIED=yes; until_ok 5 echo_of m 10.8.0.2 >/dev/null
     for x in b a; do
-        printf -v "${x^}" '%s' "$(at m timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/51826" && printf "%s\n" "$2" >&3 && head -n 1 <&3' _ "${AT[$x]}" "${VPN[$1]} $(ticket $x 3600 "" m)" 2>/dev/null)"
+        printf -v "${x^}" '%s' "$(at "$ph" timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/51826" && printf "%s\n" "$2" >&3 && head -n 1 <&3' _ "${AT[$x]}" "${VPN[$1]} $(ticket $x "$( [ $x = a ] && echo 3600 || echo "${2:-3600}" )" "" "$ph")" 2>/dev/null)"
     done
     fresh "$1"
 }
@@ -489,5 +490,89 @@ own_tunnel w; until_ok 10 echo_of w 10.8.0.1 >/dev/null; home w h; until_ok 5 ec
 is "$(names m)" "a a " "through the node without a DNS server a master answers, in the narrow group"; is "$(names w)" "a a " "and in the wide one"
 at net ip link set vhainet down; under "$(until_ok 20 named m b)" 10 "the first master is away: the second one answers after, s"; is "$(names w)" "b b " "and the PC"; at net ip link set vhainet up
 kill $D 2>/dev/null
+echo "== 9 newer tickets, from home to both masters"
+newer() {       # NAMESPACE MASTER ADDRESS: a newer ticket to that master, asked at this address, the way everything goes; the answer's first word
+    local x; x=$(at "$1" timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/51826" && printf "%s\n" "$2" >&3 && head -n 1 <&3' _ "$3" "${VPN[g]} $(ticket "$2" 3600 "" "$1")" 2>/dev/null)
+    x=${x:-none}; case $x in ok*) echo ok ;; *) echo "$x" ;; esac
+}
+at_node() { at "$1" wg show wg0 allowed-ips | awk -v k="${P[g]}" '$1 == k' | grep -c "[ 	]${VPN[$2]}/32"; }     # MASTER PC: 1: that master has its address at g
+own_way() {     # PC: as its agent does while the second master does not answer in its range through the node: by its own tunnel there, for that one address
+    local x
+    at $1 ip route replace 10.9.0.2/32 dev vpn-b src "${VPN[$1]}"; at $1 wg set vpn-b peer "${P[b]}" remove peer "${P[b]}" endpoint "${PUB[b]}:51820" allowed-ips 10.9.0.2/32
+    x=$(hand b g $1); at $1 wg set vpn-b peer "${P[b]}" remove peer "${P[b]}" endpoint "${PUB[b]}:51820" allowed-ips ""; at $1 ip route del 10.9.0.2/32 dev vpn-b; echo "${x%% *}"
+}
+by() { at g ip route get "$1" | grep -q "dev kiwi-mesh-$2 "; }          # MASTER'S-ADDRESS LETTER: the gateway node reaches it through that tunnel
+shut() { at "${4:-r}" iptables-nft "$1" FORWARD -s "$2" -d "${PUB[$3]}" -p udp -j DROP; }     # -I|-D WHO MASTER [ROUTER]: that one's own tunnel to a master
+cat > "$W/ask.py" <<'P'
+import socket, sys, threading
+# SOURCE ADDRESS PORT [LINE]: the answer to one line, from that source address; "many" ADDRESS PORT N: how many of N connections at once are taken
+def one(at, src=None, most=3.0):
+    s = socket.socket(); s.settimeout(most)
+    if src: s.bind((src, 0))
+    s.connect(at); return s
+if sys.argv[1] == "many":
+    got = []
+    def go():
+        try: one((sys.argv[2], int(sys.argv[3])), None, 0.8).close(); got.append(1)
+        except OSError: pass
+    t = [threading.Thread(target=go) for _ in range(int(sys.argv[4]))]; [x.start() for x in t]; [x.join() for x in t]; print(len(got)); sys.exit(0)
+try:
+    s = one((sys.argv[2], int(sys.argv[3])), None if sys.argv[1] == "-" else sys.argv[1])
+    if len(sys.argv) < 5: print("open"); sys.exit(0)
+    s.sendall(sys.argv[4].encode() + b"\n"); print(s.recv(99).decode().strip() or "none")
+except OSError: print("none")
+P
+ask() { at "$1" python3 "$W/ask.py" "${@:2}"; }
+at net ip link set vhainet up; until_ok 20 by 10.8.0.1 a >/dev/null; pc p; for n in p w; do own_tunnel $n; until_ok 10 echo_of $n 10.8.0.1 >/dev/null; until_ok 10 echo_of $n 10.9.0.2 >/dev/null; home $n g; done; phone_home g
+until_ok 10 echo_of m 10.8.0.2 >/dev/null
+is "$(newer p a 10.8.0.1) $(newer p b 10.9.0.2)" "ok ok" "a PC in the narrow group, at both masters"; is "$(newer w a 10.8.0.1) $(newer w b 10.9.0.2)" "ok ok" "a PC in the wide one"
+is "$(newer m a 10.8.0.1) $(newer m b 10.8.0.2)" "ok ok" "a phone in the narrow group"
+shut -I 192.168.1.2 b; under "$(until_ok 20 by 10.8.0.2 a)" 10 "the gateway node reaches the second master through the first one alone after, s"
+under "$(until_ok 20 echo_of w 10.8.0.2)" 15 "and the second master answers that way after, s"
+is "$(newer p a 10.8.0.1) $(newer p b 10.8.0.2)" "ok ok" "a PC in the narrow group, at both masters"; is "$(newer w a 10.8.0.1) $(newer w b 10.8.0.2)" "ok ok" "a PC in the wide one"
+is "$(newer m a 10.8.0.1) $(newer m b 10.8.0.2)" "ok ok" "a phone in the narrow group"
+is "$(own_way p) $(own_way w)" "ok ok" "a PC that asks in the second master's range: by its own tunnel"
+echo "== 9b the second master's tickets run out meanwhile"
+for n in p w; do own_tunnel $n; until_ok 10 echo_of $n 10.8.0.1 >/dev/null; until_ok 10 echo_of $n 10.9.0.2 >/dev/null; home $n g 6; done; phone_home g 6; is "${A%% *} ${B%% *}" "ok ok" "home again, with six seconds at the second master"
+sleep 9; is "$(at_node b p)$(at_node b w)$(at_node b m) $(at_node a p)$(at_node a w)$(at_node a m)" "000 111" "it has forgotten the PCs and the phone, the first one has not"
+is "$(newer p b 10.8.0.2) $(newer w b 10.8.0.2) $(newer m b 10.8.0.2)" "ok ok ok" "it takes a new one from each"; sleep 3
+is "$(at_node b p)$(at_node b w)$(at_node b m)" 111 "and has their addresses at the node again"
+is "$(newer p b 10.8.0.2) $(newer w b 10.8.0.2) $(newer m b 10.8.0.2)" "ok ok ok" "and the one after that"
+own_tunnel w; at w ip link del vpn-a; at w ip link del vpn-b; keep=$tun; tun='' ph=w; phone_home g 6; is "${A%% *} ${B%% *}" "ok ok" "a phone in the wide group comes home, with six seconds at the second master"
+sleep 9; is "$(at_node b w) $(newer w a 10.8.0.1) $(newer w b 10.8.0.2)" "0 ok ok" "forgotten there, it renews at both"; sleep 3; is "$(at_node b w)" 1 "and is at the node again"; tun=$keep ph=m
+echo "== 9c nothing else comes with it"
+at b python3 "$W/serve.py" 8000 "$W/b/seen" & at b python3 "$W/serve.py" 443 "$W/b/seen" & sleep 1
+said=; for n in m p; do for x in 53 443 8000 51825 51827; do said+="$(ask $n - 10.8.0.2 $x) "; done; done
+is "$said" "none none none none none none none none none none " "the narrow group at the second master: names, a page, a program, the masters' list, the link's own port"
+is "$(ask w - 10.8.0.2 51825) $(ask w - 10.8.0.2 51827) $(ask w - 10.8.0.1 51827)" "none none none" "nor the wide one at the masters' own ports"
+x=$(ask m many 10.8.0.2 51826 60); under "$x" 40 "of 60 connections of the phone at once the second master takes"; [ "$x" -ge 20 ] || no "too few: $x"
+is "$(newer m b 10.8.0.2) $(newer p b 10.8.0.2)" "none ok" "the phone has to wait, the PC does not"
+echo "== 9d the other way round: the gateway node reaches the first master through the second one"
+shut -D 192.168.1.2 b; until_ok 20 by 10.8.0.2 b >/dev/null; shut -I 192.168.1.2 a; under "$(until_ok 20 by 10.8.0.1 b)" 10 "after, s"; until_ok 20 echo_of w 10.8.0.1 >/dev/null
+is "$(newer p a 10.8.0.1) $(newer w a 10.8.0.1)" "ok ok" "the first master takes the narrow group's and the wide one's"; shut -D 192.168.1.2 a; until_ok 20 by 10.8.0.1 a >/dev/null
+echo "== 9e nodes that lie: with a ticket they saw, from an address that is not theirs"
+thief() {       # NODE MASTER ADDRESS...: z with this node's key, at that master alone, and these addresses beside the node's
+    local n=$1 m=$2 x; shift 2
+    kill "$(cat "$W/$n/watch.pid")" 2>/dev/null; for x in a b; do at $n ip link del kiwi-mesh-$x 2>/dev/null; done; at z ip link del lie 2>/dev/null
+    at z ip link add lie type wireguard; at z wg set lie private-key <(echo "${K[$n]}") peer "${P[$m]}" endpoint "${PUB[$m]}:51820" persistent-keepalive 5 allowed-ips 10.8.0.0/16
+    for x in "${VPN[$n]}" "$@"; do at z ip addr add "$x/32" dev lie; done; at z ip link set lie up mtu 1380; at z ip route add 10.8.0.0/16 dev lie src "${VPN[$n]}"
+}
+thief o a 10.8.3.5; until_ok 20 echo_of z 10.8.0.2 >/dev/null
+ta="10.8.0.5 $(ticket a 3600 "" m)" tb="10.8.0.5 $(ticket b 3600 "" m)"
+is "$(ask z 10.8.0.9 10.8.0.1 51826 "$ta"), $(ask z 10.8.0.9 10.8.0.2 51826 "$tb")" "no address, no address" "a node elsewhere, from its own address: both masters hear it"
+is "$(ask z 10.8.3.5 10.8.0.1 51826 "$ta"), $(ask z 10.8.3.5 10.8.0.2 51826 "$tb")" "none, none" "as the phone: nothing of it arrives, at the first master nor over the link"
+thief g a 10.8.3.4; until_ok 20 echo_of z 10.8.0.2 >/dev/null
+ta="10.8.0.5 $(ticket a 3600 "" p)" tb="10.8.0.5 $(ticket b 3600 "" p)"
+is "$(ask z 10.8.3.4 10.8.0.1 51826 "$ta" | cut -c1-2) $(at_node a p)$(at_node b p)" "ok 11" "the gateway node that carries the PC can send as the PC: the tickets hold it there"
+( while :; do ask z 10.8.3.4 10.8.0.1 51826 "$ta"; sleep 1.1; done > "$W/lies" 2>&1 ) & LIES=$!
+card away; shut -I 10.50.0.9 a e; own_tunnel p; under "$(until_ok 10 echo_of p 10.9.0.2)" 5 "the PC leaves for a place that reaches the second master alone: its own tunnel there after, s"
+( get p 10.9.0.7 8000 24 > "$W/open1" ) & O1=$!; sleep 1
+is "$(at_node b p)" 0 "that master has its address back"
+said=; for _ in 1 2 3; do said+="$(ask z 10.8.3.4 10.8.0.2 51826 "$tb" | cut -d' ' -f1), "; sleep 1.5; done
+case $said in *ok*) no "the node takes the PC's address there over the link: $said" ;; *) ok "the node does not get it over the link: $said" ;; esac
+is "$(at_node b p)" 0 "the second master still has it at the PC"
+gone() { [ "$(at_node a p)" = 0 ]; }; under "$(until_ok 20 gone)" 12 "the first master takes it back though the node goes on handing over its ticket, after, s"
+sleep 3; is "$(at_node a p)$(at_node b p)" 00 "and it stays with the PC at both"; kill $LIES 2>/dev/null
+wait $O1; got=$(cat "$W/open1"); is "${got%% *}" same "the PC's connection through the second master meanwhile"; under "${got##* }" 3 "its longest silence, s"
 [ "$bad" = 0 ] && echo "all as expected" || { echo "NOT as expected"; for n in g h l; do echo "---- $n"; tail -n 12 "$W/$n/watch.log" "$W/$n/mesh.log" "$W/$n/gw.log" 2>/dev/null; done; at g nft list table inet kiwi_mesh_pc; at g ip rule; at g ip route show table 154; at g wg show kiwi-mesh-site allowed-ips; at g iptables-nft -t mangle -S KIWI_HOME; }
 exit $bad
