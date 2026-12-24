@@ -321,7 +321,9 @@ N
     # A PC at home has `-` as its LAN address: it connects to this machine, never the other way. Which way it takes is the
     # PC's choice, and WireGuard there drops what comes the other way, so it is answered where it was heard last
     # (pc_table): on kiwi-mesh-site after a packet from there, through a master after one from there, or when nothing of it
-    # came to kiwi-mesh-site for a minute (it says something every 25 s while it is there). Its line counts for an hour
+    # came to kiwi-mesh-site for a minute (it says something every 25 s while it is there). But a connection it opened to
+    # this machine's address in the second master's range, before it came, stays with that master: only there is its answer
+    # given that address again (a PC reaches the second master's range alone through it). Its line counts for an hour
     # after the control node last said it (the machine's agent touches the file): a PC that was removed is out by then,
     # also while the control node cannot be reached.
     declare -A n_line=() n_pub=() n_vpn=() n_miss=() n_direct=() n_pc=() n_rx=() n_heard=()
@@ -352,12 +354,13 @@ table inet kiwi_mesh_pc {
     chain came {
         type filter hook prerouting priority mangle + 2; policy accept;
         iifname "$SITE" ip saddr @pcs ip saddr != @here add @here { ip saddr }
-        iifname { "kiwi-mesh-a", "kiwi-mesh-b" } ip saddr @here delete @here { ip saddr }
-        iifname != "kiwi-mesh-*" ip daddr @here meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
+        iifname "kiwi-mesh-a" ip saddr @here delete @here { ip saddr }
+        iifname "kiwi-mesh-b" ct state new ip saddr @here delete @here { ip saddr }
+        iifname != "kiwi-mesh-*" ip daddr @here ct mark and $MARKS != ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
     }
     chain goes {
         type route hook output priority mangle + 2; policy accept;
-        ip daddr @here meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
+        ip daddr @here ct mark and $MARKS != ${MARK[b]} meta mark set meta mark and $(( ~MARKS & 0xffffffff )) or ${MARK[pc]}
     }
 }
 N

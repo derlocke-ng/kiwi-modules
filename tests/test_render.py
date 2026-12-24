@@ -3493,8 +3493,10 @@ trap 'test_clean' EXIT
         self.assertEqual(read(t, "state.seen"), "port 51830\ny master\n")
         table = read(t, "tables.seen")
         self.assertIn('iifname "kiwi-mesh-site" ip saddr @pcs ip saddr != @here add @here { ip saddr }', table)
-        self.assertIn('iifname { "kiwi-mesh-a", "kiwi-mesh-b" } ip saddr @here delete @here { ip saddr }', table)
-        self.assertEqual(table.count("ip daddr @here meta mark set meta mark and 4278255615 or 0x00c10000"), 2)
+        self.assertIn('iifname "kiwi-mesh-a" ip saddr @here delete @here { ip saddr }', table)
+        # a connection in the second master's range stays with that master, and says nothing about where the PC is
+        self.assertIn('iifname "kiwi-mesh-b" ct state new ip saddr @here delete @here { ip saddr }', table)
+        self.assertEqual(table.count("ip daddr @here ct mark and 0x00ff0000 != 0x00b10000 meta mark set meta mark and 4278255615 or 0x00c10000"), 2)
         # who comes in there reaches this machine alone: nothing behind it, no other peer
         self.assertIn('echo "iifname \\"$SITE\\" ip daddr != $own drop"', sh)
         # an address of the network's own machines, or no such address, is no PC
