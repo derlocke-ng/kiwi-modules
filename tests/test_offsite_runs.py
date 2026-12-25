@@ -94,7 +94,7 @@ elif cmd in ("move", "moveto"):
     if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/cut-back"): os.rename(F + "/cut-back", F + "/cut")
     src, dst = where(words[0]), where(words[1])
     if not os.path.isdir(src): sys.exit(3)
-    if os.path.exists(F + "/one-step") and not os.path.exists(dst):     # a server that moves a folder as one: WebDAV, SFTP
+    if os.path.exists(F + "/one-step") and not os.path.exists(dst) and only is None:     # a server that moves a folder as one: WebDAV, SFTP
         os.makedirs(os.path.dirname(dst), exist_ok=True); os.rename(src, dst)
         if os.path.exists(F + "/cut"): os.remove(F + "/cut"); os.kill(os.getppid(), 9)
         sys.exit(1 if os.path.exists(F + "/late") else 0)               # (late: it answered when rclone had given up)
@@ -648,7 +648,7 @@ class OffsiteRuns(unittest.TestCase):
         with open(self.fake + "/log") as f:
             log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy "))]
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
-        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3 + ([["sync", "/data"]]), log)
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3, log)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))

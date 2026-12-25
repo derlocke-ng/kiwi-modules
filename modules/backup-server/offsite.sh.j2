@@ -288,7 +288,8 @@ case "${1:-}" in
 {% endraw %}
 esac
 exec 8>"$lock"
-flock -n 8 || { result=skip; echo "a repository is coming back from the copy: tonight's copy waits for tomorrow"; exit 0; }
+# (a prune of this store by the control node takes it too: the one that comes second waits, and leaves out its turn after a while)
+flock -w 1200 8 || { result=skip; echo "this store is busy (a prune, or a repository coming back from the copy): tonight's copy waits for tomorrow"; exit 0; }
 started=$(date +%s)
 {% raw %}
 # The night's window: from the timer's start until $until (the next one to come, at most the window's length after now: a
@@ -476,10 +477,13 @@ fi
 # is kept in .gone for $keep days; one here that is not stops the copy, for the copy's is the good one (a review, 25 Dec 2026)
 whole() { local n=${1##*/}; [[ $n =~ ^[0-9a-f]{64}$ && $(sha256sum < "$1" | cut -d' ' -f1) == "$n" ]]; } # FILE
 copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
-    local rc p try bad=() over=() damaged=()
+    local rc p try bad=() over=() damaged=() opts=("${skip[@]}") i
+    if [[ " ${*:2} " == *" --filter-from "* ]]; then        # (its excludes are in the rules file, first: one kind of filter only)
+        opts=(); for (( i = 0; i < ${#skip[@]}; i++ )); do if [[ ${skip[i]} == --exclude ]]; then (( ++i )); else opts+=("${skip[i]}"); fi; done
+    fi
     for try in 1 2; do
         limits || return
-        { rclone "$1" /data kiwi: "${skip[@]}" "${lim[@]}" --immutable --size-only "${@:2}" --transfers 4 --stats-one-line --stats 0 2>&1 1>&3 3>&- |
+        { rclone "$1" /data kiwi: "${opts[@]}" "${lim[@]}" --immutable --size-only "${@:2}" --transfers 4 --stats-one-line --stats 0 2>&1 1>&3 3>&- |
             tee "$run/said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
         # a place that was fuller than it said: its own answer (WebDAV's 507, a quota, a full disk) is a full place too
         (( rc == 0 || rc == 8 || rc == 10 )) || ! grep -E '(^| )ERROR : ' "$run/said" |
@@ -501,14 +505,16 @@ copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
 {% endraw %}
 {% raw %}
 # The store as it was when this run began goes there tonight, in three steps, each only after the one before ended whole: the
-# packs, then the indexes, then the snapshots of that moment, by their names; then what was pruned here. So at whatever moment a
-# run stops (the clock, a full place, the power), every snapshot at the place has its index and its packs there: the place alone
+# packs, then the indexes, then the snapshots of that moment, by their names. Then what this store had not at that moment, and
+# has not now either, goes into .gone there: the snapshots first, then the indexes, then the rest. So at whatever moment a run
+# stops (the clock, a full place, the power), every snapshot at the place has its index and its packs there: the place alone
 # restores each (a review, 25 Dec 2026: the window ended in a second pass that sent snapshots beside their packs). What came
 # later waits for the next night (by name: a filter by time would send again what has the upload's time there). A prune here
-# meanwhile deletes indexes and packs the run counted on: such a repository sends no index and no snapshot tonight and deletes
-# nothing there (its last whole state stays), and goes on the next night
-listed() { find "$data" -mindepth 3 -maxdepth 3 \( -path "$data/*/index/*" -o -path "$data/*/snapshots/*" \) -type f -printf '%P\n' 2>/dev/null | sort; }
-listed > "$run/listed"
+# meanwhile (the control node's waits for the copy: the lock below) deletes indexes and packs the run counted on: such a
+# repository sends no index and no snapshot tonight and nothing of it is deleted there, and the next night takes it whole
+whole_list() { find "$data" -mindepth 2 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%P\n' 2>/dev/null | sort; }
+whole_list > "$run/all"
+grep -E '^[^/]+/(index|snapshots)/' "$run/all" > "$run/listed"
 changed=()
 moved() { # the repositories that lost an index or a snapshot of the run's beginning: kept out of what comes
     local n
@@ -516,17 +522,27 @@ moved() { # the repositories that lost an index or a snapshot of the run's begin
         [[ -z $n || " ${changed[*]} " == *" $n "* ]] && continue
         changed+=("$n"); skip+=(--exclude "/$n/**")
         echo "$n changed here during the copy (a prune): its new backups go there next night"
-    done < <(comm -23 "$run/listed" <(listed) | cut -d/ -f1 | sort -u)
+    done < <(comm -23 "$run/listed" <(whole_list | grep -E '^[^/]+/(index|snapshots)/') | cut -d/ -f1 | sort -u)
 }
-rules() { # index|snapshots|sync: the filter of that step, in $run/rules
-    case $1 in
-    sync)   # those of the beginning, and those there (what was pruned here goes); one that came later stays out
-            local there
-            there=$(rclone lsf -R --files-only kiwi: --filter "+ /*/index/**" --filter "+ /*/snapshots/**" --filter "- **") || return 1
-            { sed 's|^|+ /|' "$run/listed"; sed '/^$/d; s|^|+ /|' <<< "$there"
-              printf '%s\n' "- /*/index/**" "- /*/snapshots/**"; } > "$run/rules" ;;
-    *)      { grep "^[^/]*/$1/" "$run/listed" | sed 's|^|+ /|'; echo "- **"; } > "$run/rules" ;;
-    esac
+rules() { # index|snapshots|rest [FILE...]: the filter of that step in $run/rules: what is left out first (one kind of filter only)
+    local what=$1 i
+    shift
+    { for (( i = 0; i < ${#skip[@]}; i++ )); do [[ ${skip[i]} != --exclude ]] || echo "- ${skip[i+1]}"; done
+      case $what in
+      rest) printf '%s\n' "- /*/index/**" "- /*/snapshots/**" "+ **" ;;
+      *)    if (( $# )); then grep -h "^[^/]*/$what/" "$@" | sed 's|^|+ /|'; else echo "+ /*/$what/**"; fi
+            echo "- **" ;;
+      esac; } > "$run/rules"
+}
+gone_there() { # what this store had not when the run began, nor has now, into .gone at the place: snapshots, indexes, the rest
+    local what there
+    for what in snapshots index rest; do
+        rules "$what"
+        there=$(rclone lsf -R --files-only kiwi: --filter-from /kiwi/rules) || return 1
+        comm -23 <(sort <<< "$there" | sed '/^$/d') <(sort -u "$run/all" <(whole_list)) > "$run/gone"
+        [[ -s $run/gone ]] || continue
+        rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/gone --stats 0 || return 1
+    done
 }
 purge_gone() { # what was deleted here more than $keep days ago, at the place
     local n old
@@ -542,7 +558,7 @@ rc=$?
 for what in index snapshots; do
     (( rc == 0 )) || break
     moved
-    rules "$what" && copy_to copy --filter-from /kiwi/rules; rc=$?
+    rules "$what" "$run/listed" && copy_to copy --filter-from /kiwi/rules; rc=$?
 done
 if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
     [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
@@ -556,7 +572,7 @@ elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
          "backup-offsite.sh bring-back brings them here; one gone on purpose: backup-offsite.sh forget NAME"
 elif (( rc == 0 )); then
     moved
-    rules sync && copy_to sync --backup-dir "kiwi:.gone/$(date -u +%F)" --filter-from /kiwi/rules; rc=$?
+    gone_there; rc=$?
     if (( rc == 0 )); then
         rm -f "$dir/offsite-fewer"
         [[ -z "${again[*]}" ]] || printf '%s\n' "${again[@]}" > "$dir/offsite-fewer"

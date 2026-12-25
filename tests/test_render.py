@@ -2775,19 +2775,19 @@ trap 'test_clean' EXIT
         r, calls = nightly()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLess(calls.index("mkdir kiwi:"), calls.index("lsf --dirs-only"))     # an account is empty at first
-        self.assertNotIn(" sync ", calls)
+        self.assertNotIn(" lsf -R ", calls)                                 # (no deletions there)
         self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
         # both here, the same repositories: brought up to date, what was pruned here goes there too
         os.makedirs(os.path.join(here, "data", "quince.home"))
         with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
             f.write("q")
         r, calls = nightly()
-        self.assertIn(" sync /data kiwi:", calls)
+        self.assertIn(" lsf -R --files-only kiwi: --filter-from /kiwi/rules", calls)      # (what this store had not goes into .gone)
         self.assertIn('/.*/**', calls)                                  # (one coming back is not brought there)
         # a folder without a repository: the copy keeps that machine's backups, and nothing is deleted there
         os.remove(os.path.join(here, "data", "quince.home", "config"))
         r, calls = nightly()
-        self.assertNotIn(" sync ", calls)
+        self.assertNotIn(" lsf -R ", calls)
         self.assertIn("/quince.home/**", calls)
         self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
         # another repository under a name the copy has (a machine installed anew began an empty one): left out, and said
@@ -2799,6 +2799,11 @@ trap 'test_clean' EXIT
         self.assertIn("/quince.home/**", calls)
         # while one comes back (the lock), tonight's copy waits
         import fcntl
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("flock -w 1200 8", text)                             # (a prune by the control node: twenty minutes at most)
+        with open(path, "w") as f:
+            f.write(text.replace("flock -w 1200 8", "flock -w 1 8"))
         with open(os.path.join(here, "offsite.lock"), "w") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             r = subprocess.run(["bash", path], capture_output=True, text=True)
