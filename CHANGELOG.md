@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.234.0 — Disable closes public links too
+
+- **When a person is disabled (immich 1.8.0, paperless 1.6.0):** their public links are closed, and Enable opens them again with the end dates they had. Nothing is deleted. Links of a user who was already inactive in Paperless stay as they are and are named.
+- **A new Immich (immich 1.8.0):** its sign-up for the first admin and its database restore answer 404 at the web address. Kiwi makes the admin inside the machine, so no visitor can be there first.
+- **Onion services (onion 1.1.3):** Tor starts with a new data folder too, and its health check asks what this Tor really has. On Docker an apply waited more than five minutes for it.
+
 ## 0.233.0 — An app waits for its data disk
 
 - **An app whose data disk is missing stays down (backup 1.7.2):** each app with a folder outside the stack asks for its disk before it starts, and it is neither backed up nor restored while the disk is not mounted. Needs kiwi-stack 0.9.93.
