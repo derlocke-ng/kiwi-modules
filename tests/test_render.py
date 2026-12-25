@@ -8374,7 +8374,7 @@ class TestPeople(unittest.TestCase):
         over stand-ins of its models."""
         out = self.scripts()
         immich = read(out, "kiwi/people/immich.sh")
-        self.assertIn("""set "expiresAt" = coalesce("expiresAt" - interval '400 years', '1500-01-01')""", immich)
+        self.assertIn("""set "expiresAt" = case when "expiresAt" < '2300-01-01' then "expiresAt" - interval '400 years' else '1500-01-01' end""", immich)
         self.assertIn("""case when "expiresAt" < '1501-01-01' then null else "expiresAt" + interval '400 years' end""", immich)
         self.assertNotIn("delete from shared_link", immich)
         sh = read(out, "kiwi/people/paperless.sh")
@@ -8396,8 +8396,11 @@ class TestPeople(unittest.TestCase):
                 gone.append(len(self))
 
         class Row(types.SimpleNamespace):
+            late = None                                                                  # what happens while the script saves this one
+
             def save(self, update_fields=()):
-                pass
+                if self.late:
+                    self.late()
 
         class Bundle(Row):
             pass
@@ -8433,6 +8436,20 @@ class TestPeople(unittest.TestCase):
         self.assertEqual(run("end", self.A), ["already " + self.A, "done"])              # (asked again every day)
         self.assertEqual(state(), (dates, packs))
         self.assertEqual(run("begin", self.A), ["changed " + self.A, "done"])
+        self.assertEqual(state(), before)
+        # 400 years before these is still to come: they count as links without an end
+        shares += [Row(owner=anna, expiration=day(*d)) for d in ((2299, 12, 31, 23, 59), (2300, 1, 1), (9999, 12, 31, 23, 59))]
+        run("end", self.A)
+        self.assertEqual(state()[0][-3:], [day(1899, 12, 31, 23, 59), day(1500, 1, 1), day(1500, 1, 1)])
+        run("begin", self.A)
+        self.assertEqual(state()[0][-3:], [day(2299, 12, 31, 23, 59), None, None])
+        del shares[-3:]
+        # one that anna shares while her access ends
+        anna.late = lambda: shares.append(Row(owner=anna, expiration=None)) or setattr(anna, "late", None)
+        run("end", self.A)
+        self.assertEqual(state()[0][-1], day(1500, 1, 1))
+        run("begin", self.A)
+        del shares[-1]
         self.assertEqual(state(), before)
         # who was not active before Kiwi came gets no `begin`: the links are named, and stay
         self.assertEqual(run("end", self.C), ["already " + self.C, "open %s links 1" % self.C, "done"])

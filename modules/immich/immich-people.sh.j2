@@ -5,7 +5,8 @@
 #   immich.sh noadmin ID…   no admin any more, open sessions too
 # Never by the user's status or deletedAt: Immich deletes such a user's photos after some days.
 # A link is closed by its end date, 400 years back (the calendar repeats itself after that many); 1500 stands for one without an
-# end. So the date says that it was closed here and what it was, also in a restored database.
+# end, and for one that ends in 2300 or later (400 years less would still be to come). So the date says that it was closed here
+# and what it was, also in a restored database.
 set -euo pipefail
 [[ $({{ runtime }} container inspect -f '{{ '{{.State.Running}}' }}' {{ container_prefix }}-immich-db 2>/dev/null) == true ]] || { echo "Immich does not run" >&2; exit 75; }
 op=$1; shift
@@ -14,7 +15,7 @@ end) sql=$(cat <<'SQL'
 with s as (delete from session where "userId" in (select id from who) returning "userId"),
      k as (delete from api_key where "userId" in (select id from who) returning "userId"),
      p as (update "user" set password = '' where id in (select id from who) and password <> '' returning id as "userId"),
-     l as (update shared_link set "expiresAt" = coalesce("expiresAt" - interval '400 years', '1500-01-01')
+     l as (update shared_link set "expiresAt" = case when "expiresAt" < '2300-01-01' then "expiresAt" - interval '400 years' else '1500-01-01' end
            where "userId" in (select id from who) and ("expiresAt" is null or "expiresAt" > now()) returning "userId")
 select distinct 'changed ' || who.oid from who join (table s union table k union table p union table l) x on x."userId" = who.id;
 SQL
