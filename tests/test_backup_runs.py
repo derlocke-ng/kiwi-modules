@@ -23,7 +23,7 @@ from test_render import SH3  # noqa: E402
 # wants to go wrong lies in $FAKE/fail: "down SERVER", "backup TAG", "partial TAG TEXT", "restore TAG", "pause CONTAINER",
 # "stop SERVICE", "kill TAG" (the script is killed in the middle of that restore), "hiccup" (one listing gets no answer),
 # "set CONTAINER" (no secret can be set in it), "kill-set CONTAINER" (the script is killed right after one was), "looks N" (the
-# server says N times what a snapshot holds, then no more)
+# server says N times what a snapshot holds, then no more), "ls" (it does not list what a snapshot holds)
 FAKE = r'''#!/usr/bin/env python3
 import json, os, shutil, sys, time
 F = os.environ["FAKE"]
@@ -132,6 +132,7 @@ if cmd == "backup":
     if why: sys.stderr.write("error: %s\nWarning: at least one source file could not be read\n" % " ".join(why.split()[2:])); sys.exit(3)
     sys.exit(0)
 if cmd == "ls":
+    if fails("ls"): sys.exit("restic: no answer")
     s = next(s for s in snaps if s["short_id"] == r[1]); print(r[2])
     print("\n".join(f for f in s["files"] if f.startswith(r[2] + "/"))); sys.exit(0)
 if cmd == "snapshots":
@@ -380,6 +381,30 @@ class BackupRuns(unittest.TestCase):
         self.wrong("partial paperless,bulk lstat /data/x: no such file or directory")      # went away while it was read: as ever
         self.assertEqual(self.service(), 0, self.said)
 
+    def test_a_file_that_could_not_be_read_for_another_reason_fails_the_run(self):
+        """Only a file that went away while it was read is every night's business; anything else fails the run, and so does one
+        whose words could not be kept to be read (a review, 25 Dec 2026)."""
+        self.machine().put("monday")
+        self.wrong("partial paperless,bulk read /data/x: no data available")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.wrong("partial paperless,bulk lstat /data/x: no such file or directory")
+        said = os.path.join(self.docker, "kiwi", "backup", "said")
+        os.mkdir(said)                                          # (it cannot be written: as on a full disk)
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        os.rmdir(said)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+
+    def test_a_listing_that_failed_is_no_empty_folder(self):
+        """The folder is gone, and the server does not list what the last backup has in it: no answer, not "it had nothing"."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        home = self.place(self.parts["BULK", "paperless"][0])
+        os.rename(home, home + ".disk")
+        self.wrong("ls")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("did not say whether the last backup has it", self.said)
+        self.assertEqual(len([x for x in self.log() if x.startswith("stored paperless,bulk")]), 1)
+
     def test_a_folder_that_is_gone_fails_the_run_and_is_not_stored_without_it(self):
         self.machine().put("monday")
         self.assertEqual(self.service(), 0, self.said)
@@ -446,6 +471,15 @@ class BackupRuns(unittest.TestCase):
         shutil.rmtree(self.place(self.parts["BULK", "paperless"][-1]))
         self.assertEqual(self.service(), 0, self.said)
         self.assertIn("is missing, left out", self.said)
+
+    def test_a_database_that_is_down_says_how_old_its_dump_is(self):
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        db = self.parts["FREEZE", "paperless"][0]
+        with open(os.path.join(self.fake, "containers.json"), "w") as f:
+            json.dump({db: "stopped"}, f)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertRegex(self.said, re.escape(db) + r" is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
 
     def test_a_database_that_cannot_be_stopped_is_not_stored_while_it_writes(self):
         self.machine().put("monday")
@@ -517,6 +551,39 @@ class BackupRuns(unittest.TestCase):
         self.wrong()
         self.assertEqual(self.service(), 0, self.said)          # an hour later
         self.assertEqual((self.read("FROZEN", "vault"), self.read("BULK", "paperless")), ("used since", "monday"), self.said)
+
+    def test_a_power_cut_while_the_next_app_comes_back(self):
+        """An app that came back is written down before it starts: a power cut while the next one comes back leaves what was made
+        with it since (a review, 25 Dec 2026)."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("kill paperless,bulk")
+        self.assertNotEqual(self.service(), 0)
+        self.assertEqual(self.read("FROZEN", "vault"), "monday")
+        with open(os.path.join(self.place(self.parts["FROZEN", "vault"][0]), "data"), "w") as f:
+            f.write("FROZEN of vault: used since")
+        self.wrong()
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual((self.read("FROZEN", "vault"), self.read("BULK", "paperless")), ("used since", "monday"), self.said)
+
+    def test_a_power_cut_at_the_end_of_the_restore(self):
+        """The mark that the machine is whole again comes before its list of what came back goes."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        cut = os.path.join(self.tmp, "cut.sh")
+        with open(cut, "w") as f:
+            f.write('set -T; trap \'[[ $BASH_COMMAND != "touch \\"\\$DIR/restored\\""* ]] || kill -9 $$\' DEBUG\n')
+        self.env = {"BASH_ENV": cut}
+        self.assertNotEqual(self.service(), 0)
+        self.assertFalse(self.mark("restored"))
+        self.env = {}
+        self.put("used since")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual({self.read(k, m) for (k, m), v in self.parts.items() if k in ("FROZEN", "BULK") and v}, {"used since"})
 
     def test_a_restore_that_did_not_begin_changes_nothing(self):
         """The server is asked what the snapshot holds and does not answer: nothing was touched, the app starts as it was."""
@@ -636,6 +703,21 @@ class BackupRuns(unittest.TestCase):
         self.wrong()
         self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 0, self.said)
         self.assertEqual((self.read("BULK", "paperless"), os.path.exists(source)), ("a week later", False))
+
+    def test_a_move_takes_every_part_or_nothing(self):
+        """A move takes every part of the app from the backup made after it stopped, or nothing (a review, 25 Dec 2026)."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        d = os.path.join(self.fake, "servers", "one.home", "m1.home")
+        for f in os.listdir(d):
+            with open(os.path.join(d, f)) as fh:
+                if json.load(fh)["tags"][:2] == ["paperless", "bulk"]:
+                    os.remove(os.path.join(d, f))
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "--after", str(int(time.time()) - 3600), "paperless", stdin=self.ENV), 1, self.said)
+        self.assertIn("nothing was restored", self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("tuesday", "tuesday"))
 
     def test_a_rebuilt_machine_does_not_fill_it_with_the_older_copy(self):
         """The nightly run of a machine that restores what it had: not the app that was moving here when it broke off."""

@@ -1952,8 +1952,8 @@ esac
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "unmounted", "take_down", "restore", "came_back", "over", "let_up"))
-        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0"
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "unmounted", "take_down", "restore", "came", "came_back", "over", "let_up"))
+        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1961,7 +1961,7 @@ esac
                 for kind in ("frozen", "bulk"):
                     with open(os.path.join(d, "%s.%s" % (host, kind)), "w") as f:
                         json.dump([{"time": t, "short_id": i} for k, t, i in held if k == kind], f)
-            prog = ("set -uo pipefail\nDIR=%s\nREPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
+            prog = ("set -uo pipefail\nDIR=%s\nHOST=h REPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
                     "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
                     + funcs + "\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
                     "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { [[ ${6:-} == look ]] || echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
@@ -1986,7 +1986,7 @@ esac
         self.assertEqual(restore(day1 + day2, args="--after %d cloud" % stopped)[0], second)
         got, said = restore(day1, args="--after %d cloud" % stopped)
         self.assertEqual(got, ["rc=1"])
-        self.assertIn("the backup made after it stopped is not there: nothing was restored", said)
+        self.assertIn("the backup made after it stopped is not there, or not all of it: nothing was restored", said)
         soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600))           # its clock is ten minutes ahead
         late = [("frozen", soon, "f3"), ("bulk", soon, "b3")]               # (a run since 0.215.0: one time for both)
         self.assertEqual(restore(day1 + late)[0], ["put frozen a.home f3", "put bulk a.home b3", "rc=0"])
@@ -1995,7 +1995,7 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2018,7 +2018,7 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
@@ -2044,7 +2044,7 @@ esac
         script = read(self.backup_node("st3", backup={"server": "https://backup.lychee.home"}, runtime="docker"), "kiwi/backup.sh")
         self.assertNotIn("in_turn", read(self.backup_node("st4", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh"))
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "in_turn", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "in_turn", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2245,6 +2245,7 @@ esac
                 "TEST_PLACE=%s\nSRC=%s\nexec 9>\"$DIR/lock\"\n" % (shlex.quote(place), shlex.quote(src)) +
                 r"""
 freshest_of() { [[ -d $SRC/$1-$2 ]] && echo "https://backup.lychee.home $1-$2"; }
+freshest_run() { [[ -d $SRC/$1-frozen && -d $SRC/$1-bulk ]] && echo "https://backup.lychee.home $1-frozen $1-bulk"; }
 restic() {
     local mounts=()
     while [[ $1 != -- ]]; do mounts+=("$1"); shift; done
@@ -2342,6 +2343,10 @@ trap 'test_clean' EXIT
         self.assertEqual(failed(src, BROKEN="1"), "the copy could not be read back")
         self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back than the copy holds \(\d+ of 999999\)$")
         self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
+        # its database without its files is no whole run (a review, 25 Dec 2026)
+        shutil.rmtree(os.path.join(src, "cloud-bulk"))
+        self.assertEqual(failed(src), "no backup holds its database and its files of one run")
+        src = self.server_with()
         # no room for a database part: not tested, which is no failure
         shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
         rc, out, err, lines, _d = self.restore_test("restore_test cloud", src, TIGHT="1")
