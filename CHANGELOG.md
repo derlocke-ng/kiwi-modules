@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.235.0 — Offsite copy in a nightly window, aware of the offsite host's space
+
+- **Offsite copy (backup-server 1.7.0):** the copy to the offsite host runs within a nightly window ("Copy until", 07:00) and goes on the next night. It stops before the offsite host is full (Offsite space, or what WebDAV says) and reports how it ended. The newest network backups go there too, compared byte for byte, so that the offsite host alone can bring a network back. Nothing is deleted there on a list of this store that could not be read whole, and a full night deletes only what is past its 30 days.
+- **Backups (backup 1.7.3, backup-server 1.6.4):** the copy at another place never writes over a file of a repository, and copies a damaged one there again; restic errors other than files that went away fail the run; an app that came back on a rebuilt machine is written down before it starts; a move takes every part of an app; the restore test takes the database and the files of one run.
+- **LAN cache (cache 1.1.0):** it says its machine's LAN address, so that the machines of its site find it without a fixed address.
+- **Linked networks (vpn-server 1.16.2):** a linked network whose master is named by an IPv6 address gets its link. Before, the last part of the address was taken for the port.
+- **Spare control node (control 1.10.1, control-spare 1.2.1):** the control node and its spare reach each other's /api/charge over the local network, also when the VPN is away.
+
 ## 0.234.0 — Disable closes public links too
 
 - **When a person is disabled (immich 1.8.0, paperless 1.6.0):** their public links are closed, and Enable opens them again with the end dates they had. Nothing is deleted. Links of a user who was already inactive in Paperless stay as they are and are named.
