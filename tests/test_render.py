@@ -2721,8 +2721,15 @@ trap 'test_clean' EXIT
         self.assertIn("RCLONE_CONFIG_KIWI_DIRECTORY_NAME_ENCRYPTION=true", script)
         self.assertIn('-v "$data:/data:ro,z"', script)                                           # the store is only read
         self.assertIn('--bwlimit "5M"', script)
+        self.assertIn("start=05:30; until=07:00; size=\n", script)                             # a window each night (backlog 472)
+        self.assertFalse(os.path.exists(os.path.join(out, "kn-backup-server", "offsite-known_hosts")))
         self.assertIn("RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ", script)    # not the server's host certificate
         self.assertIn('--exclude "/*/locks/**"', script)
+        key = "[dav.example.org]:23 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample0"
+        kept = dict(node["backup-server"], offsite_url="sftp://dav.example.org:23/kiwi", offsite_host_key=key, offsite_size="50G", offsite_until="")
+        sftp = self.render("offsite-sftp", dict(SH3, node=dict(node, **{"backup-server": kept})))
+        self.assertEqual(read(sftp, "kn-backup-server/offsite-known_hosts"), key + "\n")    # the confirmed one, never another
+        self.assertIn("start=05:30; until=; size=50G\n", read(sftp, "kiwi/backup-offsite.sh"))
         # a store installed anew: what the copy holds and the store has not comes back; what it has stays
         fake = os.path.join(self.tmp, "fakert")
         here = os.path.join(self.tmp, "store")
@@ -2768,19 +2775,19 @@ trap 'test_clean' EXIT
         r, calls = nightly()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLess(calls.index("mkdir kiwi:"), calls.index("lsf --dirs-only"))     # an account is empty at first
-        self.assertNotIn(" sync ", calls)
+        self.assertNotIn(" lsf -R ", calls)                                 # (no deletions there)
         self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
         # both here, the same repositories: brought up to date, what was pruned here goes there too
         os.makedirs(os.path.join(here, "data", "quince.home"))
         with open(os.path.join(here, "data", "quince.home", "config"), "w") as f:
             f.write("q")
         r, calls = nightly()
-        self.assertIn(" sync /data kiwi:", calls)
+        self.assertIn(" lsf -R --files-only kiwi: --filter-from /kiwi/rules", calls)      # (what this store had not goes into .gone)
         self.assertIn('/.*/**', calls)                                  # (one coming back is not brought there)
         # a folder without a repository: the copy keeps that machine's backups, and nothing is deleted there
         os.remove(os.path.join(here, "data", "quince.home", "config"))
         r, calls = nightly()
-        self.assertNotIn(" sync ", calls)
+        self.assertNotIn(" lsf -R ", calls)
         self.assertIn("/quince.home/**", calls)
         self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
         # another repository under a name the copy has (a machine installed anew began an empty one): left out, and said
@@ -2792,6 +2799,11 @@ trap 'test_clean' EXIT
         self.assertIn("/quince.home/**", calls)
         # while one comes back (the lock), tonight's copy waits
         import fcntl
+        with open(path) as f:
+            text = f.read()
+        self.assertIn("flock -w 1200 8", text)                             # (a prune by the control node: twenty minutes at most)
+        with open(path, "w") as f:
+            f.write(text.replace("flock -w 1200 8", "flock -w 1 8"))
         with open(os.path.join(here, "offsite.lock"), "w") as lk:
             fcntl.flock(lk, fcntl.LOCK_EX)
             r = subprocess.run(["bash", path], capture_output=True, text=True)
@@ -2877,6 +2889,14 @@ trap 'test_clean' EXIT
         with contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["render", self.write("offsite-bad", dict(SH3, node=node)), "-o", os.path.join(self.tmp, "ob.bundle")]), 0)
         self.assertIn("needs offsite_user and offsite_password", err.getvalue())
+        # a line break, a space or a leading dash in the address or the user: refused (the script and its env file are lines),
+        # and so is a size in units no provider sells
+        for bad in ({"offsite_url": "https://dav.example.org/kiwi\necho INJECTED"}, {"offsite_url": "sftp://-oProxyCommand=x/kiwi"},
+                    {"offsite_user": "me\nRCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE="}, {"offsite_user": "a b"}, {"offsite_size": "500M"}):
+            node["backup-server"] = dict({"clients": ["sh3.home"], "offsite_url": "sftp://box.example.org:23/kiwi", "offsite_user": "me",
+                                          "offsite_password": "p"}, **bad)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotEqual(cli.main(["render", self.write("offsite-bad", dict(SH3, node=node)), "-o", os.path.join(self.tmp, "ob.bundle")]), 0, bad)
 
     def tang_node(self, name, **settings):
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
