@@ -40,10 +40,38 @@ image={{ offsite_image }}
 own={{ container_prefix }}-backup.service      # this machine's own backups, where it has the backup app
 start={{ offsite_time }}; until={{ offsite_until }}; size={{ offsite_size }}
 nets=/var/lib/kiwi-server/backups/offsite       # the network backups kiwi-server puts here for the place, newest first by name
+pinned={{ 'yes' if offsite_host_key else '' }}      # an SFTP server's host key set in the settings: never another one
+{% raw %}
+# How the last run ended, for the machine's page (facts: backup_offsite_state), written however it ends, from its first moment:
+# done, clock (the window was over), full (the place was), failed; how much of this store is there and how much it holds, how
+# full the place is, the network backups there; complete: when a run last brought everything there, begun: the first run's time.
+# What this run did not measure is taken over from the last one
+before=$(head -n 1 "$dir/offsite-state" 2>/dev/null) || true
+was() { grep -oE "(^| )$1=[0-9a-z]*" <<< "$before" | cut -d= -f2; }
+complete=$(was complete); begun=$(was begun)
+result=failed; ready=''; networks=$(was networks); network=$(was network)
+[[ -z ${1:-} ]] || result=skip          # (list, restore, first...: no copy, the state stays)
+copied=$(was copied); total=$(was total); p_used=$(was used); p_total=$(was size)
+tell() {
+    local now
+    [[ $result != skip ]] || return 0
+    now=$(date +%s)
+    [[ $result != 'done' ]] || complete=$now
+    if [[ -n $ready ]]; then
+        copied=$(rclone size kiwi: --exclude "/.gone/**" --json 2>/dev/null | bytes_of bytes)
+        total=$(find "$data" -mindepth 1 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%s\n' | awk '{s += $1} END {printf "%.0f", s}')
+        place >/dev/null 2>&1 || true
+    fi
+    printf 'result=%s at=%s copied=%s total=%s used=%s size=%s networks=%s network=%s until=%s complete=%s begun=%s\n' "$result" "$now" \
+        "${copied:-}" "${total:-}" "${p_used:-}" "${p_total:-}" "${networks:-}" "${network:-}" "$until" "${complete:-}" "${begun:-$now}" \
+        > "$dir/offsite-state.new" && mv "$dir/offsite-state.new" "$dir/offsite-state"
+}
+# (a state that could not be written fails the run: the page would show the last one as the newest)
+trap 'rc=$?; tell || { echo "how the copy ended could not be written to $dir/offsite-state"; rc=1; }; rm -rf "${run:-/nonexistent}"; exit $rc' EXIT
+{% endraw %}
 # shellcheck disable=SC1091
 set -a; . "$dir/offsite.env" || exit 1; set +a
 run=$(mktemp -d /run/kiwi-offsite.XXXXXX) || exit 1
-trap 'rm -rf "$run"' EXIT
 # (no container log: podman keeps it in the journal, and what rclone prints here can be read back as the password)
 obscure() { printf '%s' "$1" | "$rt" run --rm -i --log-driver none --network none "$image" obscure - 2>/dev/null | tail -n 1; }
 known=$dir/offsite-known_hosts
@@ -89,13 +117,18 @@ known=$dir/offsite-known_hosts
     echo "RCLONE_CONFIG_KIWI_DIRECTORY_NAME_ENCRYPTION=true"
 } > "$run/env"
 chmod 0600 "$run/env"
-grep -q '^RCLONE_CONFIG_DAV_PASS=.' "$run/env" || { echo "the account's password could not be prepared (is $image there?)"; exit 1; }
+# all three or nothing: a crypt key without its salt is another key (the copy would be written under it)
+for k in DAV_PASS KIWI_PASSWORD KIWI_PASSWORD2; do
+    grep -q "^RCLONE_CONFIG_$k=." "$run/env" || { echo "the account's password or the copy's key could not be prepared (is $image there?)"; exit 1; }
+done
 if [[ $OFFSITE_URL == sftp://* ]]; then
     # its host key: taken at the first copy and kept, as ssh does; another key later stops the copy.
     # Delete offsite-known_hosts only after the place really changed its key.
     entry=$host; [[ $port != 22 ]] && entry="[$host]:$port"
     kept() { awk -v e="$entry" '$1 == e { f = 1 } END { exit !f }' "$known" 2>/dev/null; }    # ("[h]:p" is no pattern)
-    if ! kept; then
+    if [[ -n $pinned ]]; then     # set in the settings: that one only, nothing scanned (rclone refuses any other)
+        [[ -s $known ]] || { echo "the SFTP server's host key set in the settings is not here ($known): nothing sent there"; exit 1; }
+    elif ! kept; then
         ssh-keyscan -p "$port" -t ed25519,ecdsa,rsa "$host" 2>/dev/null >> "$known"
         kept || { echo "no host key from $host:$port (is it an SFTP server?)"; exit 1; }
         echo "the host key of $host:$port is kept now ($known)"
@@ -255,7 +288,7 @@ case "${1:-}" in
 {% endraw %}
 esac
 exec 8>"$lock"
-flock -n 8 || { echo "a repository is coming back from the copy: tonight's copy waits for tomorrow"; exit 0; }
+flock -n 8 || { result=skip; echo "a repository is coming back from the copy: tonight's copy waits for tomorrow"; exit 0; }
 started=$(date +%s)
 {% raw %}
 # The night's window: from the timer's start until $until (the next one to come, at most the window's length after now: a
@@ -283,7 +316,7 @@ place() {
     p_total=$(bytes_of total <<< "$about"); p_used=$(bytes_of used <<< "$about"); p_free=$(bytes_of free <<< "$about")
     mine=$(rclone size "$base" --json 2>/dev/null); rc=$?
     mine=$(bytes_of bytes <<< "$mine")
-    (( rc != 3 )) || mine=0                     # (3: no folder there yet)
+    case $rc in 0) ;; 3) mine=0 ;; *) mine='' ;; esac      # (3: no folder there yet; else what it counted until it failed is no size)
     if [[ -n $size ]]; then
         [[ -n $mine ]] || return 1
         local room=$(( $(in_bytes "$size") - mine ))
@@ -296,55 +329,62 @@ place() {
 }
 # The arguments of the next step that copies: its end by the clock (10, rclone's own number, when it is over already) and the room
 # left at the place (8 when there is none). Soft: no file begins after either, and the one under way is finished: no half-written
-# file at the place. Some room is kept free (a 50th, half a GB at least), for the files under way go beyond the limit
+# file at the place. Some room is kept free (a 50th, half a GB at least), for the files under way go beyond the limit: four at a
+# time, a restic pack is 16 MiB (128 MiB at most). The clock is read after the place was asked, which can take a while
 lim=()
 limits() {
     lim=(--cutoff-mode soft)
+    place || return 1
     if [[ -n $end ]]; then
         local left=$(( end - $(date +%s) ))
         (( left > 0 )) || return 10
         lim+=(--max-duration "${left}s")
     fi
-    place || return 1
     if [[ -n $p_free ]]; then
         local keep=$(( p_free / 50 ))
         (( keep > 512 << 20 )) || keep=$(( 512 << 20 ))
         (( p_free > keep )) || return 8
-        lim+=(--max-transfer "$(( p_free - keep ))")
+        lim+=(--max-transfer "$(( p_free - keep ))B")       # (B: a bare number is KiB to rclone)
     fi
     return 0
 }
 # The newest network backups (three), first: a run that ends early has them there all the same. Their names say only when they
-# were made; one at the place is deleted only once the newest one here is there
-networks=0
+# were made; each is an age file (kiwi-server encrypts it), and one that is not stays here. Each is compared with the place byte
+# for byte after the copy (they are small): one cut off there under its name is put there again, and only one found equal counts.
+# One at the place is deleted only once the newest one here is equal there. network: ok (the newest is there), missing, none (none
+# here yet); the folder: beside the crypt layer's, in the account's home for an SFTP address without a folder
+networks=0; network=none
+nets_at=$base/network; [[ $base != *: ]] || nets_at=${base}network
 send_networks() {
-    local names=() there n
-    mapfile -t names < <(find "$nets" -maxdepth 1 -type f -name '*.age' -printf '%f\n' 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z\.age$' | sort -r | head -n 3)
+    local names=() same=() there n
+    mapfile -t names < <(find "$nets" -maxdepth 1 -type f -name '*.age' -printf '%f\n' 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z\.age$' | sort -r |
+        while IFS= read -r n; do [[ $(head -c 21 "$nets/$n") != age-encryption.org/v1 ]] || echo "$n"; done | head -n 3)
+    networks=0
     if (( ${#names[@]} == 0 )); then
+        network=none
         echo "no network backup here for the copy at the other place: the next network backup brings one (kiwi-server backup)"
         return 0
     fi
+    network=missing
     mkdir -p "$run/network" && for n in "${names[@]}"; do cp "$nets/$n" "$run/network/" || return 1; done
-    rclone copy /kiwi/network "$base/network" --ignore-existing --stats 0 || return 1
-    there=$(rclone lsf --files-only "$base/network") || return 1
-    grep -qxF -- "${names[0]}" <<< "$there" || return 1
+    rclone mkdir "$nets_at" || return 1
+    mapfile -t same < <(rclone check /kiwi/network "$nets_at" --one-way --download --combined - 2>/dev/null | sed -n 's/^= //p')
+    for n in "${names[@]}"; do
+        printf '%s\n' "${same[@]}" | grep -qxF -- "$n" || rclone copyto "/kiwi/network/$n" "$nets_at/$n" --ignore-times --stats 0 || true
+    done
+    mapfile -t same < <(rclone check /kiwi/network "$nets_at" --one-way --download --combined - 2>/dev/null | sed -n 's/^= //p')
+    for n in "${names[@]}"; do printf '%s\n' "${same[@]}" | grep -qxF -- "$n" && networks=$(( networks + 1 )); done
+    if ! printf '%s\n' "${same[@]}" | grep -qxF -- "${names[0]}"; then
+        echo "the newest network backup (${names[0]}) is not whole at the other place: nothing of them deleted there"
+        return 1
+    fi
+    network=ok
+    there=$(rclone lsf --files-only "$nets_at") || return 1
     while IFS= read -r n; do
-        rclone deletefile "$base/network/$n" || return 1
+        rclone deletefile "$nets_at/$n" || return 1
     done < <(grep -E '^[0-9]{8}T[0-9]{6}Z\.age$' <<< "$there" | sort -r | tail -n +4)
-    networks=$(grep -cE '^[0-9]{8}T[0-9]{6}Z\.age$' <<< "$there"); (( networks <= 3 )) || networks=3
 }
-# What the run did, for the machine's page (facts: backup_offsite_state): how it ended (done, clock: the window was over, full:
-# the place was, failed), how much of this store is there and how much it holds, how full the place is
-result=failed
-tell() {
-    local copied total
-    copied=$(rclone size kiwi: --exclude "/.gone/**" --json 2>/dev/null | bytes_of bytes)
-    total=$(find "$data" -mindepth 1 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%s\n' 2>/dev/null | awk '{s += $1} END {printf "%d", s}')
-    place >/dev/null 2>&1 || true
-    printf 'result=%s at=%s copied=%s total=%s used=%s size=%s networks=%s until=%s\n' "$result" "$(date +%s)" "${copied:-}" "${total:-0}" \
-        "$p_used" "$p_total" "$networks" "$until" > "$dir/offsite-state.new" && mv "$dir/offsite-state.new" "$dir/offsite-state"
-}
-trap 'tell; rm -rf "$run"' EXIT
+ready=yes
 {% endraw %}
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
@@ -442,7 +482,8 @@ copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
         { rclone "$1" /data kiwi: "${skip[@]}" "${lim[@]}" --immutable --size-only "${@:2}" --transfers 4 --stats-one-line --stats 0 2>&1 1>&3 3>&- |
             tee "$run/said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
         # a place that was fuller than it said: its own answer (WebDAV's 507, a quota, a full disk) is a full place too
-        (( rc == 0 || rc == 8 || rc == 10 )) || ! grep -qiE 'insufficient storage|\b507\b|quota|no space left' "$run/said" || return 8
+        (( rc == 0 || rc == 8 || rc == 10 )) || ! grep -E '(^| )ERROR : ' "$run/said" |
+            grep -qiE 'insufficient storage|\b507\b|quota exceeded|over quota|no space left on device' || return 8
         (( rc != 0 && try == 1 )) || return "$rc"
         mapfile -t damaged < <(sed -n 's/^.*ERROR : \(.*\): Source and destination exist but do not match: immutable file modified$/\1/p' "$run/said")
         (( ${#damaged[@]} )) || return "$rc"
@@ -458,12 +499,52 @@ copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
     done
 }
 {% endraw %}
-# first what is new (the packs), then the rest with what was pruned: a copy cut off half way still
-# holds every snapshot that was whole before it began
+{% raw %}
+# The store as it was when this run began goes there tonight, in three steps, each only after the one before ended whole: the
+# packs, then the indexes, then the snapshots of that moment, by their names; then what was pruned here. So at whatever moment a
+# run stops (the clock, a full place, the power), every snapshot at the place has its index and its packs there: the place alone
+# restores each (a review, 25 Dec 2026: the window ended in a second pass that sent snapshots beside their packs). What came
+# later waits for the next night (by name: a filter by time would send again what has the upload's time there). A prune here
+# meanwhile deletes indexes and packs the run counted on: such a repository sends no index and no snapshot tonight and deletes
+# nothing there (its last whole state stays), and goes on the next night
+listed() { find "$data" -mindepth 3 -maxdepth 3 \( -path "$data/*/index/*" -o -path "$data/*/snapshots/*" \) -type f -printf '%P\n' 2>/dev/null | sort; }
+listed > "$run/listed"
+changed=()
+moved() { # the repositories that lost an index or a snapshot of the run's beginning: kept out of what comes
+    local n
+    while IFS= read -r n; do
+        [[ -z $n || " ${changed[*]} " == *" $n "* ]] && continue
+        changed+=("$n"); skip+=(--exclude "/$n/**")
+        echo "$n changed here during the copy (a prune): its new backups go there next night"
+    done < <(comm -23 "$run/listed" <(listed) | cut -d/ -f1 | sort -u)
+}
+rules() { # index|snapshots|sync: the filter of that step, in $run/rules
+    case $1 in
+    sync)   # those of the beginning, and those there (what was pruned here goes); one that came later stays out
+            local there
+            there=$(rclone lsf -R --files-only kiwi: --filter "+ /*/index/**" --filter "+ /*/snapshots/**" --filter "- **") || return 1
+            { sed 's|^|+ /|' "$run/listed"; sed '/^$/d; s|^|+ /|' <<< "$there"
+              printf '%s\n' "- /*/index/**" "- /*/snapshots/**"; } > "$run/rules" ;;
+    *)      { grep "^[^/]*/$1/" "$run/listed" | sed 's|^|+ /|'; echo "- **"; } > "$run/rules" ;;
+    esac
+}
+purge_gone() { # what was deleted here more than $keep days ago, at the place
+    local n old
+    old=$(date -u -d "$keep days ago" +%F)
+    while IFS= read -r n; do
+        n=${n%/}
+        grep -qF -- ".gone/$n/" "$noted" 2>/dev/null && continue        # (a move there has not ended)
+        [[ $n =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $n < $old ]] && rclone purge "kiwi:.gone/$n"
+    done < <(rclone lsf --dirs-only kiwi:.gone 2>/dev/null)
+}
 copy_to copy --exclude "/*/snapshots/**" --exclude "/*/index/**"
 rc=$?
+for what in index snapshots; do
+    (( rc == 0 )) || break
+    moved
+    rules "$what" && copy_to copy --filter-from /kiwi/rules; rc=$?
+done
 if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
-    copy_to copy || true
     [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
     [[ -n "${shrunk[*]}" ]] || exit 1
     echo "${shrunk[*]}: less than half of what the copy has was in this store. Was something lost here? Nothing is deleted at the other" \
@@ -471,22 +552,22 @@ if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
     exit 1
 elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
     # only what is new: what was pruned here stays there too, until the copy holds nothing this store has not
-    copy_to copy; rc=$?
     echo "the copy at the other place holds what this store has not (${missing[*]}): nothing is deleted there." \
          "backup-offsite.sh bring-back brings them here; one gone on purpose: backup-offsite.sh forget NAME"
 elif (( rc == 0 )); then
-    copy_to sync --backup-dir "kiwi:.gone/$(date -u +%F)"; rc=$?
+    moved
+    rules sync && copy_to sync --backup-dir "kiwi:.gone/$(date -u +%F)" --filter-from /kiwi/rules; rc=$?
     if (( rc == 0 )); then
         rm -f "$dir/offsite-fewer"
         [[ -z "${again[*]}" ]] || printf '%s\n' "${again[@]}" > "$dir/offsite-fewer"
-        old=$(date -u -d "$keep days ago" +%F)
-        while IFS= read -r n; do
-            n=${n%/}
-            grep -qF -- ".gone/$n/" "$noted" 2>/dev/null && continue        # (a move there has not ended)
-            [[ $n =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $n < $old ]] && rclone purge "kiwi:.gone/$n"
-        done < <(rclone lsf --dirs-only kiwi:.gone 2>/dev/null)
+        purge_gone
     fi
+elif (( rc == 8 )); then
+    purge_gone          # (a full place: what is there past its $keep days goes, so that the next night has room)
 fi
+n=${#changed[@]}; moved >/dev/null
+(( ${#changed[@]} == n )) || echo "${changed[*]:n}: a prune here while the copy deleted what was pruned: checked again next night"
+(( rc != 0 || ${#changed[@]} == 0 )) || rc=1
 [[ -z "${stuck[*]}" ]] || echo "${stuck[*]}: not in this store, and part of the copy's is in .gone: it could not be put back now, tried again tomorrow"
 if (( rc == 0 )) && [[ -n "${other[*]}${stuck[*]}" ]]; then
     other+=("${stuck[@]}")
@@ -496,6 +577,10 @@ elif (( rc == 0 )); then
     date -u +%FT%TZ > "$dir/offsite-last"
     result='done'
     echo "the copy at the other place is up to date ($(( $(date +%s) - started )) s)"
+    if [[ $network == missing ]]; then
+        echo "but not the newest network backup: the other place alone does not bring the network back. Tried again next time"
+        exit 1
+    fi
 elif (( rc == 10 )); then
     # no failure: the window is over, and what is there is whole (the packs go first, the snapshots that need them after)
     result=clock
@@ -509,3 +594,4 @@ else
     echo "the copy at the other place could not be brought up to date (rclone: $rc); it is tried again tomorrow"
 fi
 exit "$rc"
+{% endraw %}

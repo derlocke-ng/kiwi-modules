@@ -107,7 +107,7 @@ settings:
     label: Offsite URL
     help: "An offsite copy of every machine's backups, the third copy. A WebDAV folder (https://): 1&1 SmartDrive https://sd2dav.1und1.de/kiwi, a Nextcloud https://HOST/remote.php/dav/files/USER/kiwi, any other. Or an SFTP account (sftp://HOST:PORT/FOLDER, the folder in the account's home): a Hetzner Storage Box sftp://uNNNNN.your-storagebox.de:23/kiwi, a friend's server. Every night it gets what is new here, encrypted once more before it leaves, names included: the offsite host holds nothing it could read. Empty: no offsite copy."
     default: ""
-    pattern: '((https|sftp)://[^ ]+)?'
+    pattern: '((https|sftp)://([^ :@/]+@)?[^ @/]+(/[^ ]*)?)?'      # (no password in it: the script and the summary show it)
   - key: offsite_user
     group: Offsite copy
     label: Offsite user name

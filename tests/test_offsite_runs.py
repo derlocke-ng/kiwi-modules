@@ -21,7 +21,7 @@ from test_render import SH3  # noqa: E402
 RCLONE = r'''#!/usr/bin/env -S python3 -IS
 import os, re, shutil, sys
 F, a = os.environ["FAKE"], sys.argv[1:]
-if "obscure" in a: print("obscured"); sys.exit(0)
+if "obscure" in a: sys.exit(1) if os.path.exists(F + "/no-obscure") else print("obscured"); sys.exit(0)
 vols = {}
 while a and not a[0].endswith("rclone:1.76.1"):
     if a[0] == "-v": src, dst = a[1].split(":")[:2]; vols[dst] = src; a.pop(0)
@@ -31,24 +31,29 @@ open(F + "/log", "a").write(" ".join(a) + "\n")
 def where(p):
     if p.startswith("kiwi:"): return F + "/there/" + p[5:]
     if p.startswith("dav:kiwi"): return F + "/there" + p[8:]           # (the folder the crypt layer is in, as the place sees it)
+    if p.startswith("dav:"): return F + "/home/" + p[4:]              # (an SFTP account's home: an address without a folder)
     top = "/" + p.split("/")[1]; return vols[top] + p[len(top):]
-skip, backup, words, only, i = [], "", [], None, 1
+skip, backup, words, only, i, rules = [], "", [], None, 1, []
+glob = lambda g: re.compile("^" + re.escape(g).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")
 cut = {"--max-duration": None, "--max-transfer": None}
 while i < len(a):
     if a[i] in cut: cut[a[i]] = a[i + 1]; i += 2; continue
     if a[i] == "--cutoff-mode": i += 2; continue
     if a[i] == "--exclude": skip.append(re.compile("^" + re.escape(a[i + 1]).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")); i += 1
     elif a[i] == "--backup-dir": backup = a[i + 1]; i += 1
+    elif a[i] == "--filter": rules.append((a[i + 1][0], glob(a[i + 1][2:]))); i += 1
+    elif a[i] == "--filter-from": rules += [(x[0], glob(x[2:])) for x in open(where(a[i + 1])).read().splitlines() if x]; i += 1
     elif a[i] == "--files-from-raw": only = {"/" + x for x in open(where(a[i + 1])).read().split()}; i += 1
-    elif a[i] in ("--transfers", "--stats", "--bwlimit", "--ca-cert"): i += 1
-    elif not a[i].startswith("--"): words.append(a[i])
+    elif a[i] in ("--transfers", "--stats", "--bwlimit", "--ca-cert", "--combined"): i += 1
+    elif not a[i].startswith("-"): words.append(a[i])
     i += 1
 def files(top):
     for d, _s, names in os.walk(top):
         for n in names:
             rel = os.path.join(d, n)[len(top.rstrip("/")):]
             if top.rstrip("/") == F + "/there" and rel.startswith("/network/"): continue    # (a name the crypt layer cannot read: skipped)
-            if not any(x.match(rel) for x in skip) and (only is None or rel in only): yield rel
+            if any(x.match(rel) for x in skip) or only is not None and rel not in only: continue
+            if next((sign for sign, x in rules if x.match(rel)), "+") == "+": yield rel     # (rclone: the excludes first, then the filters)
 cmd = a[0]
 if cmd == "mkdir": os.makedirs(where(words[0]), exist_ok=True)
 elif cmd == "lsf":
@@ -56,6 +61,9 @@ elif cmd == "lsf":
     if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/mute"): sys.exit(1)
     if words[0].endswith("/snapshots") and os.path.exists(F + "/silent"): sys.exit(1)
     if not os.path.isdir(d): sys.stderr.write("directory not found\n"); sys.exit(3)
+    if "-R" in a:
+        for rel in sorted(files(d)): print(rel[1:])
+        sys.exit(0)
     for n in sorted(os.listdir(d)):
         if words[0] == "kiwi:" and n == "network": continue
         isdir = os.path.isdir(d + "/" + n)
@@ -72,6 +80,15 @@ elif cmd == "deletefile": os.remove(where(words[0]))
 elif cmd == "cat":
     s = open(where(words[0])).read(); sys.stdout.write(s); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
+elif cmd == "check":                    # (--one-way --download --combined -: "= name" for one equal byte for byte)
+    src, dst = where(words[0]), where(words[1])
+    for rel in files(src):
+        here = os.path.exists(dst + rel)
+        print(("= " if here and open(dst + rel, "rb").read() == open(src + rel, "rb").read() else "* " if here else "+ ") + rel[1:])
+elif cmd == "copyto":
+    if os.path.exists(F + "/no-copyto"): sys.exit(1)
+    src, dst = where(words[0]), where(words[1])
+    os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy(src, dst)
 elif cmd in ("move", "moveto"):
     if os.path.exists(F + "/no-move"): sys.exit(1)
     if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/cut-back"): os.rename(F + "/cut-back", F + "/cut")
@@ -89,11 +106,13 @@ elif cmd in ("move", "moveto"):
         shutil.move(src + rel, dst + rel)
     if "--delete-empty-src-dirs" in a: shutil.rmtree(src); os.makedirs(src)
 elif cmd in ("copy", "sync"):
+    if words[0] == "/data" and os.path.exists(F + "/hook"):        # (a backup or a prune here, as this step begins: once)
+        hook = open(F + "/hook").read(); os.remove(F + "/hook"); os.system(hook)
     src, dst = where(words[0]), where(words[1])
     if not os.path.isdir(src): sys.stderr.write("directory not found\n"); sys.exit(3)
     bad, n_copied, sent = 0, 0, 0
     clock = int(open(F + "/clock").read()) if cut["--max-duration"] and os.path.exists(F + "/clock") else None
-    room = int(cut["--max-transfer"]) if cut["--max-transfer"] else None
+    room = int(cut["--max-transfer"].rstrip("B")) * (1 if cut["--max-transfer"].endswith("B") else 1024) if cut["--max-transfer"] else None
     quota = int(open(F + "/quota").read()) if os.path.exists(F + "/quota") else None       # what the server takes, whatever it said
     def held(): return sum(os.path.getsize(os.path.join(x, n)) for x, _s, ns in os.walk(F + "/there") for n in ns)
     for rel in list(files(src)):
@@ -123,6 +142,9 @@ elif cmd in ("copy", "sync"):
     sys.exit(bad)
 else: sys.exit("fake rclone: " + " ".join(a))
 '''
+
+
+AGE = "age-encryption.org/v1\n"           # (how an age file begins: what is not one stays here)
 
 
 # the power goes before the CUT-th command of the functions that put a repository away or end that (BASH_ENV)
@@ -626,7 +648,7 @@ class OffsiteRuns(unittest.TestCase):
         with open(self.fake + "/log") as f:
             log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy "))]
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
-        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] + ([["sync", "/data"]]), log)
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3 + ([["sync", "/data"]]), log)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))
@@ -723,23 +745,25 @@ class OffsiteRuns(unittest.TestCase):
         self.window("100G")
         self.assertEqual(self.copy(), 0, self.said)
         with open(self.fake + "/log") as f:
-            room = {int(ln.split("--max-transfer ")[1].split()[0]) for ln in f if "--max-transfer" in ln}
+            room = {ln.split("--max-transfer ")[1].split()[0] for ln in f if "--max-transfer" in ln}
+        self.assertTrue(all(r.endswith("B") for r in room), room)      # (a bare number is KiB to rclone)
+        room = {int(r[:-1]) for r in room}
         most = (100 << 30) - (100 << 30) // 50                  # (a 50th kept free: more than half a GB here)
         self.assertTrue(room and all(most - 1000 < x <= most for x in room), room)
 
     def test_the_newest_network_backups_go_there_first_and_three_stay(self):
         names = ["2026122%dT030000Z.age" % d for d in range(1, 6)]
-        for n in names[:4] + ["fleet-x.tar", "notes.txt"]:
+        for n in names[:4] + ["fleet-x.tar", "notes.txt", "20261229T030000Z.age"]:
             with open(os.path.join(self.nets, n), "w") as f:
-                f.write("age " + n)
+                f.write(AGE + n if n != "20261229T030000Z.age" else "a plain tar")     # (the last: not an age file, it stays here)
         self.store("sh3.home", list("ab"))
         self.assertEqual(self.copy(), 0, self.said)
         net = os.path.join(self.there, "network")
         self.assertEqual(sorted(os.listdir(net)), names[1:4])
-        self.assertEqual(self.state()["networks"], "3")
+        self.assertEqual((self.state()["networks"], self.state()["network"]), ("3", "ok"))
         with open(self.fake + "/log") as f:
-            copies = [ln.split()[1] for ln in f if ln.startswith(("copy ", "sync "))]
-        self.assertEqual(copies[0], "/kiwi/network")            # before the store's copy
+            copies = [ln.split()[1] for ln in f if ln.startswith(("copy ", "sync ", "copyto "))]
+        self.assertTrue(copies[0].startswith("/kiwi/network/"), copies)      # before the store's copy
         self.assertEqual(self.copy("list"), 0)
         self.assertEqual(self.said.split(), ["sh3.home/"])      # (the crypt layer does not see them)
         for n in os.listdir(self.nets):
@@ -747,10 +771,146 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy(), 0, self.said)             # none here: none deleted there
         self.assertEqual(sorted(os.listdir(net)), names[1:4])
         with open(os.path.join(self.nets, names[4]), "w") as f:
-            f.write("age")
+            f.write(AGE)
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual(sorted(os.listdir(net)), names[2:])
         self.assertIn("sh3.home", os.listdir(self.there))       # (the store's sync deleted nothing of them, nor they of it)
+
+    def index(self, name, *ids):
+        d = os.path.join(self.data, name, "index")
+        os.makedirs(d, exist_ok=True)
+        for i in ids:
+            with open(os.path.join(d, i), "w") as f:
+                f.write(i)
+
+    def test_a_backup_that_ends_during_the_copy_waits_for_the_next_night(self):
+        """The store as it was when the run began goes there: packs, then indexes, then snapshots. A backup that ends meanwhile
+        (its packs, index and snapshot) would have its snapshot there beside packs still on the way when the window ends
+        (a review of #467): its index and snapshot wait for the next night."""
+        self.store("sh3.home", ["s1"])
+        self.index("sh3.home", "i1")
+        self.assertEqual(self.copy(), 0, self.said)
+        r = os.path.join(self.data, "sh3.home")
+        self.fake_file("hook", "echo pack-s2 > %s/data/ab/pack-s2; echo i2 > %s/index/i2; echo s2 > %s/snapshots/s2" % (r, r, r))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.held("sh3.home"), ["s1"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.there, "sh3.home", "index"))), ["i1"])
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.held("sh3.home"), ["s1", "s2"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.there, "sh3.home", "index"))), ["i1", "i2"])
+
+    def test_a_prune_during_the_copy_sends_no_snapshot_and_deletes_nothing(self):
+        """A prune here while the copy runs deletes indexes and packs the run counted on: that repository's last whole state
+        stays at the place tonight, and the next night takes the new one."""
+        self.store("sh3.home", ["s1", "s2"])
+        self.index("sh3.home", "i1")
+        self.assertEqual(self.copy(), 0, self.said)
+        r = os.path.join(self.data, "sh3.home")
+        self.fake_file("hook", "rm %s/snapshots/s1 %s/index/i1 %s/data/ab/pack-s1; echo i3 > %s/index/i3" % (r, r, r, r))
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertIn("sh3.home changed here during the copy (a prune): its new backups go there next night", self.said)
+        self.assertEqual(self.held("sh3.home"), ["s1", "s2"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.there, "sh3.home", "index"))), ["i1"])
+        self.assertTrue(os.path.exists(os.path.join(self.there, "sh3.home", "data", "ab", "pack-s1")))
+        self.assertNotEqual(self.state()["result"], "done")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.held("sh3.home"), ["s2"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.there, "sh3.home", "index"))), ["i3"])
+
+    def test_a_failure_before_the_copy_is_the_newest_word(self):
+        """The state is written from the first moment: an account that could not be prepared is no "done" of last night (a review
+        of #467); a command that is no copy writes none."""
+        self.store("sh3.home", ["s1"])
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.state()["result"], "done")
+        copied = self.state()["copied"]
+        self.fake_file("no-obscure", "")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertIn("could not be prepared", self.said)
+        self.assertEqual((self.state()["result"], self.state()["copied"]), ("failed", copied))      # (the numbers of the last one)
+        os.remove(os.path.join(self.fake, "no-obscure"))
+        at = self.state()["at"]
+        self.assertEqual(self.copy("list"), 0)
+        self.assertEqual(self.state()["at"], at)
+
+    def test_a_pinned_host_key_is_the_only_one(self):
+        """An SFTP server's host key set in the settings: nothing is scanned, also when the file is not there (a review of #467),
+        and the network backups go to the account's home for an address without a folder."""
+        with open(self.script) as f:
+            script = f.read()
+        with open(self.script, "w") as f:
+            f.write(re.sub(r"^pinned=.*$", "pinned=yes", script, count=1, flags=re.M))
+        with open(os.path.join(self.dir, "offsite.env"), "w") as f:
+            f.write("OFFSITE_URL=sftp://box.example:23\nOFFSITE_USER=u1\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
+        self.fake_file("ssh-keyscan", "")
+        env_path = os.environ["PATH"]
+        os.environ["PATH"] = self.fake + ":" + env_path
+        try:
+            self.assertEqual(self.copy(), 1, self.said)
+            self.assertIn("the SFTP server's host key set in the settings is not here", self.said)
+            self.assertFalse(os.path.exists(os.path.join(self.dir, "offsite-known_hosts")))
+            with open(os.path.join(self.dir, "offsite-known_hosts"), "w") as f:
+                f.write("[other.example]:23 ssh-ed25519 AAAA\n")
+            with open(os.path.join(self.nets, "20261221T030000Z.age"), "w") as f:
+                f.write(AGE)
+            self.store("sh3.home", ["s1"])
+            self.copy()
+            with open(os.path.join(self.dir, "offsite-known_hosts")) as f:
+                self.assertEqual(f.read(), "[other.example]:23 ssh-ed25519 AAAA\n")          # (nothing added: rclone refuses then)
+            with open(self.fake + "/log") as f:
+                self.assertIn("mkdir dav:network", f.read())                                 # (the account's home, not /network)
+        finally:
+            os.environ["PATH"] = env_path
+
+    def test_a_network_backup_cut_off_at_the_place_is_put_there_again(self):
+        """A WebDAV upload cut off half way leaves a short file under its name: it counts as nothing, it is put there again,
+        and older ones go only once the newest is equal there (the manager's reading of #467)."""
+        names = ["2026122%dT030000Z.age" % d for d in range(1, 6)]
+        net = os.path.join(self.there, "network")
+        os.makedirs(net)
+        for n in names[:4]:
+            with open(os.path.join(net, n), "w") as f:
+                f.write(AGE + n)
+        for n in names[2:]:
+            with open(os.path.join(self.nets, n), "w") as f:
+                f.write(AGE + n)
+        with open(os.path.join(net, names[4]), "w") as f:
+            f.write(AGE[:9])                                    # (cut off)
+        self.store("sh3.home", list("ab"))
+        self.fake_file("no-copyto", "")                         # the place takes nothing now
+        self.assertEqual(self.copy(), 1, self.said)             # (the store's copy whole, but not the place alone: no "done" alone)
+        self.assertEqual((self.state()["result"], self.state()["network"]), ("done", "missing"))
+        self.assertIn("but not the newest network backup", self.said)
+        self.assertIn("the newest network backup (%s) is not whole at the other place: nothing of them deleted there" % names[4], self.said)
+        self.assertEqual(sorted(os.listdir(net)), names)        # (nothing deleted)
+        self.assertEqual(self.state()["networks"], "2")         # (only the two equal there count)
+        os.remove(os.path.join(self.fake, "no-copyto"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(sorted(os.listdir(net)), names[2:])
+        with open(os.path.join(net, names[4])) as f:
+            self.assertEqual(f.read(), AGE + names[4])
+        self.assertEqual((self.state()["networks"], self.state()["network"]), ("3", "ok"))
+
+    def test_the_last_complete_copy_is_kept_across_runs_that_did_not_end_it(self):
+        self.store("sh3.home", list("abcd"))
+        self.window()
+        self.fake_file("clock", "2")
+        self.assertEqual(self.copy(), 0, self.said)
+        first = self.state()
+        self.assertEqual((first["result"], first["complete"]), ("clock", ""))
+        self.assertEqual(first["begun"], first["at"])
+        for _night in range(6):
+            if self.state()["result"] == "done":
+                break
+            self.assertEqual(self.copy(), 0, self.said)
+        done = self.state()
+        self.assertEqual((done["result"], done["begun"]), ("done", first["begun"]))
+        self.assertTrue(done["complete"])
+        self.store("sh3.home", list("abcdefgh"))
+        self.fake_file("clock", "1")
+        self.assertEqual(self.copy(), 0, self.said)
+        later = self.state()
+        self.assertEqual((later["result"], later["complete"], later["begun"]), ("clock", done["complete"], first["begun"]))
 
 
 if __name__ == "__main__":
