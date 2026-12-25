@@ -6,6 +6,7 @@ secrets derive from the same seed). Run: python3 -m unittest discover -s tests
 import base64
 import calendar
 import contextlib
+import datetime
 import difflib
 import hashlib
 import io
@@ -20,7 +21,9 @@ import time
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1446,7 +1449,7 @@ class TestRender(unittest.TestCase):
     def test_every_container_says_whether_it_is_well(self):
         """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
         update that goes back can tell. What has none is on this list, with why."""
-        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image", "onion": "it listens on a socket only",
+        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image",
                    "dhcphelper": "a relay: nothing to ask", "jdownloader": "its image's own init watches it",
                    "netboot": "it answers on the LAN card only", "vip": "its own script checks the masters"}
         found = set()
@@ -1949,8 +1952,8 @@ esac
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "unmounted", "take_down", "restore", "came_back", "over", "let_up"))
-        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0"
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "unmounted", "take_down", "restore", "came", "came_back", "over", "let_up"))
+        funcs += "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -1958,7 +1961,7 @@ esac
                 for kind in ("frozen", "bulk"):
                     with open(os.path.join(d, "%s.%s" % (host, kind)), "w") as f:
                         json.dump([{"time": t, "short_id": i} for k, t, i in held if k == kind], f)
-            prog = ("set -uo pipefail\nDIR=%s\nREPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
+            prog = ("set -uo pipefail\nDIR=%s\nHOST=h REPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
                     "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
                     + funcs + "\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
                     "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { [[ ${6:-} == look ]] || echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
@@ -1983,7 +1986,7 @@ esac
         self.assertEqual(restore(day1 + day2, args="--after %d cloud" % stopped)[0], second)
         got, said = restore(day1, args="--after %d cloud" % stopped)
         self.assertEqual(got, ["rc=1"])
-        self.assertIn("the backup made after it stopped is not there: nothing was restored", said)
+        self.assertIn("the backup made after it stopped is not there, or not all of it: nothing was restored", said)
         soon = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 600))           # its clock is ten minutes ahead
         late = [("frozen", soon, "f3"), ("bulk", soon, "b3")]               # (a run since 0.215.0: one time for both)
         self.assertEqual(restore(day1 + late)[0], ["put frozen a.home f3", "put bulk a.home b3", "rc=0"])
@@ -1992,7 +1995,7 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nkeep_down() { :; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2015,7 +2018,7 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
@@ -2041,7 +2044,7 @@ esac
         script = read(self.backup_node("st3", backup={"server": "https://backup.lychee.home"}, runtime="docker"), "kiwi/backup.sh")
         self.assertNotIn("in_turn", read(self.backup_node("st4", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh"))
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "in_turn", "unmounted", "take_down", "restore", "settled", "came_back", "over", "let_up")) + \
+                          for f in ("service", "ask", "runs", "in_turn", "unmounted", "take_down", "restore", "came", "settled", "came_back", "over", "let_up")) + \
             "\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2242,6 +2245,7 @@ esac
                 "TEST_PLACE=%s\nSRC=%s\nexec 9>\"$DIR/lock\"\n" % (shlex.quote(place), shlex.quote(src)) +
                 r"""
 freshest_of() { [[ -d $SRC/$1-$2 ]] && echo "https://backup.lychee.home $1-$2"; }
+freshest_run() { [[ -d $SRC/$1-frozen && -d $SRC/$1-bulk ]] && echo "https://backup.lychee.home $1-frozen $1-bulk"; }
 restic() {
     local mounts=()
     while [[ $1 != -- ]]; do mounts+=("$1"); shift; done
@@ -2339,6 +2343,10 @@ trap 'test_clean' EXIT
         self.assertEqual(failed(src, BROKEN="1"), "the copy could not be read back")
         self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back than the copy holds \(\d+ of 999999\)$")
         self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
+        # its database without its files is no whole run (a review, 25 Dec 2026)
+        shutil.rmtree(os.path.join(src, "cloud-bulk"))
+        self.assertEqual(failed(src), "no backup holds its database and its files of one run")
+        src = self.server_with()
         # no room for a database part: not tested, which is no failure
         shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
         rc, out, err, lines, _d = self.restore_test("restore_test cloud", src, TIGHT="1")
@@ -4682,6 +4690,12 @@ class TestFederation(unittest.TestCase):
         self.assertIn("# kiwi2: 10.10.0.0/16 at 198.51.100.9:51822", honest)
         six = start(dict(self.PARTNER, endpoint="[2001:db8::7]:51822"))
         self.assertIn("endpoint '[2001:db8::7]:51822' allowed-ips", six)                    # brackets are the shell's too
+        # an IPv6 address by itself, as a card may name it: its last group was taken for the port, and wg refused the line
+        for given in ("2001:db8::7", "[2001:db8::7]"):
+            self.assertIn("wg set wg-fed peer %s endpoint '[2001:db8::7]:51822' allowed-ips" % self.PARTNER["public_key"],
+                          start(dict(self.PARTNER, endpoint=given)), given)
+        for given, wanted in (("vpn.example.org", "vpn.example.org:51822"), ("vpn.example.org:4500", "vpn.example.org:4500"), ("198.51.100.9:4500", "198.51.100.9:4500")):
+            self.assertIn(" endpoint %s allowed-ips" % wanted, start(dict(self.PARTNER, endpoint=given)), given)
         for field, value in (("endpoint", "198.51.100.9;touch /tmp/x"), ("endpoint", "198.51.100.9 x"), ("endpoint", "$(id)"),
                              ("endpoint", "198.51.100.9\n"), ("public_key", self.PARTNER["public_key"] + ";id"),
                              ("public_key", self.PARTNER["public_key"] + "\n"), ("mesh", "10.10.0.0/16;id"), ("mesh", "10.10.0.0/16\n"),
@@ -7422,11 +7436,40 @@ esac
             self.assertIn(server, files)
         self.assertIn("proxy_ssl_verify on;", files)
         self.assertIn("max_size=20g", files)
+        # it says its machine's LAN address itself (kiwi-stack asks before it pulls), looked at every minute
+        self.assertIn("location = /lan {", site)
+        self.assertIn("set $lan http://kn-cache-files:8080; proxy_pass $lan;", site)
+        self.assertIn("location = /lan { default_type text/plain; root /etc/nginx/lan; try_files /address =404; }", files)
+        self.assertTrue([v for v in svcs["kn-cache-files"]["volumes"] if v.endswith("/kn-cache/lan:/etc/nginx/lan:ro,z")])
+        lan = os.path.join(out, "kn-cache", "lan.sh")
+        units = [f for _d, _s, fs in os.walk(out) for f in fs if f.startswith("kn-cache-lan.")]
+        self.assertEqual(sorted(units), ["kn-cache-lan.service", "kn-cache-lan.timer"])
+        self.assertEqual(self.lan_said(lan, "default via 192.168.7.1 dev eno1 proto dhcp", "192.168.7.30/24"), "192.168.7.30")
+        self.assertEqual(self.lan_said(lan, "default dev ppp0 scope link", "93.184.216.34/32"), "")
+        self.assertEqual(self.lan_said(lan, "", ""), "")
         m["node"]["cache"]["files"] = False
         out = self.render("sh3-cache-nofiles", m)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("kn-cache-files", yaml.safe_load(f)["services"])
         self.assertNotIn("kn-cache-files", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        self.assertIn("set $lan http://kn-cache-apt:3142; proxy_pass $lan;", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        m["node"]["cache"]["apt"] = False           # neither web server: nobody would answer, so nothing is asked
+        out = self.render("sh3-cache-images", m)
+        self.assertNotIn("location = /lan", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        self.assertFalse([f for _d, _s, fs in os.walk(out) for f in fs if "cache-lan" in f or f == "lan.sh"])
+
+    def lan_said(self, script, route, address):
+        """What lan.sh writes on a machine with this default route and this address on its card."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as t, open(script) as f:
+            with open(os.path.join(t, "ip"), "w") as g:
+                g.write("#!/bin/sh\ncase \"$*\" in *route*) echo '%s' ;; *'dev eno1 '*|*'dev ppp0 '*) echo '2: x inet %s scope global x' ;; esac\n" % (route, address))
+            os.chmod(os.path.join(t, "ip"), 0o755)
+            text = re.sub(r'(?m)^f=.*$', 'f="%s/lan/address"' % t, f.read())
+            subprocess.run(["bash", "-c", text], env={"PATH": t + ":" + os.environ["PATH"]}, check=True)
+            with open(os.path.join(t, "lan", "address")) as g:
+                return g.read().strip()
 
     def test_a_node_lets_partners_open_only_the_shared_names(self):
         m = json.loads(json.dumps(SH3))
@@ -8101,6 +8144,13 @@ class TestOnion(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "service:kn-vpn-client")      # leaves at the master, never from home
         self.assertNotIn("ports", svc)
         self.assertEqual((svc["entrypoint"], svc["command"]), ("/bin/sh", ["/etc/tor/start.sh"]))
+        # its health is asked where it listens: the image's own check asks a control port that is not there
+        kind, ask = svc["healthcheck"]["test"]
+        self.assertEqual(kind, "CMD-SHELL")
+        self.assertIn("socks5h://localhost/var/lib/tor/self-check.sock", ask)
+        for rc, well in ((97, 0), (0, 0), (7, 1)):                              # (97: Tor answers, and refuses the address)
+            r = subprocess.run(["sh", "-c", "curl() { return %d; }; %s" % (rc, ask.replace("$$", "$"))])
+            self.assertEqual(r.returncode, well)
         with open(os.path.join(out, "kn-onion", "etc", "torrc")) as f:
             torrc = f.read()
         self.assertIn("SocksPort unix:/var/lib/tor/self-check.sock", torrc)       # its own self-check only
@@ -8123,6 +8173,19 @@ class TestOnion(unittest.TestCase):
         self.assertIn('-x "socks5h://localhost/var/lib/tor/self-check.sock"', script)
         self.assertIn('if [ "$misses" -ge 3 ]; then', script)
         self.assertEqual(os.stat(start).st_mode & 0o077, 0)                   # it carries the services' keys
+        # its folder is new and open to look into (docker compose, a first start): Tor makes no socket in such a one and ends
+        # (a first onion app, 23 Dec 2026). What comes before Tor's start, run for real over a folder of our own
+        base = tempfile.mkdtemp()
+        data = os.path.join(base, "tor")
+        os.mkdir(data, 0o755)
+        with open(os.path.join(base, "chown"), "w") as f:                      # (no user tor here)
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(base, "chown"), 0o755)
+        first = script[:script.index("su-exec tor tor")].replace("/var/lib/tor", data)
+        r = subprocess.run(["sh", "-c", first], capture_output=True, text=True, env=dict(os.environ, PATH=base + ":" + os.environ["PATH"]))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(os.stat(data).st_mode & 0o777, 0o700)
+        self.assertTrue(os.path.exists(os.path.join(data, "onion", "vault", "hs_ed25519_secret_key")))
         # the check run for real (its part of the script, under set -eu as there): an address that
         # does not answer is written down and the check goes on; three rounds of it and Tor ends.
         # Until 0.79.1 the first curl that failed ended the check itself, quietly
@@ -8347,6 +8410,104 @@ class TestPeople(unittest.TestCase):
             n[app] = {"public_accounts_client": app + "-out", "public_accounts_issuer": "https://id.example.org/oauth2/openid/" + app,
                       "public_accounts_secret": "golden-oidc"}
         self.assertEqual(sorted(os.listdir(os.path.join(self.render("people1", dict(SH3, node=n)), "kiwi/people"))), ["cloud.sh", "git.sh"])
+
+    def test_public_links_close_and_open_again_as_they_were(self):
+        """Backlog 335 b. Immich's half is SQL: tests/apps/people-links.sh runs it in a real PostgreSQL. Paperless's runs here,
+        over stand-ins of its models."""
+        out = self.scripts()
+        immich = read(out, "kiwi/people/immich.sh")
+        self.assertIn("""set "expiresAt" = case when "expiresAt" < '2300-01-01' then "expiresAt" - interval '400 years' else '1500-01-01' end""", immich)
+        self.assertIn("""case when "expiresAt" < '1501-01-01' then null else "expiresAt" + interval '400 years' end""", immich)
+        self.assertNotIn("delete from shared_link", immich)
+        sh = read(out, "kiwi/people/paperless.sh")
+        code = sh[sh.index("-c '") + 4:sh.rindex("'")]
+        self.assertNotIn("'", code)                                                      # (it stands in single quotes)
+        day = lambda *a: datetime.datetime(*a, tzinfo=datetime.timezone.utc)
+
+        class Rows(list):
+            def filter(self, owner=None, user=None, provider=None, uid__in=None):
+                return Rows(x for x in self if (owner is None or x.owner is owner) and (user is None or x.user is user)
+                            and (uid__in is None or x.uid in uid__in))
+            def exclude(self, provider, uid__in):
+                return Rows(x for x in self if x.uid not in uid__in)
+            def select_related(self, _what):
+                return self
+            def exists(self):
+                return bool(self)
+            def delete(self):
+                gone.append(len(self))
+
+        class Row(types.SimpleNamespace):
+            late = None                                                                  # what happens while the script saves this one
+
+            def save(self, update_fields=()):
+                if self.late:
+                    self.late()
+
+        class Bundle(Row):
+            pass
+        user = lambda: Row(is_active=True, set_unusable_password=lambda: None)
+        anna, ben, carl = user(), user(), user()
+        carl.is_active = False                                                           # disabled by Paperless's own admin
+        gone, soon = [], day(2096, 2, 29, 10, 30)
+        shares = Rows(Row(owner=o, expiration=e) for o, e in ((anna, None), (anna, soon), (anna, day(2020, 1, 1)), (ben, None), (carl, None)))
+        bundles = Rows(Bundle(owner=o, expiration=None, status=s, last_error=e) for o, s, e in (
+            (anna, "ready", None), (anna, "failed", {"message": "x"}), (ben, "ready", None)))
+        made = {"allauth.socialaccount.models": {"SocialAccount": Row(objects=Rows(Row(uid=i, user=u) for i, u in ((self.A, anna), (self.B, ben), (self.C, carl))))},
+                "django.db": {"transaction": Row(atomic=contextlib.nullcontext)},
+                "documents.models": {"ShareLink": Row(objects=shares), "ShareLinkBundle": Bundle},
+                "rest_framework.authtoken.models": {"Token": Row(objects=Rows())}}
+        Bundle.objects = bundles
+        modules = {}
+        for name, has in made.items():
+            for i in range(1, name.count(".") + 2):
+                modules.setdefault(".".join(name.split(".")[:i]), types.ModuleType(name))
+            vars(modules[name]).update(has)
+        state = lambda: ([x.expiration for x in shares], [(x.status, x.last_error) for x in bundles])
+
+        def run(*words):
+            said = io.StringIO()
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, KIWI_PEOPLE=" ".join(words)), contextlib.redirect_stdout(said):
+                exec(compile(code, "paperless", "exec"), {"__name__": "x"})
+            return said.getvalue().splitlines()
+        before = state()
+        self.assertEqual(run("end", self.A), ["changed " + self.A, "done"])
+        dates, packs = state()
+        self.assertEqual(dates, [day(1500, 1, 1), day(1696, 2, 29, 10, 30), day(2020, 1, 1), None, None])
+        self.assertEqual([p[0] for p in packs], ["failed", "failed", "ready"])
+        self.assertEqual(run("end", self.A), ["already " + self.A, "done"])              # (asked again every day)
+        self.assertEqual(state(), (dates, packs))
+        self.assertEqual(run("begin", self.A), ["changed " + self.A, "done"])
+        self.assertEqual(state(), before)
+        # 400 years before these is still to come: they count as links without an end
+        shares += [Row(owner=anna, expiration=day(*d)) for d in ((2299, 12, 31, 23, 59), (2300, 1, 1), (9999, 12, 31, 23, 59))]
+        run("end", self.A)
+        self.assertEqual(state()[0][-3:], [day(1899, 12, 31, 23, 59), day(1500, 1, 1), day(1500, 1, 1)])
+        run("begin", self.A)
+        self.assertEqual(state()[0][-3:], [day(2299, 12, 31, 23, 59), None, None])
+        del shares[-3:]
+        # one that anna shares while her access ends
+        anna.late = lambda: shares.append(Row(owner=anna, expiration=None)) or setattr(anna, "late", None)
+        run("end", self.A)
+        self.assertEqual(state()[0][-1], day(1500, 1, 1))
+        run("begin", self.A)
+        del shares[-1]
+        self.assertEqual(state(), before)
+        # who was not active before Kiwi came gets no `begin`: the links are named, and stay
+        self.assertEqual(run("end", self.C), ["already " + self.C, "open %s links 1" % self.C, "done"])
+        self.assertEqual(state(), before)
+
+    def test_nobody_becomes_immichs_admin_through_the_proxy(self):
+        """Backlog 252 b: a visitor who kept asking was there before the script that makes the admin (25 Dec 2026, Immich 4.0.1).
+        Immich takes the address in any case and with a slash behind it."""
+        nginx = read(self.scripts(), "kn-nginx/nginx.conf")
+        site = nginx.split("server_name immich.sh3.home;", 1)[1].split("\n    server {", 1)[0]
+        found = re.search(r"location ~\* (\S+) \{([^}]*)\}", site)
+        self.assertIn("return 404;", found.group(2))
+        self.assertNotIn("proxy_pass", found.group(2))
+        for path, shut in (("/api/auth/admin-sign-up", 1), ("/api/auth/admin-sign-up/", 1), ("/API/Auth/Admin-Sign-Up", 1),
+                           ("/api/admin/database-backups/start-restore", 1), ("/api/auth/login", 0), ("/api/admin/database-backups", 0), ("/", 0)):
+            self.assertEqual(bool(re.match(found.group(1), path, re.I)), bool(shut), path)
 
     def test_forgejo_ends_exactly_the_people_it_is_told(self):
         sh = read(self.scripts(), "kiwi/people/git.sh")

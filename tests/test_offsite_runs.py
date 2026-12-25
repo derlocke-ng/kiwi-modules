@@ -1,6 +1,7 @@
 """The copy of a backup store at another place, whole, against an rclone made up here (the outside review of 20 Dec 2026, B4): what
 was lost here is not deleted there, and what is deleted there stays for 30 days."""
 import datetime
+import hashlib
 import os
 import re
 import shutil
@@ -30,10 +31,11 @@ open(F + "/log", "a").write(" ".join(a) + "\n")
 def where(p):
     if p.startswith("kiwi:"): return F + "/there/" + p[5:]
     top = "/" + p.split("/")[1]; return vols[top] + p[len(top):]
-skip, backup, words, i = [], "", [], 1
+skip, backup, words, only, i = [], "", [], None, 1
 while i < len(a):
     if a[i] == "--exclude": skip.append(re.compile("^" + re.escape(a[i + 1]).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")); i += 1
     elif a[i] == "--backup-dir": backup = a[i + 1]; i += 1
+    elif a[i] == "--files-from-raw": only = {"/" + x for x in open(where(a[i + 1])).read().split()}; i += 1
     elif a[i] in ("--transfers", "--stats", "--bwlimit", "--ca-cert"): i += 1
     elif not a[i].startswith("--"): words.append(a[i])
     i += 1
@@ -41,7 +43,7 @@ def files(top):
     for d, _s, names in os.walk(top):
         for n in names:
             rel = os.path.join(d, n)[len(top.rstrip("/")):]
-            if not any(x.match(rel) for x in skip): yield rel
+            if not any(x.match(rel) for x in skip) and (only is None or rel in only): yield rel
 cmd = a[0]
 if cmd == "mkdir": os.makedirs(where(words[0]), exist_ok=True)
 elif cmd == "lsf":
@@ -80,9 +82,16 @@ elif cmd in ("copy", "sync"):
     bad = 0
     for rel in list(files(src)):
         if "--ignore-existing" in a and os.path.exists(dst + rel): continue
+        if os.path.exists(dst + rel) and (open(dst + rel, "rb").read() == open(src + rel, "rb").read() or
+                                          "--size-only" in a and os.path.getsize(dst + rel) == os.path.getsize(src + rel)): continue
+        if os.path.exists(dst + rel) and "--immutable" in a:
+            sys.stderr.write("2026/12/25 04:24:32 ERROR : %s: Source and destination exist but do not match: immutable file modified\n" % rel[1:])
+            bad = 6; continue
         if words[0].startswith("kiwi:") and not os.path.getsize(src + rel): bad = 1; continue       # ("too short to be encrypted")
+        if os.path.exists(dst + rel) and backup:
+            os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
         os.makedirs(os.path.dirname(dst + rel), exist_ok=True); shutil.copy(src + rel, dst + rel)
-    if cmd == "sync":
+    if cmd == "sync" and not bad:       # (rclone deletes nothing after an error)
         for rel in list(files(dst)):
             if not os.path.exists(src + rel):
                 if backup: os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
@@ -212,6 +221,48 @@ class OffsiteRuns(unittest.TestCase):
             self.assertEqual(len([x for x in self.held("sh3.home") if x.startswith("old")]), 40)
         self.store("sh3.home", old + here)                      # brought back
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def test_new_backups_do_not_stand_for_the_lost_ones(self):
+        """Three lost here and three new ones since: the copy keeps the lost ones until they are here again (a review, 25 Dec 2026)."""
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        self.store("sh3.home", ["d"])
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+        self.store("sh3.home", list("defg"))
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertEqual(self.held("sh3.home"), list("abcdefg"))
+        self.store("sh3.home", list("abcdefg"))                 # brought back
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+
+    def test_a_damaged_file_is_not_put_over_a_whole_one(self):
+        """A file here that is not what its name says stays out of the copy; one damaged there is copied again, and kept in .gone."""
+        self.store("sh3.home", list("abcd"))
+        os.makedirs(os.path.join(self.data, "sh3.home", "keys"))
+        key = "sh3.home/keys/" + hashlib.sha256(b"a key").hexdigest()       # (restic names each file by what it holds)
+        here, there = os.path.join(self.data, key), os.path.join(self.there, key)
+        with open(here, "w") as f:
+            f.write("a key")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        with open(here, "w"):
+            pass
+        for _night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("DAMAGED in this store: " + key, self.said)
+            with open(there) as f:
+                self.assertEqual(f.read(), "a key")
+        with open(here, "w") as f:                              # whole here again, and the copy's is the damaged one
+            f.write("a key")
+        with open(there, "w"):
+            pass
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertIn("damaged in the copy at the other place: " + key, self.said)
+        with open(there) as f:
+            self.assertEqual(f.read(), "a key")
+        gone = os.path.join(self.there, ".gone", str(datetime.datetime.now(datetime.timezone.utc).date()), key)
+        self.assertEqual(os.path.getsize(gone), 0)              # (kept for 30 days, as everything replaced there)
 
     def another(self, name, snapshots):
         """A repository of that name with another config: a new history."""

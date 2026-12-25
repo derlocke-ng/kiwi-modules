@@ -288,8 +288,8 @@ APP.sh noadmin ID…    no admin any more, in open sessions too
 |---|---|---|
 | Nextcloud (`cloud`) | The user is disabled. Sessions and app passwords are gone, public links stop. **What they shared with colleagues is not reachable either.** | Files and shares are back. Sync clients sign in again. |
 | Forgejo (`git`) | No login, session, API token or Git access. API tokens are gone. | The login works again, with the SSH keys and with sessions that are still open. |
-| Immich (`immich`) | Sessions, API keys and an own password are gone. Public links stay open. | They sign in again. |
-| Paperless (`paperless`) | The user is not active. Sessions, the API token and an own password are gone. Share links stay open. | They sign in again. |
+| Immich (`immich`) | Sessions, API keys and an own password are gone. Public links close. | They sign in again. Their links open as they were. |
+| Paperless (`paperless`) | The user is not active. Sessions, the API token and an own password are gone. Share links close. | They sign in again. Their links open as they were. |
 | Vaultwarden (`vault`) | The user is disabled and every device is signed out. Needs a plain `vault.admin_token`. | They sign in again. |
 
 No script deletes data. In Forgejo a user who was there before and linked their account to it

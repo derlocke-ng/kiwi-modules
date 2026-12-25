@@ -267,18 +267,19 @@ same() { # NAME
 # Has this store lost most of NAME? 0: yes, or it had and is not whole again; 1: no; 2: the copy did not say what it has.
 # Counted: restic's snapshots (a file for each), and the bytes of its data
 lost() { # NAME
-    local n=$1 here away rc bytes=0 theirs was=''
-    away=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
+    local n=$1 here away rc bytes=0 theirs was='' names
+    names=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
     (( rc != 3 )) || return 1                   # (3: rclone's "no such folder": none was ever copied)
     (( rc == 0 )) || return 2
-    away=$(grep -c . <<< "$away")
+    away=$(grep -c . <<< "$names")
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
     theirs=$(rclone size --json "kiwi:$n/data" | sed -n 's/.*"bytes": *\([0-9]*\).*/\1/p')
     [[ -n $theirs ]] || return 2
     bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
     grep -qxF -- "$n" "$dir/offsite-shrunk" 2>/dev/null && was=1
     if [[ -n $was ]]; then
-        (( here < away )) && return 0
+        # by their names: as many new ones as were lost are not the lost ones (a review, 25 Dec 2026)
+        grep -vxFf <(find "$data/$n/snapshots" -type f -printf '%f\n' 2>/dev/null) <<< "$names" | grep -q . && return 0
         sed -i "/^${n//./\\.}\$/d" "$dir/offsite-shrunk"
     fi
     if (( here * 2 < away || ${bytes:-0} * 2 < theirs )) && (( away >= 4 || here == 0 )); then
@@ -330,12 +331,38 @@ fi
 [[ -n "${other[*]}" ]] && echo "NOT in the copy: the backups of ${other[*]}. The repository here is another one than the copy's of that name, which" \
     "keeps its history (backup-offsite.sh restore NAME DIR fetches it). To replace the copy's: backup-offsite.sh fewer NAME; the old one is" \
     "kept there for $keep days"
+{% raw %}
+# restic writes a file once and never changes it, and names it by the SHA-256 of what it holds (all but the config, which same()
+# compares). A file here of another size than the copy's of that name is damaged, here or there: rclone puts neither over the other
+# (--immutable; by size alone, for a time that differs says nothing). One here that is whole by its name goes there, and the copy's
+# is kept in .gone for $keep days; one here that is not stops the copy, for the copy's is the good one (a review, 25 Dec 2026)
+whole() { local n=${1##*/}; [[ $n =~ ^[0-9a-f]{64}$ && $(sha256sum < "$1" | cut -d' ' -f1) == "$n" ]]; } # FILE
+copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
+    local rc p try bad=() over=() damaged=()
+    for try in 1 2; do
+        { rclone "$1" /data kiwi: "${skip[@]}" --immutable --size-only "${@:2}" --transfers 4 --stats-one-line --stats 0 2>&1 1>&3 3>&- |
+            tee "$run/said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
+        (( rc != 0 && try == 1 )) || return "$rc"
+        mapfile -t damaged < <(sed -n 's/^.*ERROR : \(.*\): Source and destination exist but do not match: immutable file modified$/\1/p' "$run/said")
+        (( ${#damaged[@]} )) || return "$rc"
+        for p in "${damaged[@]}"; do if whole "$data/$p"; then over+=("$p"); else bad+=("$p"); fi; done
+        if (( ${#bad[@]} )); then
+            echo "DAMAGED in this store: ${bad[*]}. The copy at the other place keeps its own of that name, which is not written over:" \
+                 "backup-offsite.sh restore NAME DIR fetches that repository"
+            return 1
+        fi
+        printf '%s\n' "${over[@]}" > "$run/over"
+        echo "damaged in the copy at the other place: ${over[*]}. Copied there again; the damaged one is kept for $keep days in .gone"
+        rclone copy /data kiwi: --files-from-raw /kiwi/over --size-only --backup-dir "kiwi:.gone/$(date -u +%F)" --stats 0 || return 1
+    done
+}
+{% endraw %}
 # first what is new (the packs), then the rest with what was pruned: a copy cut off half way still
 # holds every snapshot that was whole before it began
-rclone copy /data kiwi: "${skip[@]}" --exclude "/*/snapshots/**" --exclude "/*/index/**" --transfers 4 --stats-one-line --stats 0
+copy_to copy --exclude "/*/snapshots/**" --exclude "/*/index/**"
 rc=$?
 if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
-    rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0 || true
+    copy_to copy || true
     [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
     [[ -n "${shrunk[*]}" ]] || exit 1
     echo "${shrunk[*]}: less than half of what the copy has was in this store. Was something lost here? Nothing is deleted at the other" \
@@ -343,11 +370,11 @@ if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}" ]]; then
     exit 1
 elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
     # only what is new: what was pruned here stays there too, until the copy holds nothing this store has not
-    rclone copy /data kiwi: "${skip[@]}" --transfers 4 --stats-one-line --stats 0; rc=$?
+    copy_to copy; rc=$?
     echo "the copy at the other place holds what this store has not (${missing[*]}): nothing is deleted there." \
          "backup-offsite.sh bring-back brings them here; one gone on purpose: backup-offsite.sh forget NAME"
 elif (( rc == 0 )); then
-    rclone sync /data kiwi: "${skip[@]}" --backup-dir "kiwi:.gone/$(date -u +%F)" --transfers 4 --stats-one-line --stats 0; rc=$?
+    copy_to sync --backup-dir "kiwi:.gone/$(date -u +%F)"; rc=$?
     if (( rc == 0 )); then
         rm -f "$dir/offsite-fewer"
         [[ -z "${again[*]}" ]] || printf '%s\n' "${again[@]}" > "$dir/offsite-fewer"
