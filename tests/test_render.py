@@ -7423,11 +7423,40 @@ esac
             self.assertIn(server, files)
         self.assertIn("proxy_ssl_verify on;", files)
         self.assertIn("max_size=20g", files)
+        # it says its machine's LAN address itself (kiwi-stack asks before it pulls), looked at every minute
+        self.assertIn("location = /lan {", site)
+        self.assertIn("set $lan http://kn-cache-files:8080; proxy_pass $lan;", site)
+        self.assertIn("location = /lan { default_type text/plain; root /etc/nginx/lan; try_files /address =404; }", files)
+        self.assertTrue([v for v in svcs["kn-cache-files"]["volumes"] if v.endswith("/kn-cache/lan:/etc/nginx/lan:ro,z")])
+        lan = os.path.join(out, "kn-cache", "lan.sh")
+        units = [f for _d, _s, fs in os.walk(out) for f in fs if f.startswith("kn-cache-lan.")]
+        self.assertEqual(sorted(units), ["kn-cache-lan.service", "kn-cache-lan.timer"])
+        self.assertEqual(self.lan_said(lan, "default via 192.168.7.1 dev eno1 proto dhcp", "192.168.7.30/24"), "192.168.7.30")
+        self.assertEqual(self.lan_said(lan, "default dev ppp0 scope link", "93.184.216.34/32"), "")
+        self.assertEqual(self.lan_said(lan, "", ""), "")
         m["node"]["cache"]["files"] = False
         out = self.render("sh3-cache-nofiles", m)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("kn-cache-files", yaml.safe_load(f)["services"])
         self.assertNotIn("kn-cache-files", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        self.assertIn("set $lan http://kn-cache-apt:3142; proxy_pass $lan;", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        m["node"]["cache"]["apt"] = False           # neither web server: nobody would answer, so nothing is asked
+        out = self.render("sh3-cache-images", m)
+        self.assertNotIn("location = /lan", open(os.path.join(out, "kn-nginx", "nginx.conf")).read())
+        self.assertFalse([f for _d, _s, fs in os.walk(out) for f in fs if "cache-lan" in f or f == "lan.sh"])
+
+    def lan_said(self, script, route, address):
+        """What lan.sh writes on a machine with this default route and this address on its card."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as t, open(script) as f:
+            with open(os.path.join(t, "ip"), "w") as g:
+                g.write("#!/bin/sh\ncase \"$*\" in *route*) echo '%s' ;; *'dev eno1 '*|*'dev ppp0 '*) echo '2: x inet %s scope global x' ;; esac\n" % (route, address))
+            os.chmod(os.path.join(t, "ip"), 0o755)
+            text = re.sub(r'(?m)^f=.*$', 'f="%s/lan/address"' % t, f.read())
+            subprocess.run(["bash", "-c", text], env={"PATH": t + ":" + os.environ["PATH"]}, check=True)
+            with open(os.path.join(t, "lan", "address")) as g:
+                return g.read().strip()
 
     def test_a_node_lets_partners_open_only_the_shared_names(self):
         m = json.loads(json.dumps(SH3))
