@@ -650,9 +650,9 @@ elif (( rc == 0 )); then
         purge_gone
     fi
 elif (( rc == 8 )) && [[ -z "${shrunk[*]}${unread[*]}${missing[*]}" ]]; then
-    # a full place: what was pruned here goes into .gone there all the same, and what is there past its $keep days goes, so
-    # that a later night has room (else nothing would ever leave it). Not while the store has less than the copy
-    { moved && gone_there && purge_gone; } || echo "what was pruned here could not go into .gone at the other place tonight"
+    # a full place: only what is there past its $keep days goes. What was pruned here stays there until a night that brought
+    # all three steps there: the snapshots there need their old indexes and packs while the new ones have no room
+    purge_gone
 fi
 listed_whole
 n=${#changed[@]}; moved >/dev/null

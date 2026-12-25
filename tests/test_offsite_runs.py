@@ -313,7 +313,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual(self.held("sh3.home"), list("acd"))   # (b was in the new list and is lost: it goes; a stays there, said)
 
-    def test_a_full_place_deletes_nothing_while_the_store_has_less_than_the_copy(self):
+    def test_a_full_place_deletes_only_what_is_past_its_days(self):
         today = datetime.datetime.now(datetime.timezone.utc).date()
         self.store("sh3.home", list("abcd"))
         self.store("m1.home", list("xy"))
@@ -329,8 +329,13 @@ class OffsiteRuns(unittest.TestCase):
         self.store("m1.home", list("xy"))
         self.store("sh3.home", list("bcd"))
         self.assertEqual(self.copy(), 8, self.said)
-        self.assertFalse(os.path.isdir(old))                    # (full, nothing missing: past 30 days goes, and what was pruned
-        self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a"])     # goes into .gone)
+        self.assertFalse(os.path.isdir(old))                    # (full, nothing missing: past 30 days goes; what was pruned here
+        self.assertEqual(self.held("sh3.home"), list("abcd"))   # stays there: its snapshots need their packs, the new ones had no
+        self.assertEqual(self.held("sh3.home", ".gone/%s" % today), [])     # room)
+        self.window()
+        self.fake_file("about", '{"total": 5000000000000, "used": 1000000, "free": 4999999000000}')
+        self.assertEqual(self.copy(), 0, self.said)             # (room again: all three steps, then the deletions)
+        self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a"])
 
     def test_a_stopped_run_leaves_no_account_file_and_says_so(self):
         """systemctl stop, a reboot, a Ctrl-C: the rclone settings with the account's password go, and the state says failed."""
