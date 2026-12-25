@@ -6,6 +6,7 @@ secrets derive from the same seed). Run: python3 -m unittest discover -s tests
 import base64
 import calendar
 import contextlib
+import datetime
 import difflib
 import hashlib
 import io
@@ -20,7 +21,9 @@ import time
 import sys
 import tempfile
 import textwrap
+import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -1446,7 +1449,7 @@ class TestRender(unittest.TestCase):
     def test_every_container_says_whether_it_is_well(self):
         """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
         update that goes back can tell. What has none is on this list, with why."""
-        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image", "onion": "it listens on a socket only",
+        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image",
                    "dhcphelper": "a relay: nothing to ask", "jdownloader": "its image's own init watches it",
                    "netboot": "it answers on the LAN card only", "vip": "its own script checks the masters"}
         found = set()
@@ -8099,6 +8102,13 @@ class TestOnion(unittest.TestCase):
         self.assertEqual(svc["network_mode"], "service:kn-vpn-client")      # leaves at the master, never from home
         self.assertNotIn("ports", svc)
         self.assertEqual((svc["entrypoint"], svc["command"]), ("/bin/sh", ["/etc/tor/start.sh"]))
+        # its health is asked where it listens: the image's own check asks a control port that is not there
+        kind, ask = svc["healthcheck"]["test"]
+        self.assertEqual(kind, "CMD-SHELL")
+        self.assertIn("socks5h://localhost/var/lib/tor/self-check.sock", ask)
+        for rc, well in ((97, 0), (0, 0), (7, 1)):                              # (97: Tor answers, and refuses the address)
+            r = subprocess.run(["sh", "-c", "curl() { return %d; }; %s" % (rc, ask.replace("$$", "$"))])
+            self.assertEqual(r.returncode, well)
         with open(os.path.join(out, "kn-onion", "etc", "torrc")) as f:
             torrc = f.read()
         self.assertIn("SocksPort unix:/var/lib/tor/self-check.sock", torrc)       # its own self-check only
@@ -8121,6 +8131,19 @@ class TestOnion(unittest.TestCase):
         self.assertIn('-x "socks5h://localhost/var/lib/tor/self-check.sock"', script)
         self.assertIn('if [ "$misses" -ge 3 ]; then', script)
         self.assertEqual(os.stat(start).st_mode & 0o077, 0)                   # it carries the services' keys
+        # its folder is new and open to look into (docker compose, a first start): Tor makes no socket in such a one and ends
+        # (a first onion app, 23 Dec 2026). What comes before Tor's start, run for real over a folder of our own
+        base = tempfile.mkdtemp()
+        data = os.path.join(base, "tor")
+        os.mkdir(data, 0o755)
+        with open(os.path.join(base, "chown"), "w") as f:                      # (no user tor here)
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(base, "chown"), 0o755)
+        first = script[:script.index("su-exec tor tor")].replace("/var/lib/tor", data)
+        r = subprocess.run(["sh", "-c", first], capture_output=True, text=True, env=dict(os.environ, PATH=base + ":" + os.environ["PATH"]))
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(os.stat(data).st_mode & 0o777, 0o700)
+        self.assertTrue(os.path.exists(os.path.join(data, "onion", "vault", "hs_ed25519_secret_key")))
         # the check run for real (its part of the script, under set -eu as there): an address that
         # does not answer is written down and the check goes on; three rounds of it and Tor ends.
         # Until 0.79.1 the first curl that failed ended the check itself, quietly
@@ -8345,6 +8368,87 @@ class TestPeople(unittest.TestCase):
             n[app] = {"public_accounts_client": app + "-out", "public_accounts_issuer": "https://id.example.org/oauth2/openid/" + app,
                       "public_accounts_secret": "golden-oidc"}
         self.assertEqual(sorted(os.listdir(os.path.join(self.render("people1", dict(SH3, node=n)), "kiwi/people"))), ["cloud.sh", "git.sh"])
+
+    def test_public_links_close_and_open_again_as_they_were(self):
+        """Backlog 335 b. Immich's half is SQL: tests/apps/people-links.sh runs it in a real PostgreSQL. Paperless's runs here,
+        over stand-ins of its models."""
+        out = self.scripts()
+        immich = read(out, "kiwi/people/immich.sh")
+        self.assertIn("""set "expiresAt" = coalesce("expiresAt" - interval '400 years', '1500-01-01')""", immich)
+        self.assertIn("""case when "expiresAt" < '1501-01-01' then null else "expiresAt" + interval '400 years' end""", immich)
+        self.assertNotIn("delete from shared_link", immich)
+        sh = read(out, "kiwi/people/paperless.sh")
+        code = sh[sh.index("-c '") + 4:sh.rindex("'")]
+        self.assertNotIn("'", code)                                                      # (it stands in single quotes)
+        day = lambda *a: datetime.datetime(*a, tzinfo=datetime.timezone.utc)
+
+        class Rows(list):
+            def filter(self, owner=None, user=None, provider=None, uid__in=None):
+                return Rows(x for x in self if (owner is None or x.owner is owner) and (user is None or x.user is user)
+                            and (uid__in is None or x.uid in uid__in))
+            def exclude(self, provider, uid__in):
+                return Rows(x for x in self if x.uid not in uid__in)
+            def select_related(self, _what):
+                return self
+            def exists(self):
+                return bool(self)
+            def delete(self):
+                gone.append(len(self))
+
+        class Row(types.SimpleNamespace):
+            def save(self, update_fields=()):
+                pass
+
+        class Bundle(Row):
+            pass
+        user = lambda: Row(is_active=True, set_unusable_password=lambda: None)
+        anna, ben, carl = user(), user(), user()
+        carl.is_active = False                                                           # disabled by Paperless's own admin
+        gone, soon = [], day(2096, 2, 29, 10, 30)
+        shares = Rows(Row(owner=o, expiration=e) for o, e in ((anna, None), (anna, soon), (anna, day(2020, 1, 1)), (ben, None), (carl, None)))
+        bundles = Rows(Bundle(owner=o, expiration=None, status=s, last_error=e) for o, s, e in (
+            (anna, "ready", None), (anna, "failed", {"message": "x"}), (ben, "ready", None)))
+        made = {"allauth.socialaccount.models": {"SocialAccount": Row(objects=Rows(Row(uid=i, user=u) for i, u in ((self.A, anna), (self.B, ben), (self.C, carl))))},
+                "django.db": {"transaction": Row(atomic=contextlib.nullcontext)},
+                "documents.models": {"ShareLink": Row(objects=shares), "ShareLinkBundle": Bundle},
+                "rest_framework.authtoken.models": {"Token": Row(objects=Rows())}}
+        Bundle.objects = bundles
+        modules = {}
+        for name, has in made.items():
+            for i in range(1, name.count(".") + 2):
+                modules.setdefault(".".join(name.split(".")[:i]), types.ModuleType(name))
+            vars(modules[name]).update(has)
+        state = lambda: ([x.expiration for x in shares], [(x.status, x.last_error) for x in bundles])
+
+        def run(*words):
+            said = io.StringIO()
+            with mock.patch.dict(sys.modules, modules), mock.patch.dict(os.environ, KIWI_PEOPLE=" ".join(words)), contextlib.redirect_stdout(said):
+                exec(compile(code, "paperless", "exec"), {"__name__": "x"})
+            return said.getvalue().splitlines()
+        before = state()
+        self.assertEqual(run("end", self.A), ["changed " + self.A, "done"])
+        dates, packs = state()
+        self.assertEqual(dates, [day(1500, 1, 1), day(1696, 2, 29, 10, 30), day(2020, 1, 1), None, None])
+        self.assertEqual([p[0] for p in packs], ["failed", "failed", "ready"])
+        self.assertEqual(run("end", self.A), ["already " + self.A, "done"])              # (asked again every day)
+        self.assertEqual(state(), (dates, packs))
+        self.assertEqual(run("begin", self.A), ["changed " + self.A, "done"])
+        self.assertEqual(state(), before)
+        # who was not active before Kiwi came gets no `begin`: the links are named, and stay
+        self.assertEqual(run("end", self.C), ["already " + self.C, "open %s links 1" % self.C, "done"])
+        self.assertEqual(state(), before)
+
+    def test_nobody_becomes_immichs_admin_through_the_proxy(self):
+        """Backlog 252 b: a visitor who kept asking was there before the script that makes the admin (25 Dec 2026, Immich 4.0.1).
+        Immich takes the address in any case and with a slash behind it."""
+        nginx = read(self.scripts(), "kn-nginx/nginx.conf")
+        site = nginx.split("server_name immich.sh3.home;", 1)[1].split("\n    server {", 1)[0]
+        found = re.search(r"location ~\* (\S+) \{([^}]*)\}", site)
+        self.assertIn("return 404;", found.group(2))
+        self.assertNotIn("proxy_pass", found.group(2))
+        for path, shut in (("/api/auth/admin-sign-up", 1), ("/api/auth/admin-sign-up/", 1), ("/API/Auth/Admin-Sign-Up", 1),
+                           ("/api/admin/database-backups/start-restore", 1), ("/api/auth/login", 0), ("/api/admin/database-backups", 0), ("/", 0)):
+            self.assertEqual(bool(re.match(found.group(1), path, re.I)), bool(shut), path)
 
     def test_forgejo_ends_exactly_the_people_it_is_told(self):
         sh = read(self.scripts(), "kiwi/people/git.sh")
