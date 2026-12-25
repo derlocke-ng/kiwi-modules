@@ -107,12 +107,13 @@ settings:
     label: Offsite URL
     help: "An offsite copy of every machine's backups, the third copy. A WebDAV folder (https://): 1&1 SmartDrive https://sd2dav.1und1.de/kiwi, a Nextcloud https://HOST/remote.php/dav/files/USER/kiwi, any other. Or an SFTP account (sftp://HOST:PORT/FOLDER, the folder in the account's home): a Hetzner Storage Box sftp://uNNNNN.your-storagebox.de:23/kiwi, a friend's server. Every night it gets what is new here, encrypted once more before it leaves, names included: the offsite host holds nothing it could read. Empty: no offsite copy."
     default: ""
-    pattern: '((https|sftp)://([^ :@/]+@)?[^ @/]+(/[^ ]*)?)?'      # (no password in it: the script and the summary show it)
+    pattern: '((https|sftp)://([^\s:@\/]+@)?[^\s@\/\-][^\s@\/]*(\/\S*)?)?'      # (no password in it: the script and the summary show it; no line break)
   - key: offsite_user
     group: Offsite copy
     label: Offsite user name
     help: "The account's user name at the offsite host (at 1&1: the e-mail address or customer number; a storage box: uNNNNN)."
     default: ""
+    pattern: '(\S+)?'
   - key: offsite_password
     type: secret
     group: Offsite copy
@@ -146,9 +147,9 @@ settings:
   - key: offsite_size
     group: Offsite copy
     label: Offsite space
-    help: "At most this much at the offsite host, e.g. 50G: the copy stops before. Empty: what the host says (WebDAV tells it)."
+    help: "At most this much at the offsite host, in GB or TB as the provider sells it, e.g. 50G: the copy stops before. Empty: what the host says (WebDAV tells it)."
     default: ""
-    pattern: '([1-9][0-9]*[KMGT])?'
+    pattern: '([1-9][0-9]*[GT])?'
   - key: offsite_bwlimit
     group: Offsite copy
     label: Bandwidth limit

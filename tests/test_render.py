@@ -2889,6 +2889,14 @@ trap 'test_clean' EXIT
         with contextlib.redirect_stderr(err):
             self.assertNotEqual(cli.main(["render", self.write("offsite-bad", dict(SH3, node=node)), "-o", os.path.join(self.tmp, "ob.bundle")]), 0)
         self.assertIn("needs offsite_user and offsite_password", err.getvalue())
+        # a line break, a space or a leading dash in the address or the user: refused (the script and its env file are lines),
+        # and so is a size in units no provider sells
+        for bad in ({"offsite_url": "https://dav.example.org/kiwi\necho INJECTED"}, {"offsite_url": "sftp://-oProxyCommand=x/kiwi"},
+                    {"offsite_user": "me\nRCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE="}, {"offsite_user": "a b"}, {"offsite_size": "500M"}):
+            node["backup-server"] = dict({"clients": ["sh3.home"], "offsite_url": "sftp://box.example.org:23/kiwi", "offsite_user": "me",
+                                          "offsite_password": "p"}, **bad)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotEqual(cli.main(["render", self.write("offsite-bad", dict(SH3, node=node)), "-o", os.path.join(self.tmp, "ob.bundle")]), 0, bad)
 
     def tang_node(self, name, **settings):
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}

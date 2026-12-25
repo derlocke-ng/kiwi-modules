@@ -1,10 +1,12 @@
 """The copy of a backup store at another place, whole, against an rclone made up here (the outside review of 20 Dec 2026, B4): what
 was lost here is not deleted there, and what is deleted there stays for 30 days."""
 import datetime
+import glob
 import hashlib
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -28,6 +30,7 @@ while a and not a[0].endswith("rclone:1.76.1"):
     a.pop(0)
 a.pop(0)
 open(F + "/log", "a").write(" ".join(a) + "\n")
+if os.path.exists(F + "/down"): sys.stderr.write("ERROR : dial tcp: connection refused\n"); sys.exit(1)     # (the place does not answer)
 def where(p):
     if p.startswith("kiwi:"): return F + "/there/" + p[5:]
     if p.startswith("dav:kiwi"): return F + "/there" + p[8:]           # (the folder the crypt layer is in, as the place sees it)
@@ -81,6 +84,7 @@ elif cmd == "cat":
     s = open(where(words[0])).read(); sys.stdout.write(s); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
 elif cmd == "check":                    # (--one-way --download --combined -: "= name" for one equal byte for byte)
+    if os.path.exists(F + "/no-check"): sys.exit(2)
     src, dst = where(words[0]), where(words[1])
     for rel in files(src):
         here = os.path.exists(dst + rel)
@@ -89,6 +93,10 @@ elif cmd == "copyto":
     if os.path.exists(F + "/no-copyto"): sys.exit(1)
     src, dst = where(words[0]), where(words[1])
     os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy(src, dst)
+    if os.path.exists(F + "/hook-copyto") and os.path.basename(dst) == open(F + "/hook-copyto").read():
+        open(dst, "w").write("age-encr"); sys.exit(1)               # (cut off half way)
+elif cmd == "moveto" and os.path.isfile(where(words[0])):        # (a file put aside)
+    os.rename(where(words[0]), where(words[1]))
 elif cmd in ("move", "moveto"):
     if os.path.exists(F + "/no-move"): sys.exit(1)
     if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/cut-back"): os.rename(F + "/cut-back", F + "/cut")
@@ -108,6 +116,7 @@ elif cmd in ("move", "moveto"):
 elif cmd in ("copy", "sync"):
     if words[0] == "/data" and os.path.exists(F + "/hook"):        # (a backup or a prune here, as this step begins: once)
         hook = open(F + "/hook").read(); os.remove(F + "/hook"); os.system(hook)
+    if words[0] == "/data" and os.path.exists(F + "/say"): sys.stderr.write(open(F + "/say").read() + "\n"); sys.exit(1)
     src, dst = where(words[0]), where(words[1])
     if not os.path.isdir(src): sys.stderr.write("directory not found\n"); sys.exit(3)
     bad, n_copied, sent = 0, 0, 0
@@ -179,7 +188,7 @@ class OffsiteRuns(unittest.TestCase):
             script = f.read()
         self.data = os.path.join(self.tmp, "store")
         os.makedirs(self.data)
-        script = re.sub(r"^data=.*$", "data=" + self.data, script, flags=re.M)
+        script = re.sub(r"^data=[^;\n]*", "data=" + self.data, script, count=1, flags=re.M)
         script = re.sub(r"^rt=.*$", "rt=" + rt, script, flags=re.M).replace("/run/kiwi-offsite.XXXXXX", os.path.join(self.tmp, "run.XXXXXX"))
         self.nets = os.path.join(self.tmp, "networks")
         os.makedirs(self.nets)
@@ -259,6 +268,104 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy("list"), 0)
         self.assertEqual(self.said.split(), ["sh3.home/"])      # (.gone is no machine)
 
+    def test_a_store_that_cannot_be_listed_whole_moves_nothing_there(self):
+        """A find that errs on part of the store (a dying disk), or a store that is a link to its disk: what the place holds and a
+        short list has not is never taken for pruned (a review of #467)."""
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("bcd"))                      # (a pruned)
+        find = os.path.join(self.fake, "bin", "find")
+        os.makedirs(os.path.dirname(find))
+        with open(find, "w") as f:
+            f.write('#!/bin/bash\n/usr/bin/find "$@"; rc=$?\n[[ " $* " == *" -mindepth 2 "* && -e $FAKE/find-fails ]] && exit 1\nexit $rc\n')
+        os.chmod(find, 0o755)
+        self.fake_file("find-fails", "")
+        path = os.environ["PATH"]
+        os.environ["PATH"] = os.path.dirname(find) + ":" + path
+        try:
+            self.assertEqual(self.copy(), 1, self.said)
+        finally:
+            os.environ["PATH"] = path
+        self.assertIn("this store could not be listed whole (its disk?): nothing goes there tonight", self.said)
+        self.assertEqual(self.held("sh3.home"), list("abcd"))
+        self.assertFalse(os.path.isdir(os.path.join(self.there, ".gone")))
+        os.remove(os.path.join(self.fake, "find-fails"))
+        link = self.data + "-link"                               # the store a link to its disk: find follows it
+        os.symlink(self.data, link)
+        with open(self.script) as f:
+            script = f.read()
+        with open(self.script, "w") as f:
+            f.write(re.sub(r"^data=[^;\n]*", "data=" + link + "/", script, count=1, flags=re.M))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.held("sh3.home"), list("bcd"))
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a"])     # (only what this store had and lost)
+
+    def test_the_first_night_deletes_nothing_without_a_list_of_an_earlier_one(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        os.remove(os.path.join(self.dir, "offsite-listed"))     # (a copy from before the list)
+        self.store("sh3.home", list("bcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertIn("goes into .gone at the other place from the next night on", self.said)
+        self.assertEqual(self.held("sh3.home"), list("abcd"))
+        self.store("sh3.home", list("cd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.held("sh3.home"), list("acd"))   # (b was in the new list and is lost: it goes; a stays there, said)
+
+    def test_a_full_place_deletes_nothing_while_the_store_has_less_than_the_copy(self):
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        self.store("sh3.home", list("abcd"))
+        self.store("m1.home", list("xy"))
+        self.assertEqual(self.copy(), 0, self.said)
+        old = os.path.join(self.there, ".gone", str(today - datetime.timedelta(days=40)))
+        os.makedirs(os.path.join(old, "x"))
+        shutil.rmtree(os.path.join(self.data, "m1.home"))       # (missing here: a store installed anew)
+        self.window("1G")
+        self.fake_file("about", '{"total": 2000000000, "used": 1999000000, "free": 1000000}')
+        self.assertEqual(self.copy(), 8, self.said)
+        self.assertTrue(os.path.isdir(old))                     # (nothing deleted there)
+        shutil.rmtree(os.path.join(self.data, "m1.home"), ignore_errors=True)
+        self.store("m1.home", list("xy"))
+        self.store("sh3.home", list("bcd"))
+        self.assertEqual(self.copy(), 8, self.said)
+        self.assertFalse(os.path.isdir(old))                    # (full, nothing missing: past 30 days goes, and what was pruned
+        self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a"])     # goes into .gone)
+
+    def test_a_stopped_run_leaves_no_account_file_and_says_so(self):
+        """systemctl stop, a reboot, a Ctrl-C: the rclone settings with the account's password go, and the state says failed."""
+        self.store("sh3.home", list("ab"))
+        self.fake_file("hook", "touch $FAKE/begun; sleep 30")
+        env = dict(os.environ, FAKE=self.fake)
+        p = subprocess.Popen(["bash", self.script], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+        for _ in range(300):
+            if os.path.exists(os.path.join(self.fake, "begun")):
+                break
+            time.sleep(0.1)
+        self.assertEqual(glob.glob(os.path.join(self.tmp, "run.*", "env")) != [], True)
+        os.killpg(p.pid, signal.SIGTERM)                        # (systemd stops the whole unit)
+        self.assertEqual(p.wait(timeout=30), 143)
+        self.assertEqual(glob.glob(os.path.join(self.tmp, "run.*")), [])
+        self.assertEqual(self.state()["result"], "failed")
+
+    def test_what_a_failed_run_could_not_measure_keeps_the_last_numbers(self):
+        self.store("sh3.home", list("ab"))
+        self.fake_file("about", '{"total": 5000000000000, "used": 2000000000000, "free": 3000000000000}')
+        self.assertEqual(self.copy(), 0, self.said)
+        last = self.state()
+        self.fake_file("down", "")                              # (the place does not answer)
+        self.assertEqual(self.copy(), 1, self.said)
+        now = self.state()
+        self.assertEqual(now["result"], "failed")
+        self.assertEqual([now[k] for k in ("copied", "used", "size")], [last[k] for k in ("copied", "used", "size")])
+        self.assertTrue(last["copied"] and last["used"] == "2000000000000", last)
+
+    def test_a_number_in_an_error_is_no_full_place(self):
+        self.store("sh3.home", list("ab"))
+        self.fake_file("say", "2026/12/25 05:30:00 ERROR : a/b: dial tcp 10.0.0.1:507: connection refused")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(self.state()["result"], "failed")
+
     def test_a_store_that_lost_its_backups_is_not_followed(self):
         self.store("sh3.home", list("abcdefgh"))
         self.store("m1.home", list("xyz"))
@@ -326,8 +433,13 @@ class OffsiteRuns(unittest.TestCase):
             f.write("a key")
         with open(there, "w"):
             pass
+        self.window()                                           # (the window holds for the copy made again too)
+        os.remove(self.fake + "/log")
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
         self.assertIn("damaged in the copy at the other place: " + key, self.said)
+        with open(self.fake + "/log") as f:
+            again = [ln for ln in f if "--files-from-raw /kiwi/over" in ln]
+        self.assertTrue(again and all("--max-duration" in ln for ln in again), again)
         with open(there) as f:
             self.assertEqual(f.read(), "a key")
         gone = os.path.join(self.there, ".gone", str(datetime.datetime.now(datetime.timezone.utc).date()), key)
@@ -646,7 +758,7 @@ class OffsiteRuns(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
             self.assertEqual(self.copy(), 0, self.said)
         with open(self.fake + "/log") as f:
-            log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy "))]
+            log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy ")) and not ln.startswith(("sync offsite-listed.", "sync offsite-state."))]
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
         self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3, log)
 
@@ -728,7 +840,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual((self.copy(), self.good()), (8, False), self.said)        # (8: rclone's own number for it)
         self.assertIn("the other place is full", self.said)
         st = self.state()
-        self.assertEqual((st["result"], st["size"], self.held("sh3.home")), ("full", str(1 << 30), []))
+        self.assertEqual((st["result"], st["size"], self.held("sh3.home")), ("full", str(10 ** 9), []))      # (G: as the providers sell it)
         os.remove(self.fake + "/about")
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
         self.assertEqual(self.state()["result"], "done")
@@ -748,7 +860,7 @@ class OffsiteRuns(unittest.TestCase):
             room = {ln.split("--max-transfer ")[1].split()[0] for ln in f if "--max-transfer" in ln}
         self.assertTrue(all(r.endswith("B") for r in room), room)      # (a bare number is KiB to rclone)
         room = {int(r[:-1]) for r in room}
-        most = (100 << 30) - (100 << 30) // 50                  # (a 50th kept free: more than half a GB here)
+        most = 100 * 10 ** 9 - 100 * 10 ** 9 // 50              # (a 50th kept free: more than half a GB here; G as sold: 10^9)
         self.assertTrue(room and all(most - 1000 < x <= most for x in room), room)
 
     def test_the_newest_network_backups_go_there_first_and_three_stay(self):
@@ -862,9 +974,9 @@ class OffsiteRuns(unittest.TestCase):
         finally:
             os.environ["PATH"] = env_path
 
-    def test_a_network_backup_cut_off_at_the_place_is_put_there_again(self):
-        """A WebDAV upload cut off half way leaves a short file under its name: it counts as nothing, it is put there again,
-        and older ones go only once the newest is equal there (the manager's reading of #467)."""
+    def test_a_network_backup_cut_off_at_the_place_is_put_aside_and_sent_again(self):
+        """A WebDAV upload cut off half way leaves a short file under its name: it counts as nothing, it is put aside there (never
+        written over: the upload writes into the name), sent again, and older ones go only once all that stay are equal there."""
         names = ["2026122%dT030000Z.age" % d for d in range(1, 6)]
         net = os.path.join(self.there, "network")
         os.makedirs(net)
@@ -878,18 +990,56 @@ class OffsiteRuns(unittest.TestCase):
             f.write(AGE[:9])                                    # (cut off)
         self.store("sh3.home", list("ab"))
         self.fake_file("no-copyto", "")                         # the place takes nothing now
-        self.assertEqual(self.copy(), 1, self.said)             # (the store's copy whole, but not the place alone: no "done" alone)
-        self.assertEqual((self.state()["result"], self.state()["network"]), ("done", "missing"))
-        self.assertIn("but not the newest network backup", self.said)
+        self.assertEqual(self.copy(), 1, self.said)             # (the store's copy whole, the place alone not: no "done")
+        self.assertEqual((self.state()["result"], self.state()["network"], self.state()["networks"]), ("failed", "missing", "2"))
         self.assertIn("the newest network backup (%s) is not whole at the other place: nothing of them deleted there" % names[4], self.said)
-        self.assertEqual(sorted(os.listdir(net)), names)        # (nothing deleted)
-        self.assertEqual(self.state()["networks"], "2")         # (only the two equal there count)
+        aside = [n for n in os.listdir(net) if n.startswith(names[4] + ".")]
+        self.assertEqual(len(aside), 1, os.listdir(net))
+        with open(os.path.join(net, aside[0])) as f:
+            self.assertEqual(f.read(), AGE[:9])                 # (kept, not written over)
+        self.assertEqual(sorted(n for n in os.listdir(net) if n.endswith(".age")), names[:4])     # (nothing deleted)
         os.remove(os.path.join(self.fake, "no-copyto"))
         self.assertEqual(self.copy(), 0, self.said)
-        self.assertEqual(sorted(os.listdir(net)), names[2:])
+        self.assertEqual(sorted(n for n in os.listdir(net) if n.endswith(".age")), names[2:])
         with open(os.path.join(net, names[4])) as f:
             self.assertEqual(f.read(), AGE + names[4])
-        self.assertEqual((self.state()["networks"], self.state()["network"]), ("3", "ok"))
+        self.assertEqual((self.state()["networks"], self.state()["network"], self.state()["result"]), ("3", "ok", "done"))
+
+    def test_a_comparison_that_does_not_answer_changes_nothing_there(self):
+        names = ["2026122%dT030000Z.age" % d for d in range(1, 4)]
+        net = os.path.join(self.there, "network")
+        os.makedirs(net)
+        for n in names:
+            for d in (net, self.nets):
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(AGE + n)
+        with open(os.path.join(self.nets, "20261224T030000Z.age"), "w") as f:
+            f.write(AGE + "new")
+        self.store("sh3.home", list("ab"))
+        self.fake_file("no-check", "")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertIn("could not be compared: nothing of them changed there", self.said)
+        self.assertEqual((self.state()["result"], self.state()["network"]), ("failed", "missing"))     # (not done: unproven)
+        self.assertEqual(sorted(os.listdir(net)), names)
+
+    def test_older_ones_go_only_when_all_that_stay_are_whole_there(self):
+        names = ["2026122%dT030000Z.age" % d for d in range(1, 7)]
+        net = os.path.join(self.there, "network")
+        os.makedirs(net)
+        for n in names[:3]:
+            with open(os.path.join(net, n), "w") as f:
+                f.write(AGE + n)
+        for n in names[3:]:
+            with open(os.path.join(self.nets, n), "w") as f:
+                f.write(AGE + n)
+        self.store("sh3.home", list("ab"))
+        self.fake_file("hook-copyto", names[4])                 # (the place takes that one cut off)
+        self.copy()
+        self.assertEqual(self.state()["network"], "ok")
+        self.assertTrue(set(names[:3]) <= set(os.listdir(net)), os.listdir(net))   # (older ones kept: one that stays is not whole)
+        os.remove(os.path.join(self.fake, "hook-copyto"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(sorted(n for n in os.listdir(net) if n.endswith(".age")), names[3:])
 
     def test_the_last_complete_copy_is_kept_across_runs_that_did_not_end_it(self):
         self.store("sh3.home", list("abcd"))
