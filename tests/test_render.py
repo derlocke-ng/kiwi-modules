@@ -4685,6 +4685,12 @@ class TestFederation(unittest.TestCase):
         self.assertIn("# kiwi2: 10.10.0.0/16 at 198.51.100.9:51822", honest)
         six = start(dict(self.PARTNER, endpoint="[2001:db8::7]:51822"))
         self.assertIn("endpoint '[2001:db8::7]:51822' allowed-ips", six)                    # brackets are the shell's too
+        # an IPv6 address by itself, as a card may name it: its last group was taken for the port, and wg refused the line
+        for given in ("2001:db8::7", "[2001:db8::7]"):
+            self.assertIn("wg set wg-fed peer %s endpoint '[2001:db8::7]:51822' allowed-ips" % self.PARTNER["public_key"],
+                          start(dict(self.PARTNER, endpoint=given)), given)
+        for given, wanted in (("vpn.example.org", "vpn.example.org:51822"), ("vpn.example.org:4500", "vpn.example.org:4500"), ("198.51.100.9:4500", "198.51.100.9:4500")):
+            self.assertIn(" endpoint %s allowed-ips" % wanted, start(dict(self.PARTNER, endpoint=given)), given)
         for field, value in (("endpoint", "198.51.100.9;touch /tmp/x"), ("endpoint", "198.51.100.9 x"), ("endpoint", "$(id)"),
                              ("endpoint", "198.51.100.9\n"), ("public_key", self.PARTNER["public_key"] + ";id"),
                              ("public_key", self.PARTNER["public_key"] + "\n"), ("mesh", "10.10.0.0/16;id"), ("mesh", "10.10.0.0/16\n"),
