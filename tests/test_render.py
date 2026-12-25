@@ -2721,8 +2721,15 @@ trap 'test_clean' EXIT
         self.assertIn("RCLONE_CONFIG_KIWI_DIRECTORY_NAME_ENCRYPTION=true", script)
         self.assertIn('-v "$data:/data:ro,z"', script)                                           # the store is only read
         self.assertIn('--bwlimit "5M"', script)
+        self.assertIn("start=05:30; until=07:00; size=\n", script)                             # a window each night (backlog 472)
+        self.assertFalse(os.path.exists(os.path.join(out, "kn-backup-server", "offsite-known_hosts")))
         self.assertIn("RCLONE_CONFIG_DAV_HOST_KEY_ALGORITHMS=ssh-ed25519 ", script)    # not the server's host certificate
         self.assertIn('--exclude "/*/locks/**"', script)
+        key = "[dav.example.org]:23 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleExampleExampleExampleExampleExample0"
+        kept = dict(node["backup-server"], offsite_url="sftp://dav.example.org:23/kiwi", offsite_host_key=key, offsite_size="50G", offsite_until="")
+        sftp = self.render("offsite-sftp", dict(SH3, node=dict(node, **{"backup-server": kept})))
+        self.assertEqual(read(sftp, "kn-backup-server/offsite-known_hosts"), key + "\n")    # the confirmed one, never another
+        self.assertIn("start=05:30; until=; size=50G\n", read(sftp, "kiwi/backup-offsite.sh"))
         # a store installed anew: what the copy holds and the store has not comes back; what it has stays
         fake = os.path.join(self.tmp, "fakert")
         here = os.path.join(self.tmp, "store")

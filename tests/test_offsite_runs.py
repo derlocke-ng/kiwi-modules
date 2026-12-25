@@ -30,9 +30,13 @@ a.pop(0)
 open(F + "/log", "a").write(" ".join(a) + "\n")
 def where(p):
     if p.startswith("kiwi:"): return F + "/there/" + p[5:]
+    if p.startswith("dav:kiwi"): return F + "/there" + p[8:]           # (the folder the crypt layer is in, as the place sees it)
     top = "/" + p.split("/")[1]; return vols[top] + p[len(top):]
 skip, backup, words, only, i = [], "", [], None, 1
+cut = {"--max-duration": None, "--max-transfer": None}
 while i < len(a):
+    if a[i] in cut: cut[a[i]] = a[i + 1]; i += 2; continue
+    if a[i] == "--cutoff-mode": i += 2; continue
     if a[i] == "--exclude": skip.append(re.compile("^" + re.escape(a[i + 1]).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")); i += 1
     elif a[i] == "--backup-dir": backup = a[i + 1]; i += 1
     elif a[i] == "--files-from-raw": only = {"/" + x for x in open(where(a[i + 1])).read().split()}; i += 1
@@ -43,6 +47,7 @@ def files(top):
     for d, _s, names in os.walk(top):
         for n in names:
             rel = os.path.join(d, n)[len(top.rstrip("/")):]
+            if top.rstrip("/") == F + "/there" and rel.startswith("/network/"): continue    # (a name the crypt layer cannot read: skipped)
             if not any(x.match(rel) for x in skip) and (only is None or rel in only): yield rel
 cmd = a[0]
 if cmd == "mkdir": os.makedirs(where(words[0]), exist_ok=True)
@@ -52,11 +57,18 @@ elif cmd == "lsf":
     if words[0].endswith("/snapshots") and os.path.exists(F + "/silent"): sys.exit(1)
     if not os.path.isdir(d): sys.stderr.write("directory not found\n"); sys.exit(3)
     for n in sorted(os.listdir(d)):
+        if words[0] == "kiwi:" and n == "network": continue
         isdir = os.path.isdir(d + "/" + n)
         if isdir and "--files-only" not in a: print(n + "/")
         if not isdir and "--dirs-only" not in a: print(n)
 elif cmd == "size":
-    d = where(words[0]); print('{"count":1,"bytes":%d}' % sum(os.path.getsize(d + r) for r in files(d)))
+    d = where(words[0])
+    if not os.path.isdir(d): sys.exit(3)
+    every = [os.path.join(x, n) for x, _s, ns in os.walk(d) for n in ns] if words[0].startswith("dav:") else [d + r for r in files(d)]
+    print('{"count":1,"bytes":%d}' % sum(os.path.getsize(x) for x in every))
+elif cmd == "about":
+    print(open(F + "/about").read() if os.path.exists(F + "/about") else "{}")
+elif cmd == "deletefile": os.remove(where(words[0]))
 elif cmd == "cat":
     s = open(where(words[0])).read(); sys.stdout.write(s); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
@@ -79,9 +91,21 @@ elif cmd in ("move", "moveto"):
 elif cmd in ("copy", "sync"):
     src, dst = where(words[0]), where(words[1])
     if not os.path.isdir(src): sys.stderr.write("directory not found\n"); sys.exit(3)
-    bad = 0
+    bad, n_copied, sent = 0, 0, 0
+    clock = int(open(F + "/clock").read()) if cut["--max-duration"] and os.path.exists(F + "/clock") else None
+    room = int(cut["--max-transfer"]) if cut["--max-transfer"] else None
+    quota = int(open(F + "/quota").read()) if os.path.exists(F + "/quota") else None       # what the server takes, whatever it said
+    def held(): return sum(os.path.getsize(os.path.join(x, n)) for x, _s, ns in os.walk(F + "/there") for n in ns)
     for rel in list(files(src)):
         if "--ignore-existing" in a and os.path.exists(dst + rel): continue
+        new = not (os.path.exists(dst + rel) and open(dst + rel, "rb").read() == open(src + rel, "rb").read())
+        if new and clock is not None and n_copied >= clock:
+            sys.stderr.write("ERROR : max transfer duration reached as set by --max-duration\n"); sys.exit(10)
+        if new and room is not None and sent >= room:
+            sys.stderr.write("NOTICE: max transfer limit reached as set by --max-transfer - stopping transfers\n"); sys.exit(8)
+        if new and quota is not None and held() + os.path.getsize(src + rel) > quota:
+            sys.stderr.write("ERROR : %s: Failed to copy: 507 Insufficient Storage\n" % rel[1:]); bad = 7; continue
+        if new: n_copied += 1; sent += os.path.getsize(src + rel)
         if os.path.exists(dst + rel) and (open(dst + rel, "rb").read() == open(src + rel, "rb").read() or
                                           "--size-only" in a and os.path.getsize(dst + rel) == os.path.getsize(src + rel)): continue
         if os.path.exists(dst + rel) and "--immutable" in a:
@@ -135,6 +159,11 @@ class OffsiteRuns(unittest.TestCase):
         os.makedirs(self.data)
         script = re.sub(r"^data=.*$", "data=" + self.data, script, flags=re.M)
         script = re.sub(r"^rt=.*$", "rt=" + rt, script, flags=re.M).replace("/run/kiwi-offsite.XXXXXX", os.path.join(self.tmp, "run.XXXXXX"))
+        self.nets = os.path.join(self.tmp, "networks")
+        os.makedirs(self.nets)
+        script = re.sub(r"^nets=.*$", "nets=" + self.nets, script, flags=re.M)
+        # no end by the clock unless a test sets one (the default 07:00 would end a run that a test starts at 06:59)
+        script = re.sub(r"^start=.*$", "start=05:30; until=''; size=''", script, flags=re.M)
         self.cuts = os.path.join(self.tmp, "cut.sh")
         with open(self.cuts, "w") as f:
             f.write("shopt -s extglob\n" + CUT)
@@ -144,6 +173,24 @@ class OffsiteRuns(unittest.TestCase):
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def window(self, size=""):
+        """A window around now (an hour each way) and offsite_size SIZE, as the settings would render them."""
+        now = datetime.datetime.now()
+        at = lambda d: (now + datetime.timedelta(hours=d)).strftime("%H:%M")      # noqa: E731
+        with open(self.script) as f:
+            script = f.read()
+        script = re.sub(r"^start=.*$", "start=%s; until=%s; size=%s" % (at(-1), at(1), size), script, flags=re.M)
+        with open(self.script, "w") as f:
+            f.write(script)
+
+    def state(self):
+        with open(os.path.join(self.dir, "offsite-state")) as f:
+            return dict(x.split("=", 1) for x in f.read().split())
+
+    def fake_file(self, name, text):
+        with open(os.path.join(self.fake, name), "w") as f:
+            f.write(text)
 
     def store(self, name, snapshots):
         for sub, names in (("snapshots", snapshots), ("data/ab", ["pack-" + s for s in snapshots])):
@@ -615,6 +662,95 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy("first"), 0, self.said)
         self.assertEqual(sorted(os.listdir(self.data)), ["sh3.home"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("bcdefgh"))
+
+    def test_a_first_copy_larger_than_a_window_is_staged(self):
+        """Three files a night: each night ends by the clock, is no failure and says what is there; the snapshots come last, and at
+        the end the copy is whole (backlog 472)."""
+        self.window()
+        self.store("sh3.home", list("abcdefgh"))
+        self.fake_file("clock", "3")
+        nights = 0
+        while not self.good():
+            nights += 1
+            self.assertEqual(self.copy(), 0, self.said)
+            self.assertLess(nights, 10, self.said)
+            st = self.state()
+            if st["result"] == "clock":
+                self.assertIn("the window ended at", self.said)
+                self.assertLess(int(st["copied"]), int(st["total"]))
+                packs = os.listdir(os.path.join(self.there, "sh3.home", "data", "ab"))
+                self.assertTrue(not self.held("sh3.home") or len(packs) == 8, "a snapshot went there before its packs")
+        self.assertEqual(nights, 5, self.said)              # (8 packs, then 8 snapshots and the config: 3 a night and step)
+        self.assertEqual((self.state()["result"], self.held("sh3.home")), ("done", list("abcdefgh")))
+        self.assertEqual(self.state()["copied"], self.state()["total"])
+
+    def test_a_run_by_hand_outside_the_window_stops_as_early(self):
+        with open(self.script) as f:
+            script = f.read()
+        later = (datetime.datetime.now() + datetime.timedelta(hours=3))
+        script = re.sub(r"^start=.*$", "start=%s; until=%s; size=''" % (later.strftime("%H:%M"), (later + datetime.timedelta(minutes=30)).strftime("%H:%M")),
+                        script, flags=re.M)
+        with open(self.script, "w") as f:
+            f.write(script)
+        self.store("sh3.home", list("ab"))
+        self.assertEqual(self.copy(), 0, self.said)
+        with open(self.fake + "/log") as f:
+            limit = [ln.split("--max-duration ")[1].split()[0] for ln in f if "--max-duration" in ln]
+        self.assertTrue(limit and all(1700 < int(x[:-1]) <= 1800 for x in limit), limit)       # half an hour, not three and a half
+
+    def test_a_full_place_stops_cleanly_and_says_so(self):
+        """offsite_size: the copy stops before the place is full, with nothing half there, and says so; more room and it goes on."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.window("1G")
+        self.fake_file("about", '{"total":2000000000,"used":1999000000,"free":1000000}')     # (the place's own word: 1 MB free)
+        self.assertEqual((self.copy(), self.good()), (8, False), self.said)        # (8: rclone's own number for it)
+        self.assertIn("the other place is full", self.said)
+        st = self.state()
+        self.assertEqual((st["result"], st["size"], self.held("sh3.home")), ("full", str(1 << 30), []))
+        os.remove(self.fake + "/about")
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.state()["result"], "done")
+
+    def test_a_place_fuller_than_it_said_is_full_too(self):
+        """A WebDAV server that answers 507 on the way: a full place, not just a failure."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.fake_file("quota", "40")
+        self.assertEqual((self.copy(), self.good()), (8, False), self.said)
+        self.assertEqual((self.state()["result"], self.held("sh3.home")), ("full", []))
+
+    def test_the_room_left_is_the_limit(self):
+        self.store("sh3.home", list("ab"))
+        self.window("100G")
+        self.assertEqual(self.copy(), 0, self.said)
+        with open(self.fake + "/log") as f:
+            room = {int(ln.split("--max-transfer ")[1].split()[0]) for ln in f if "--max-transfer" in ln}
+        most = (100 << 30) - (100 << 30) // 50                  # (a 50th kept free: more than half a GB here)
+        self.assertTrue(room and all(most - 1000 < x <= most for x in room), room)
+
+    def test_the_newest_network_backups_go_there_first_and_three_stay(self):
+        names = ["2026122%dT030000Z.age" % d for d in range(1, 6)]
+        for n in names[:4] + ["fleet-x.tar", "notes.txt"]:
+            with open(os.path.join(self.nets, n), "w") as f:
+                f.write("age " + n)
+        self.store("sh3.home", list("ab"))
+        self.assertEqual(self.copy(), 0, self.said)
+        net = os.path.join(self.there, "network")
+        self.assertEqual(sorted(os.listdir(net)), names[1:4])
+        self.assertEqual(self.state()["networks"], "3")
+        with open(self.fake + "/log") as f:
+            copies = [ln.split()[1] for ln in f if ln.startswith(("copy ", "sync "))]
+        self.assertEqual(copies[0], "/kiwi/network")            # before the store's copy
+        self.assertEqual(self.copy("list"), 0)
+        self.assertEqual(self.said.split(), ["sh3.home/"])      # (the crypt layer does not see them)
+        for n in os.listdir(self.nets):
+            os.remove(os.path.join(self.nets, n))
+        self.assertEqual(self.copy(), 0, self.said)             # none here: none deleted there
+        self.assertEqual(sorted(os.listdir(net)), names[1:4])
+        with open(os.path.join(self.nets, names[4]), "w") as f:
+            f.write("age")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(sorted(os.listdir(net)), names[2:])
+        self.assertIn("sh3.home", os.listdir(self.there))       # (the store's sync deleted nothing of them, nor they of it)
 
 
 if __name__ == "__main__":
