@@ -6448,8 +6448,10 @@ esac
         # key, the secrets among them sealed for it (the proxy answered 403, a lab, 7 Dec 2026)
         # and a new machine's first contact, with its install media's own key (kiwi-server's machineagent.first_key)
         # and a phone's question for its site's gateway node, signed with its WireGuard config's own key (kiwi-server's near.py)
+        # and the question of the control node and its spare which of them is in charge, over the LAN too (the lab, 25 Dec 2026:
+        # 403, and with the VPN away the automatic jobs stopped)
         for where in ("location = /api/client-report", "location ^~ /api/client/", "location ^~ /api/pieces/",
-                      "location = /api/agent/first-key", "location = /api/device/near"):
+                      "location = /api/agent/first-key", "location = /api/device/near", "location = /api/charge"):
             client = site[site.index(where):]
             client = client[:client.index("}")]
             self.assertIn("allow all;", client)
