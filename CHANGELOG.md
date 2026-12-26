@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.237.0 — A new device's key is loaded at once
+
+- **VPN server (vpn-server 1.17.0):** a new wg0.conf is loaded at once when kiwi-server asks, and the server says which one it has loaded, so a phone's own key works the moment its join is answered.
+
 ## 0.236.1 — The reverse proxy's log, hardened
 
 - **Reverse proxy (reverse-proxy 1.5.9):** hardening of what its log keeps of a request.
