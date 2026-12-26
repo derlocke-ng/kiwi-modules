@@ -4762,6 +4762,47 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         self.render("sh3", SH3)
         self.assertEqual(cli.main(["render", self.write("sh3", SH3), "-o", os.path.join(self.tmp, "sh3.bundle")]), 1)
 
+    def test_a_master_opens_nothing_towards_its_exit_tunnel(self):
+        """A master's VPN client is its exit, a provider's tunnel: nobody of the network comes in through it. Its own
+        sites answer in the VPN server's network namespace, at the mesh address itself. So what lets the members in
+        through a node's tunnel (80 and 443 towards the tunnel, their redirect to the reverse proxy, the pass for what
+        was redirected) is not written on a master (26 Dec 2026, read on a running master: all three were there, never
+        used). A node's stay, and so does what an administrator names for a master by hand."""
+        def all_of(out):
+            text = {}
+            for d, _dirs, files in os.walk(out):
+                for f in files:
+                    try:
+                        with open(os.path.join(d, f)) as h:
+                            text[os.path.relpath(os.path.join(d, f), out)] = h.read()
+                    except (UnicodeDecodeError, OSError):
+                        pass
+            return text
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        # with a status page in the network a master's proxy answers at its own name: that made the three be written
+        m["master"]["reverse-proxy"] = dict(m["master"].get("reverse-proxy") or {}, machine_page="https://status.papaya.home/?machine=gate")
+        gate = all_of(self.render("gate-exit", m))
+        self.assertIn("return 302 https://status.papaya.home/?machine=gate;", gate["km-nginx/nginx.conf"])
+        rules = gate["km-vpn-client/post-rules.txt"]
+        self.assertEqual([l for l in rules.splitlines() if l.startswith("iptables ") and "DNAT" in l], [])
+        self.assertEqual([n for n, s in gate.items() if "FIREWALL_VPN_INPUT_PORTS" in s], [])
+        self.assertIn("-o tun0 -j ACCEPT", rules)                        # out through the exit, as before
+        self.assertIn("-A INPUT -i tun0 -m state --state RELATED,ESTABLISHED -j ACCEPT", rules)     # and the replies to it
+        m["master"]["vpn-client"]["extra_dnat_rules"] = ["8443/tcp:198.18.0.9:8443"]      # named by hand: written, with its pass
+        named = all_of(self.render("gate-exit-named", m))
+        rules = named["km-vpn-client/post-rules.txt"]
+        self.assertIn("--dport 8443 -j DNAT --to-destination 198.18.0.9:8443", rules)
+        self.assertIn("-A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)
+        self.assertNotIn("--dport 443 -j DNAT", rules)
+        ports = [l for s in named.values() for l in s.splitlines() if "FIREWALL_VPN_INPUT_PORTS=" in l]
+        self.assertEqual({l.split("=")[-1].strip('"') for l in ports}, {"8443"})
+        node = all_of(self.render("m1-tunnel", MACHINES["m1"]))          # a node: its tunnel is the network's own
+        rules = node["kn-vpn-client/post-rules.txt"]
+        self.assertIn("--dport 443 -j DNAT", rules)
+        self.assertIn("-A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)
+        ports = [l for s in node.values() for l in s.splitlines() if "FIREWALL_VPN_INPUT_PORTS=" in l]
+        self.assertTrue(ports and all(p in ports[0] for p in ("80", "443")), ports)
+
     def test_the_bridge_and_the_tunnels_have_an_mtu_each(self):
         def read(out, rel):
             with open(os.path.join(out, rel)) as f:
