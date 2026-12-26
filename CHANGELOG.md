@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.236.1 — The reverse proxy's log, hardened
+
+- **Reverse proxy (reverse-proxy 1.5.9):** hardening of what its log keeps of a request.
+
 ## 0.236.0 — A master at home is dialled at its LAN address
 
 - **A master at home (mesh 0.10.0):** a machine that stands at a master's own site dials that master at its LAN address, which the control node names. Many routers do not send their own public address back into the LAN. If the master does not answer there twice, the tunnel goes back to the public endpoint; the LAN address is tried again after a minute, then after twice as long each time, up to a quarter of an hour. A try keeps the address the tunnel had, and while it runs the VPN goes through the other master.
