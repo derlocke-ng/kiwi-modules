@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.238.0 — 0.238.0: mesh lets an install over the VPN be set up
+
+- **Mesh (mesh 0.10.2): a machine installed over the VPN is set up through its one-time tunnel again.** The rule that keeps the VPN's addresses off other cards lets in SSH to that tunnel's own address, until the setup's end.
+
 ## 0.237.0 — A new device's key is loaded at once
 
 - **VPN server (vpn-server 1.17.0):** a new wg0.conf is loaded at once when kiwi-server asks, and the server says which one it has loaded, so a phone's own key works the moment its join is answered.
