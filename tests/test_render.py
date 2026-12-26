@@ -16,6 +16,7 @@ import os
 import shlex
 import re
 import shutil
+import signal
 import subprocess
 import time
 import sys
@@ -4307,6 +4308,46 @@ trap 'test_clean' EXIT
         self.assertEqual(looks((0, 9, 0, 101), holder="OLD="), ["new"])                         # the master started again
         self.assertEqual(looks((50, "", 100, 0)), [""])                                         # the next key is not on wg0
         self.assertEqual(looks((50, 9, 100, 101), conf="[Peer]\n"), [""])
+
+    def test_a_new_wg0_conf_is_loaded_at_once_when_kiwi_server_asks(self):
+        """kiwi-server puts a new wg0.conf on the master when a phone joins and sends USR1 (wgplain.push): run.sh loads it at once,
+        not after its pause of ten seconds, and says which one it loaded (/run/kiwi-wg0.loaded), which kiwi-server waits for before
+        it answers the join (backlog 543: the masters took a new key 10 to 15 s after the answer)."""
+        d = tempfile.mkdtemp(dir=self.tmp)
+        text = read(ROOT, "modules/vpn-server/run.sh.j2")
+        for a, b in (("/etc/wireguard", d), ("/dev/shm/kiwi-wg0", d + "/shm"), ("/run/kiwi-wg0.loaded", d + "/loaded"), ("/run/kiwi-next", d + "/next")):
+            text = text.replace(a, b)
+        with open(os.path.join(d, "run.sh"), "w") as f:
+            f.write(text)
+        os.makedirs(os.path.join(d, "bin"))
+        for name, body in (("wg-quick", 'case $1 in strip) cat "$2" ;; esac'), ("wg", 'case "$1 $2" in "syncconf wg0") cat "$3" > /dev/null; echo loaded >> "$D/log" ;; "show wg0") ;; esac')):
+            with open(os.path.join(d, "bin", name), "w") as f:
+                f.write("#!/bin/bash\n%s\n" % body)
+            os.chmod(os.path.join(d, "bin", name), 0o755)
+        conf = os.path.join(d, "wg0.conf")
+        with open(conf, "w") as f:
+            f.write("[Interface]\nPrivateKey = P=\n")
+        sha = lambda: hashlib.sha256(open(conf, "rb").read()).hexdigest()       # noqa: E731
+        loaded = lambda: open(os.path.join(d, "loaded")).read().strip() if os.path.exists(os.path.join(d, "loaded")) else ""     # noqa: E731
+        p = subprocess.Popen(["bash", os.path.join(d, "run.sh")], env=dict(os.environ, D=d, PATH=d + "/bin:" + os.environ["PATH"]),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.terminate)
+        end = time.time() + 5
+        while loaded() != sha() and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual(loaded(), sha())                       # the one it came up with
+        for peer in ("A=", "B="):
+            with open(conf + ".new", "w") as f:
+                f.write("[Interface]\nPrivateKey = P=\n\n# phone (1-a)\n[Peer]\nPublicKey = %s\nAllowedIPs = 10.8.5.2/32\n" % peer)
+            os.replace(conf + ".new", conf)
+            began = time.time()
+            p.send_signal(signal.SIGUSR1)
+            while loaded() != sha() and time.time() - began < 3:
+                time.sleep(0.05)
+            self.assertEqual(loaded(), sha())
+            self.assertLess(time.time() - began, 1.5)
+        self.assertEqual(open(os.path.join(d, "log")).read(), "loaded\nloaded\n")
 
     def test_a_peer_that_was_cut_off_is_never_loaded(self):
         """cut-keys beside wg0.conf (kiwi-server device cut): run.sh loads wg0.conf without the peers it names; the same key
