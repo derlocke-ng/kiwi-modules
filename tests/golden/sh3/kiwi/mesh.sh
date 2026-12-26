@@ -1065,6 +1065,13 @@ fi
 # and on the LAN the machines are peers by WireGuard: whoever sends there as one of them, without the key, is dropped
 # before anything looks at the packet. (kn-mesh.service takes the table away when it stops.) Without it the watch makes
 # no direct connection.
+# One way in besides: a machine installed over the VPN (kiwi-server's install.over_vpn) is set up through its one-time
+# tunnel, kiwi-join, from the control node's address on the VPN, until it answers at its own. What comes in there for the
+# tunnel's own address passes, nothing else. The rule is set while the tunnel's file is there; the setup's end empties its
+# set with the tunnel (kiwi-server's join.OFF), and a run of this script after it sets neither (lab, 26 Dec 2026: without
+# it the control node lost the machine the moment this table came)
+join=$(sed -n 's/^[[:space:]]*Address[[:space:]]*=[[:space:]]*\([0-9.]*\).*/\1/p' "${KIWI_MESH_JOIN:-/etc/wireguard/kiwi-join.conf}" 2>/dev/null | head -n 1) || join=''
+[[ $join =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || join=''
 if [ -z "$subnet" ]; then :
 elif ! command -v nft >/dev/null 2>&1; then
     echo "mesh: no nft on this machine (nftables is not installed). Nothing keeps the VPN's addresses off its other cards, so it gets no direct connections to the machines at its site; and an answer leaves as its routes say, not through the master its question came through" >&2
@@ -1073,8 +1080,10 @@ else
 table inet kiwi_mesh
 delete table inet kiwi_mesh
 table inet kiwi_mesh {
+$( [ -z "$join" ] || echo "    set join { type ipv4_addr; elements = { $join }; }" )
     chain in {
         type filter hook prerouting priority raw; policy accept;
+        $( [ -z "$join" ] || echo "iifname \"kiwi-join\" ip daddr @join accept" )
         iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { $subnet$( [ -z "$phones" ] || echo ", $phones" ) } drop
         # Who is a peer here asks this machine and nothing behind it: not its containers' addresses, not its LAN, not
         # another machine or PC. A master sends only what goes to this address too

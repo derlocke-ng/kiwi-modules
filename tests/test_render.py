@@ -3284,6 +3284,31 @@ trap 'test_clean' EXIT
                               "games": {"eula": True, "servers": {"w": {"game": "minecraft"}}},
                               on: {"vpn_ports": ["8080/tcp", "27015-27020/udp"]}}, **node)}
 
+    def test_a_machine_installed_over_the_vpn_is_reached_through_its_one_time_tunnel(self):
+        """kiwi-server's install.over_vpn: the control node sets the machine up through its one-time tunnel (kiwi-join),
+        from an address of the VPN. The rule that drops the VPN's addresses on other cards lets that through, for the
+        tunnel's own address only, while the tunnel's file is there (lab, 26 Dec 2026: the setup lost the machine the
+        moment the mesh app started). Without the file, or with no address in it, nothing of it is there."""
+        out = self.render("joining", self._mesh_node("joining"))
+        rule = 'iifname "kiwi-join" ip daddr @join accept'
+        drop = 'iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop'
+        for n, text in enumerate(("[Interface]\nPrivateKey = x\nAddress = 10.8.6.2/32\nTable = 4242\n", None, "[Interface]\nAddress = nowhere\n")):
+            t = os.path.join(self.tmp, "joining-%d" % n)
+            os.makedirs(t)
+            conf = os.path.join(t, "kiwi-join.conf")
+            if text is not None:
+                with open(conf, "w") as f:
+                    f.write(text)
+            self._run_mesh(out, t, KIWI_MESH_JOIN=conf)
+            table = read(t, "nft.1")
+            self.assertIn(drop, table)
+            if n == 0:
+                self.assertIn("set join { type ipv4_addr; elements = { 10.8.6.2 }; }", table)
+                self.assertLess(table.index(rule), table.index(drop))
+                self.assertEqual(table.count("kiwi-join"), 1)
+            else:
+                self.assertNotIn("join", table)
+
     def test_the_mesh_app_opens_the_same_ports_as_the_vpn_client(self):
         """One source for both: each way in that the VPN client's rules forward is in the mesh app's table, from the same
         source and to the same place, and nothing else is."""
