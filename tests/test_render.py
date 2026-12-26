@@ -1335,6 +1335,27 @@ class TestRender(unittest.TestCase):
         for app in ("accounts", "accounts-public"):
             self.assertIn("error_log /var/log/nginx/error.log warn;", modules.discover().get(app).nginx["extra_directives"])
 
+    def test_the_log_has_no_enrolment_code(self):
+        """A desktop's enrolment code is part of the path on the control page: it was in the proxy's log, which more people
+        read than may use it. The log's map, as nginx reads it: its regexes in order, the first that fits."""
+        conf = read(self.render("query2", SH3), "kn-nginx/nginx.conf")
+        block = conf[conf.index("map $request $kiwi_request {"):].split("}", 1)[0]
+        rules = [(re.compile(a.replace("(?<", "(?P<")), b) for a, b in re.findall(r'^\s*"~(.*)" "(.*)";$', block, re.M)]
+
+        def logged(line):
+            for rx, said in rules:
+                m = rx.search(line)
+                if m:
+                    return re.sub(r"\$(\w+)", lambda v: m.group(v.group(1)), said)
+            return line
+        code = "K7QW2M9XRT4V8BNC3HJ6PLD5F"
+        for asked in ("GET /api/client/join/%s HTTP/1.1", "GET /api/desktops/enrol/%s HTTP/2.0", "GET /api/client/join/%s?x=1 HTTP/1.1",
+                      "GET /api/client/join/%s"):
+            self.assertNotIn(code, logged(asked % code), asked)
+        self.assertEqual(logged("GET /api/client/join/%s HTTP/1.1" % code), "GET /api/client/join/... HTTP/1.1")
+        self.assertEqual(logged("GET /reset?token=%s HTTP/1.1" % code), "GET /reset?... HTTP/1.1")
+        self.assertEqual(logged("GET /api/client/code/0123abcd HTTP/1.1"), "GET /api/client/code/0123abcd HTTP/1.1")
+
     def test_a_cors_origin_must_be_only_an_origin(self):
         for bad in ("https://x.example/path", "http://x.example", 'https://x.example" $http_origin; #'):
             self.assertNotEqual(cli.main(["render", self.write("cors3", self.cloud_with("cors3", cors_origins=[bad])),
@@ -5720,7 +5741,8 @@ class TestFederation(unittest.TestCase):
         su = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-signup"]
         self.assertEqual(su["command"][su["command"].index("--ways") + 1], "none")
         nginx = read(out, "kn-nginx/nginx.conf")
-        self.assertNotIn("/join", nginx)
+        self.assertNotIn("location /join", nginx)
+        self.assertNotIn("return 302 /join", nginx)
         self.assertIn("location /display-name {", nginx)
         with open(os.path.join(out, "kiwi", "accounts.sh")) as f:
             self.assertIn("credential-type-minimum idm_all_persons mfa", f.read())
