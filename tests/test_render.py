@@ -3286,13 +3286,17 @@ trap 'test_clean' EXIT
 
     def test_a_machine_installed_over_the_vpn_is_reached_through_its_one_time_tunnel(self):
         """kiwi-server's install.over_vpn: the control node sets the machine up through its one-time tunnel (kiwi-join),
-        from an address of the VPN. The rule that drops the VPN's addresses on other cards lets that through, for the
-        tunnel's own address only, while the tunnel's file is there (lab, 26 Dec 2026: the setup lost the machine the
-        moment the mesh app started). Without the file, or with no address in it, nothing of it is there."""
-        out = self.render("joining", self._mesh_node("joining"))
-        rule = 'iifname "kiwi-join" ip daddr @join accept'
+        over SSH from an address of the VPN. The rule that drops the VPN's addresses on other cards lets that through, TCP to
+        the tunnel's own address at the SSH ports alone (22, and admin.ssh_port the setup moves it to), while the tunnel's
+        file is there (lab, 26 Dec 2026: the setup lost the machine the moment the mesh app started); everything else from
+        the tunnel stays dropped (an outside review). Without the file, with no address in it or one that is no address,
+        nothing of it is there; of two Address lines the first counts."""
+        out = self.render("joining", self._mesh_node("joining", ssh_port=2222))
+        rule = 'iifname "kiwi-join" ip daddr @join tcp dport { 22, 2222 } accept'
         drop = 'iifname != "lo" iifname != "kiwi-mesh-*" ip saddr { 10.8.0.0/16, 10.9.0.0/16 } drop'
-        for n, text in enumerate(("[Interface]\nPrivateKey = x\nAddress = 10.8.6.2/32\nTable = 4242\n", None, "[Interface]\nAddress = nowhere\n")):
+        for n, text in enumerate(("[Interface]\nPrivateKey = x\nAddress = 10.8.6.2/32\nTable = 4242\n", None,
+                                  "[Interface]\nAddress = nowhere\n", "[Interface]\nAddress = 10.8.6.299/32\n",
+                                  "[Interface]\nAddress = 10.8.6.2/32\nAddress = 10.8.6.3/32\n")):
             t = os.path.join(self.tmp, "joining-%d" % n)
             os.makedirs(t)
             conf = os.path.join(t, "kiwi-join.conf")
@@ -3302,10 +3306,12 @@ trap 'test_clean' EXIT
             self._run_mesh(out, t, KIWI_MESH_JOIN=conf)
             table = read(t, "nft.1")
             self.assertIn(drop, table)
-            if n == 0:
+            if n in (0, 4):
                 self.assertIn("set join { type ipv4_addr; elements = { 10.8.6.2 }; }", table)
                 self.assertLess(table.index(rule), table.index(drop))
                 self.assertEqual(table.count("kiwi-join"), 1)
+                # nothing else lets anything of the tunnel in before the drop
+                self.assertNotIn("accept", table[:table.index(drop)].replace(rule, "").replace("policy accept;", ""))
             else:
                 self.assertNotIn("join", table)
 
