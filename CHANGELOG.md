@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.236.0 — A master at home is dialled at its LAN address
+
+- **A master at home (mesh 0.10.0):** a machine that stands at a master's own site dials that master at its LAN address, which the control node names. Many routers do not send their own public address back into the LAN. If the master does not answer there twice, the tunnel goes back to the public endpoint; the LAN address is tried again after a minute, then after twice as long each time, up to a quarter of an hour. A try keeps the address the tunnel had, and while it runs the VPN goes through the other master.
+- **Gateway (gateway 1.4.1):** the way out to a master keeps its public address beside its LAN one.
+
 ## 0.235.0 — Offsite copy in a nightly window, aware of the offsite host's space
 
 - **Offsite copy (backup-server 1.7.0):** the copy to the offsite host runs within a nightly window ("Copy until", 07:00) and goes on the next night. It stops before the offsite host is full (Offsite space, or what WebDAV says) and reports how it ended. The newest network backups go there too, compared byte for byte, so that the offsite host alone can bring a network back. Nothing is deleted there on a list of this store that could not be read whole, and a full night deletes only what is past its 30 days.
