@@ -2,7 +2,9 @@
 # A master at home behind the line's router, which forwards its WireGuard port (kiwi-server docs/design/master-at-home.md),
 # with the kernel's WireGuard in network namespaces: the mesh app of a machine at the same site dials it at its LAN address
 # (the site file's line `@master`), goes back to its public endpoint after two misses there, tries the LAN address again
-# after a wait that doubles, and a try without an answer moves no route to the other master. It needs root: on a Linux VM
+# after a wait that doubles, and a try without an answer moves no route to the other master. A try never costs the tunnel
+# that works: silent in the middle of one, also with the master's name not to be looked up and with the watch started again
+# in it, the tunnel is back at the address it had, and the master answers. It needs root: on a Linux VM
 # (on-vm.sh says what it has, and NETNS_SSH):
 #
 #   tests/netns/lan-endpoint.sh root@ADDRESS        or NETNS_VM=root@ADDRESS
@@ -134,10 +136,15 @@ at a iptables-nft -D INPUT -i lan -s 192.168.1.20 -p udp --dport 51820 -j DROP
 under "$(until_goes 192.168.1.2:51820 40)" 35 "dialled at the LAN address again after, s"
 sleep 2; is "$(answers)" yes "the master answers there"
 
-echo "== 4 the line is not in the site file any more (n is elsewhere now)"
+echo "== 4 the line is not in the site file any more (the control node did not hear the master for a while)"
 : > "$W/peers"
-under "$(until_goes 203.0.113.8:51820 15)" 12 "at the public endpoint after, s"
+sleep 12; is "$(goes)" 192.168.1.2:51820 "the tunnel that works at the LAN address stays there"
+is "$(answers)" yes "the master answers there"
+at a iptables-nft -I INPUT -i lan -s 192.168.1.20 -p udp --dport 51820 -j DROP
+under "$(until_goes 203.0.113.8:51820 8)" 5 "silent there: at the public endpoint after, s"
 sleep 2; is "$(answers)" yes "the master answers there"
+at a iptables-nft -D INPUT -i lan -s 192.168.1.20 -p udp --dport 51820 -j DROP
+sleep 12; is "$(goes)" 203.0.113.8:51820 "and nothing is tried at the LAN address any more"
 
 echo "== 5 a line that is not a master's LAN address"
 for l in "@master 10.8.0.1 203.0.113.8:51820" "@master 10.8.0.1 10.8.0.9:51820" "@master 10.8.0.1 192.168.1.2:0" "@master 10.8.0.1 192.168.1.2" "@master 10.8.0.1 192.168.1.2:51820 x"; do
@@ -145,6 +152,34 @@ for l in "@master 10.8.0.1 203.0.113.8:51820" "@master 10.8.0.1 10.8.0.9:51820" 
     is "$(goes)" 203.0.113.8:51820 "$l: the tunnel stays"
 done
 is "$(grep -c "is no master's LAN address: left out" "$W/watch.log")" 5 "each said once"
+echo "== 6 a try that gets no answer, and the master's name cannot be looked up (no DNS, or DNS only through the VPN)"
+pkill -f "$W/out/kiwi/mesh.sh watch"; sleep 1
+printf '#!/bin/bash\nexit 2\n' > "$W/bin/resolve"
+at a iptables-nft -I INPUT -i lan -s 192.168.1.20 -p udp --dport 51820 -j DROP
+echo "@master 10.8.0.1 192.168.1.2:51820" > "$W/peers"
+is "$(goes)" 203.0.113.8:51820 "the tunnel is at the public endpoint"
+is "$(answers)" yes "and the master answers there"
+# a ping every 0.2 s through the tunnel all the while: the longest run without an answer
+at n bash -c 'while :; do ping -c 1 -W 0.2 -I kiwi-mesh-a 10.8.0.1 >/dev/null 2>&1 && echo y || echo n; sleep 0.2; done' > "$W/gap.log" 2>&1 &
+gap=$!
+mesh watch >> "$W/watch.log" 2>&1 &
+under "$(until_goes 192.168.1.2:51820 5)" 3 "the watch tries the LAN address after, s"
+under "$(until_goes 203.0.113.8:51820 8)" 5 "no answer: back at the address it had after, s"
+sleep 2; is "$(answers)" yes "the master answers there"
+grep -q "is tried at its LAN address: the VPN goes through 10.8.0.2 meanwhile" "$W/watch.log" && ok "the VPN through the second master during the try" \
+    || no "the VPN stayed with the first master during the try"
+
+echo "== 7 the watch ends in the middle of a try and starts again, the name still unknown"
+under "$(until_goes 192.168.1.2:51820 15)" 12 "the next try after, s"
+pkill -f "$W/out/kiwi/mesh.sh watch"
+is "$(goes)" 192.168.1.2:51820 "the watch ended with the tunnel at the LAN address"
+mesh watch >> "$W/watch.log" 2>&1 &
+under "$(until_goes 203.0.113.8:51820 8)" 5 "the new watch: back at the address it had after, s"
+sleep 2; is "$(answers)" yes "the master answers there"
+kill "$gap" 2>/dev/null; wait "$gap" 2>/dev/null
+longest=$(awk '$1 == "n" {r++; if (r > m) m = r; next} {r = 0} END {printf "%.1f", m * 0.4}' "$W/gap.log")
+under "$longest" 4 "the longest time without an answer through the tunnel in 6 and 7, s"
+at a iptables-nft -D INPUT -i lan -s 192.168.1.20 -p udp --dport 51820 -j DROP
 grep -H "line [0-9]*:\|unbound\|command not found\|syntax error" "$W/watch.log" "$W/mesh.log" && no "mesh.sh said something it should not"
 echo "      what the watch said:"; sed 's/^/      /' "$W/watch.log"
 kill $(jobs -p) 2>/dev/null; pkill -f "$W/" 2>/dev/null

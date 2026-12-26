@@ -3109,6 +3109,21 @@ trap 'test_clean' EXIT
             data["node"]["mesh"] = {"mesh_b": "10.9.0.0/16", "config_b": "secrets/gw2.home@b.conf", "master_b": "10.8.0.2"}
         return data
 
+    def test_a_lan_host_keeps_its_way_to_a_master_whose_tunnel_tries_its_lan_address(self):
+        """The gateway lets a LAN host's own tunnel reach each master's endpoint past its kill switch. While the mesh app's
+        tunnel tries, or goes to, the master's LAN address (kiwi-server docs/design/master-at-home.md), the address it went to
+        before stays among them: a PC at home still dials the master there."""
+        out = self.render("gw2k", self._mesh_gateway())
+        gw = read(out, "kiwi/gw.sh")
+        t = os.path.join(self.tmp, "gw2k-run")
+        os.makedirs(t)
+        with open(os.path.join(t, "public.a"), "w") as f:
+            f.write("203.0.113.8:51820\n")
+        wg = "wg() { printf 'kiwi-mesh-a\\tKEY\\t192.168.1.2:51820\\nkiwi-mesh-b\\tKEY\\t198.51.100.7:51820\\n'; }\n"
+        got = subprocess.run(["bash", "-c", wg + gw[gw.index("endpoints() {"):gw.index("endpoints_there()")] + "endpoints"],
+                             capture_output=True, text=True, env=dict(os.environ, KIWI_MESH_KEPT=os.path.join(t, "public")))
+        self.assertEqual(got.stdout, "192.168.1.2 51820\n198.51.100.7 51820\n203.0.113.8 51820\n", got.stderr)
+
     def _run_gw(self, path, t, arg):
         """gw.sh with stand-ins for ip, iptables, ping and sleep: what it asks for lands in $T/log. Every interface
         is there; a master answers when its interface is listed in $T/up; the watch looks once."""
@@ -3205,14 +3220,27 @@ trap 'test_clean' EXIT
                 "networkctl": "exit 0", "nft": "exit 0",
                 "sleep": 'echo look >> "$T/log"; n=$(grep -c "^look" "$T/log"); [ -x "$T/at.$n" ] && "$T/at.$n"; '
                          '[ "$n" -lt "$LOOKS" ] || kill $PPID'}
-        for name, body in dict(base, **stubs).items():
+        stubs = dict(base, **stubs)
+        gone, path = {k for k, v in stubs.items() if v is None}, os.environ["PATH"]
+        if gone:        # (as _run_mesh: a folder with links to all the other programs of this computer)
+            path = os.path.join(t, "programs")
+            os.makedirs(path, exist_ok=True)
+            for d in os.environ["PATH"].split(":"):
+                for name in os.listdir(d) if os.path.isdir(d) else ():
+                    if name not in gone and not os.path.lexists(os.path.join(path, name)):
+                        os.symlink(os.path.join(d, name), os.path.join(path, name))
+        for name, body in stubs.items():
+            if os.path.lexists(os.path.join(t, "bin", name)):
+                os.remove(os.path.join(t, "bin", name))
+            if body is None:
+                continue
             with open(os.path.join(t, "bin", name), "w") as f:
                 f.write("#!/bin/bash\n" + body + "\n")
             os.chmod(os.path.join(t, "bin", name), 0o755)
         if os.path.exists(os.path.join(t, "log")):
             os.remove(os.path.join(t, "log"))
         r = subprocess.run(["bash", os.path.join(out, "kiwi", "mesh.sh"), "watch"], capture_output=True, text=True, timeout=60,
-                           env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t, LOOKS=str(looks),
+                           env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + path, T=t, LOOKS=str(looks),
                                          KIWI_MESH_NETWORKD=os.path.join(t, "network"), KIWI_MESH_SYS=os.path.join(t, "sys"),
                                          KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_STATE=os.path.join(t, "state"),
                                          KIWI_MESH_NEAR=os.path.join(t, "near"), KIWI_MESH_CONF4=os.path.join(t, "conf4"),
@@ -3521,15 +3549,18 @@ trap 'test_clean' EXIT
                       "the LAN address in 4 s", said)
         # the two misses while it was dialled there count (the master may be away); the try's do not
         self.assertEqual(said.count("the master 10.8.0.1 did not answer twice: the VPN goes through 10.8.0.2"), 1, said)
-        self.assertEqual(said.count("the master 10.8.0.1 answers again"), 1, said)
-        # the line goes: its public endpoint, and nothing is tried there any more
+        self.assertEqual(said.count("the master 10.8.0.1 answers again"), 3, said)
+        # the VPN through the second master while a try is open (the one at look 7 found it there already)
+        self.assertEqual(said.count("the master 10.8.0.1 is tried at its LAN address: the VPN goes through 10.8.0.2 meanwhile"), 2, said)
+        # the line goes, and the LAN address is silent: its public endpoint, and nothing is tried there any more (one that
+        # answers there stays: test_a_master_no_longer_named_here_keeps_a_tunnel_that_answers_in_the_lan)
         os.remove(os.path.join(t, "near"))
         for f in ("at.3", "at.11"):
             os.remove(os.path.join(t, f))
-        put("answers", "192.168.1.2:51820\n203.0.113.8:51820\n")
-        did, said = self._watch(out, t, 6, {"wg": self.WG_PEER, "ping": self.PING_AT}, **env)
+        put("answers", "203.0.113.8:51820\n")
+        did, said = self._watch(out, t, 8, {"wg": self.WG_PEER, "ping": self.PING_AT}, **env)
         self.assertEqual(read(t, "ends.kiwi-mesh-a"), "203.0.113.8:51820\n")
-        self.assertNotIn("in the LAN", said)
+        self.assertEqual(self._moves(did), ["203.0.113.8:51820"], said)
         # lines that name no master's LAN address are left out, each said once; the second master's line counts for its tunnel
         bad = ["@master 10.8.0.1 203.0.113.8:51820", "@master 10.8.0.1 10.8.0.9:51820", "@master 10.8.0.1 192.168.1.2:0",
                "@master 10.8.0.1 192.168.1.2", "@master 10.8.0.1 192.168.1.2:51820 more", "@master 10.8.0.1 192.168.1.300:51820"]
@@ -3560,6 +3591,144 @@ trap 'test_clean' EXIT
         os.remove(near)
         self._run_mesh(out, t, {"wg": self.WG_PEER, "ip": ip}, PUB=self._peer(out), KIWI_MESH_NEAR=near)
         self.assertEqual(read(t, "ends.kiwi-mesh-a"), "203.0.113.8:51820\n")
+
+    def _lan_run(self, name, endpoint=None):
+        """A node at the site of its first master: (its rendered folder, its run folder, put(REL, BODY, MODE) for files there).
+        `endpoint`: the master's public endpoint in its config instead of the name vpn.example.org."""
+        out = self.render(name, self._mesh_node(name))
+        if endpoint:
+            text = read(out, "kiwi/mesh/a.conf").replace("vpn.example.org:51820", endpoint)
+            with open(os.path.join(out, "kiwi", "mesh", "a.conf"), "w") as f:
+                f.write(text)
+        t = os.path.join(self.tmp, name + "-run")
+        os.makedirs(t)
+
+        def put(rel, body, mode=0o644):
+            with open(os.path.join(t, rel), "w") as f:
+                f.write(body)
+            os.chmod(os.path.join(t, rel), mode)
+        return out, t, put
+
+    @staticmethod
+    def _moves(did, x="a"):
+        """Where the watch connected the tunnel to the master `x`, one after the other."""
+        return [d.split(" endpoint ")[1].split()[0] for d in did if d.startswith("wg set kiwi-mesh-" + x) and " endpoint " in d]
+
+    def test_a_try_at_the_lan_address_never_costs_the_tunnel_that_works(self):
+        """The tunnel works at the master's public address, and its name cannot be looked up now (no DNS, or DNS only
+        through the VPN). A try at the LAN address that gets no answer goes back to the address the tunnel had, and so does a
+        watch that started again in the middle of a try."""
+        out, t, put = self._lan_run("try")
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        put("answers", "203.0.113.8:51820\n")                                  # (the LAN address is silent)
+        env = {"PUB": self._peer(out), "KIWI_MESH_EVERY": "100", "KIWI_MESH_LAN_WAIT": "100"}
+        stubs = {"wg": self.WG_PEER, "ping": self.PING_AT}
+        did, said = self._watch(out, t, 5, stubs, **env)
+        self.assertEqual(self._moves(did), ["192.168.1.2:51820", "203.0.113.8:51820"], said)
+        # the VPN through the second master while the try is open, and back once it is over; the try's misses are none of the
+        # master
+        self.assertEqual(said.count("the master 10.8.0.1 is tried at its LAN address: the VPN goes through 10.8.0.2 meanwhile"), 1, said)
+        self.assertEqual(said.count("the master 10.8.0.1 answers again: the VPN goes through it"), 1, said)
+        self.assertNotIn("did not answer twice", said)
+        self.assertTrue([d for d in did if d.startswith("ip route del table ") and d.endswith(" dev kiwi-mesh-a")], did)
+        # the watch ends in the middle of a try, and the next one cannot look the name up either
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        did, said = self._watch(out, t, 2, stubs, **env)
+        self.assertEqual(self._moves(did), ["192.168.1.2:51820"], said)
+        did, said = self._watch(out, t, 4, stubs, **env)
+        self.assertEqual(self._moves(did), ["203.0.113.8:51820"], said)
+
+    def test_one_miss_after_the_lan_address_answered_is_no_way_back(self):
+        """Two misses in a row at the LAN address are the way back, not a miss of the try and one after its answer."""
+        out, t, put = self._lan_run("once", "203.0.113.8:51820")
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        put("answers", "203.0.113.8:51820\n")
+        both = '#!/bin/bash\nprintf "192.168.1.2:51820\\n203.0.113.8:51820\\n" > "$T/answers"\n'
+        put("at.2", both, 0o755)                                                # it answers from the try's second look
+        put("at.3", '#!/bin/bash\necho 203.0.113.8:51820 > "$T/answers"\n', 0o755)    # one packet lost
+        put("at.4", both, 0o755)
+        did, said = self._watch(out, t, 7, {"wg": self.WG_PEER, "ping": self.PING_AT}, PUB=self._peer(out),
+                                KIWI_MESH_EVERY="100", KIWI_MESH_LAN_WAIT="100")
+        self.assertEqual(self._moves(did), ["192.168.1.2:51820"], said)
+
+    def test_a_tunnel_that_works_at_a_lan_address_is_left_there(self):
+        """WireGuard follows a master that answers from another address, a LAN address too, and a watch may start while the
+        tunnel is at one that the site file does not name. It stays there while the master answers there, also when the
+        master's packets take it there again after each move; silent there, it goes to the public endpoint once."""
+        out, t, put = self._lan_run("roam", "203.0.113.8:51820")
+        put("ends.kiwi-mesh-a", "192.168.1.9:51820\n")
+        put("answers", "192.168.1.9:51820\n203.0.113.8:51820\n")
+        for n in range(1, 6):                                                   # (where the master's packets take it)
+            put("at.%d" % n, '#!/bin/bash\necho 192.168.1.9:51820 > "$T/ends.kiwi-mesh-a"\n', 0o755)
+        env = {"PUB": self._peer(out), "KIWI_MESH_EVERY": "100"}
+        did, said = self._watch(out, t, 5, {"wg": self.WG_PEER, "ping": self.PING_AT}, **env)
+        self.assertEqual(self._moves(did), [], said)
+        for n in range(1, 6):
+            os.remove(os.path.join(t, "at.%d" % n))
+        put("answers", "203.0.113.8:51820\n")
+        did, said = self._watch(out, t, 5, {"wg": self.WG_PEER, "ping": self.PING_AT}, **env)
+        self.assertEqual(self._moves(did), ["203.0.113.8:51820"], said)
+
+    def test_an_apply_that_made_the_tunnel_anew_is_followed_by_a_try_at_once(self):
+        """An apply that makes the interface anew connects it to the public endpoint (the interface has no endpoint any more).
+        Behind a router that does not send its public address back into the LAN that one leads nowhere: the watch tries the
+        LAN address again at once, not after its wait."""
+        out, t, put = self._lan_run("again", "203.0.113.8:51820")
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        put("answers", "192.168.1.2:51820\n")
+        put("at.3", '#!/bin/bash\necho 203.0.113.8:51820 > "$T/ends.kiwi-mesh-a"\n', 0o755)      # (the apply)
+        did, said = self._watch(out, t, 6, {"wg": self.WG_PEER, "ping": self.PING_AT}, PUB=self._peer(out), KIWI_MESH_EVERY="100",
+                                KIWI_MESH_LAN_WAIT="100")
+        self.assertEqual(self._moves(did), ["192.168.1.2:51820", "192.168.1.2:51820"], said)
+        self.assertEqual(read(t, "ends.kiwi-mesh-a"), "192.168.1.2:51820\n")
+
+    def test_an_ipv6_endpoint_does_not_end_the_watch(self):
+        """WireGuard writes an IPv6 endpoint its own way ([2001:db8::8] for [2001:db8:0::8]): no LAN address, and the watch
+        goes on."""
+        out, t, put = self._lan_run("six", "[2001:db8:0::8]:51820")
+        put("ends.kiwi-mesh-a", "[2001:db8::8]:51820\n")
+        put("answers", "[2001:db8::8]:51820\n")
+        did, said = self._watch(out, t, 3, {"wg": self.WG_PEER, "ping": self.PING_AT}, PUB=self._peer(out), KIWI_MESH_EVERY="100")
+        self.assertEqual(self._moves(did), [], said)
+
+    def test_without_ping_no_lan_address_is_tried(self):
+        """Without ping the watch cannot tell an answer at the LAN address (its stand-in sends and hears nothing): the master is
+        dialled at its public endpoint, and the machine says why once."""
+        out, t, put = self._lan_run("noping", "203.0.113.8:51820")
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        did, said = self._watch(out, t, 4, {"wg": self.WG_PEER, "ping": None}, PUB=self._peer(out), KIWI_MESH_EVERY="1",
+                                KIWI_MESH_LAN_WAIT="1")
+        self.assertEqual(self._moves(did), [], said)
+        self.assertEqual(said.count("no ping on this machine"), 1, said)
+
+    def test_a_master_no_longer_named_here_keeps_a_tunnel_that_answers_in_the_lan(self):
+        """The control node names the master at this site no more (its reports were late, or the machine moved): a tunnel that
+        works at the LAN address stays there until the master does not answer there twice, and nothing is tried there after.
+        Lines the control node has not said for an hour count no more, as a PC's."""
+        out, t, put = self._lan_run("kept", "203.0.113.8:51820")
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        put("ends.kiwi-mesh-a", "203.0.113.8:51820\n")
+        put("answers", "192.168.1.2:51820\n203.0.113.8:51820\n")
+        put("at.3", '#!/bin/bash\n: > "$T/near"\n', 0o755)
+        env = {"PUB": self._peer(out), "KIWI_MESH_EVERY": "1", "KIWI_MESH_LAN_WAIT": "2"}
+        stubs = {"wg": self.WG_PEER, "ping": self.PING_AT}
+        did, said = self._watch(out, t, 6, stubs, **env)
+        self.assertEqual(self._moves(did), ["192.168.1.2:51820"], said)
+        os.remove(os.path.join(t, "at.3"))
+        put("at.2", '#!/bin/bash\necho 203.0.113.8:51820 > "$T/answers"\n', 0o755)       # silent there from the third look
+        did, said = self._watch(out, t, 9, stubs, **env)
+        self.assertEqual(self._moves(did), ["203.0.113.8:51820"], said)
+        # a line from two hours ago
+        os.remove(os.path.join(t, "at.2"))
+        put("near", "@master 10.8.0.1 192.168.1.2:51820\n", 0o600)
+        os.utime(os.path.join(t, "near"), (time.time() - 7200, time.time() - 7200))
+        put("answers", "192.168.1.2:51820\n203.0.113.8:51820\n")
+        did, said = self._watch(out, t, 4, stubs, **env)
+        self.assertEqual(self._moves(did), [], said)
 
     def test_a_silent_connection_is_sent_through_both_masters(self):
         """A phone that only receives sends no ACK through the master it went to: what the machine sends again goes
