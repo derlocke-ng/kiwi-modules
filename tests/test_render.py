@@ -3272,6 +3272,81 @@ trap 'test_clean' EXIT
         self.assertEqual(r.stderr, "")
         return read(t, "log").splitlines(), r.stdout
 
+    def _public_mesh_node(self, name, **f2b):
+        n = self._ports_node(name, "mesh", **{"fail2ban": f2b})
+        n["node"]["modules"] = ["mesh", "reverse-proxy", "git", "fail2ban"]
+        return n
+
+    def test_a_node_with_the_mesh_app_asks_the_master_for_the_homes_address_itself(self):
+        """A node with the mesh app has no VPN client's container: the machine itself is on the VPN and asks. The rendered
+        script against a stand-in master and fail2ban: what counts as an address, what stays when the master is silent, and that
+        the log says it once."""
+        out = self.render("own-mesh", self._public_mesh_node("own-mesh"))
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertNotIn("kn-vpn-client", yaml.safe_load(f)["services"])
+        sh = read(out, "kiwi/fail2ban-own.sh")
+        self.assertNotIn("vpn-client", sh)
+        t = os.path.join(self.tmp, "own-run")
+        os.makedirs(os.path.join(t, "bin"))
+        for tool, body in (("curl", 'for a; do :; done; echo "$a" >> $T/asked; [ -e $T/page ] || exit 7; cat $T/page'),
+                           ("runtime", 'case $1 in inspect) cat $T/started;; exec) cat >> $T/told;; esac')):
+            with open(os.path.join(t, "bin", tool), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(t, "bin", tool), 0o755)
+        sh = re.sub(r"(?m)^rt=.*$", "rt=runtime", sh).replace("/run/kiwi-fail2ban-own", os.path.join(t, "state"))
+
+        def run(page, started="1"):
+            for name, text in (("page", page), ("started", started), ("told", "")):
+                if text is None:
+                    os.remove(os.path.join(t, name))
+                else:
+                    with open(os.path.join(t, name), "w") as f:
+                        f.write(text)
+            r = subprocess.run(["sh", "-c", sh], capture_output=True, text=True, timeout=20,
+                               env=dict(os.environ, T=t, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"]))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return read(t, "told").split(), r.stdout
+        # a page that is no list names nobody; the log says it once
+        told, log = run("<html><head><title>301 Moved</title></head> added 1.27 face </html>")
+        self.assertEqual((told, log.count("did not name")), ([], 1))
+        self.assertIn("wrong logins can ban them", log)
+        self.assertEqual(run(""), ([], ""))
+        # the list, IPv6 too
+        told, log = run("203.0.113.7 2001:db8:1::7 ")
+        self.assertEqual((told, log.count("names the network's own public addresses again")), (["203.0.113.7", "2001:db8:1::7"], 1))
+        self.assertEqual(run("203.0.113.7 2001:db8:1::7 "), ([], ""))              # nothing changed: nothing told
+        # the master is silent: a fail2ban that started anew is told what the master named last
+        with open(os.path.join(t, "bin", "curl"), "w") as f:
+            f.write("#!/bin/sh\nexit 7\n")
+        told, log = run("", started="2")
+        self.assertEqual(told, ["203.0.113.7", "2001:db8:1::7"])
+        self.assertIn("stay on the never-ban list", log)
+        self.assertEqual(run("", started="2"), ([], ""))
+        self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own"})
+
+    def test_a_node_beside_another_vpns_client_asks_over_the_mesh(self):
+        n = self._public_mesh_node("own-both")
+        n["node"]["modules"].append("vpn-client")
+        n["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key", "wireguard_addresses": "10.66.1.2/32"}
+        out = self.render("own-both", n)
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            self.assertIn("kn-vpn-client", yaml.safe_load(f)["services"])
+        self.assertNotIn("vpn-client", read(out, "kiwi/fail2ban-own.sh"))
+
+    def test_fail2ban_never_bans_the_second_masters_range(self):
+        """Phones with the plain WireGuard app come through the second master from its own range (mesh.mesh_b)."""
+        def never(name, **f2b):
+            n = self._public_mesh_node(name, **f2b)
+            shutil.copy(os.path.join(self.tmp, "secrets", name + ".home.conf"), os.path.join(self.tmp, "secrets", name + ".home@b.conf"))
+            n["node"]["mesh"].update(mesh_b="10.9.0.0/16", config_b="secrets/%s.home@b.conf" % name, master_b="10.8.0.2")
+            jail = read(self.render(name, n), "kn-fail2ban/config/fail2ban/jail.d/kiwi.local")
+            return re.search(r"(?m)^ignoreip = (.*)$", jail).group(1).split()
+        off = never("never-off", ignore_home=False)
+        self.assertIn("10.8.0.0/16", off)
+        self.assertIn("10.9.0.0/16", off)
+        self.assertNotIn("10.0.0.0/8", off)
+        self.assertIn("10.0.0.0/8", never("never-on"))
+
     def _ports_node(self, name, on, **node):
         """A machine with every app that has a port of its own on the VPN, its VPN through `on` (mesh, vpn-client)."""
         with open(os.path.join(self.tmp, "secrets", name + ".home.conf"), "w") as f:
@@ -7132,6 +7207,38 @@ esac
         self.assertEqual(ports, [{"port": 5222, "to": 15222, "proxy_protocol": True, "proto": "tcp"},
                                  {"port": 5223, "to": 15223, "proxy_protocol": True, "proto": "tcp"},
                                  {"port": 5269, "to": 15269, "proxy_protocol": True, "proto": "tcp"}])
+
+    def test_messages_older_than_history_days_are_deleted_once_a_day(self):
+        """xmpp.history_days: every service gets it, and start.sh has ejabberd delete what is older, day by day; 0: nothing."""
+        for days in (90, 0):
+            m = self.xmpp_master(xmpp_domain="chat.example.org", separate=True, history_days=days)
+            m["master"].setdefault("reverse-proxy", {}).update(public=True, acme_email="me@example.org")
+            out = self.render("xmpp-days-%d" % days, m)
+            with open(os.path.join(out, "docker-compose.yml")) as f:
+                svcs = yaml.safe_load(f)["services"]
+            for name in ("km-xmpp", "km-xmpp-public"):
+                self.assertIn("KIWI_HISTORY_DAYS=%d" % days, svcs[name]["environment"])
+        sh = read(out, "km-xmpp/start.sh")
+        part = sh[sh.index("old_messages() {"):sh.index("# a new certificate:")]
+        # ejabberd answers at the second look; the third wait ends the run (each wait is a line of the log)
+        stand_in = """say() { echo "say $*"; }
+as_ejabberd() { case $1 in *status) [ -e "$T/up" ] || { : > "$T/up"; return 1; };; *) echo "$1" >&3; [ -z "$FAIL" ];; esac; }
+sleep() { echo "sleep $1"; n=$((${n:-0} + 1)); [ "$n" -lt 3 ] || exit 0; }
+exec 3>&1
+"""
+        def run(days, **env):
+            with tempfile.TemporaryDirectory() as t:
+                r = subprocess.run(["sh", "-c", stand_in + part + "wait\n"], capture_output=True, text=True, timeout=20,
+                                   env=dict(os.environ, T=t, KIWI_HISTORY_DAYS=days, **dict({"FAIL": ""}, **env)))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout.splitlines()
+        both = ["ejabberdctl delete_old_mam_messages all 90", "ejabberdctl delete_old_messages 90"]
+        self.assertEqual(run("90"), ["sleep 60"] + both + ["sleep 86400"] + both + ["sleep 86400"])
+        self.assertEqual(run("0"), [])
+        self.assertEqual(run(""), [])
+        self.assertEqual(len([x for x in run("90", FAIL="1") if x.startswith("say messages older than 90 days were not deleted")]), 4)
+        with self.assertRaisesRegex(AssertionError, "1 != 0"):
+            self.render("xmpp-days-bad", self.xmpp_master(history_days=-1))
 
     def xmpp_master(self, **xmpp):
         m = json.loads(json.dumps(MACHINES["hub1"]))
