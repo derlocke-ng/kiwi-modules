@@ -420,6 +420,7 @@ N
     machine_answers() { # HOST SSH-PORT: its sshd greets
         local ip=$1; if ! numbered "$ip"; then ip=$(answers_of "$ip"); ip=${ip%% *}; fi
         [ -n "$ip" ] || return 1
+        ip=${ip#\[}; ip=${ip%\]}           # ([2001:db8::1]: /dev/tcp takes the address without its brackets)
         # shellcheck disable=SC2016
         timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "$ip" "$2" 2>/dev/null | grep -q '^SSH-'
     }
@@ -435,6 +436,7 @@ N
     }
     standbys() {    # every second
         local i got first=${ENDS[0]:-}
+        local addr=${first%:*}; addr=${addr%:*}     # (the first master's address: 192.0.2.7 or [2001:db8::1], before its two ports)
         [ "$MANY" -ge 2 ] && [ -e "$sys/kiwi-mesh-a" ] && command -v wg >/dev/null 2>&1 || return 0
         i=$(standby); shut_out
         if [ "${miss[a]}" = 0 ]; then
@@ -456,10 +458,10 @@ N
                 if [ "$got" = 1 ]; then back=$(( back + PROBE )); else back=0; fi
             fi
             if [ "$back" -ge "$wait_back" ]; then
-                echo "mesh: the master's machine (${first%%:*}) has answered for $wait_back s: back to it"
+                echo "mesh: the master's machine ($addr) has answered for $wait_back s: back to it"
                 move_to 0; returned=1; steady=0; met=0
             elif (( tick % PROBE == 0 )) && ! { [ -n "$probing" ] && kill -0 "$probing" 2>/dev/null; }; then
-                { if machine_answers "${first%%:*}" "${first##*:}"; then finds ssh 1; else finds ssh 0; fi; } &
+                { if machine_answers "$addr" "${first##*:}"; then finds ssh 1; else finds ssh 0; fi; } &
                 probing=$!
             fi
         fi
