@@ -122,6 +122,76 @@ def _holding(net, address):
         return False
 
 
+def _ipv4(value, bits=False):
+    """An IPv4 address or range as every command here takes it: a prefix length, never a mask (10.8.6.0/0.0.0.255) nor one
+    with a zero in front (ip reads /08 as octal), and a range without host bits (10.10.0.1/16 is no route). bits: host bits allowed (a partner's mesh as its card gives it; the
+    routes to it are made from its network address)."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/(0|[1-9][0-9]?))?", value):
+        return False
+    try:
+        return ipaddress.ip_network(value, strict=not bits).version == 4
+    except ValueError:
+        return False
+
+
+def _vpn_targets(entries):
+    """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
+    a bad address or port would keep the whole file from loading."""
+    if not isinstance(entries, list):
+        return False
+    for value in entries:
+        if _ipv4(value):
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[0-9]{1,5})?", value):
+            return False
+        host, _, port = value.partition(":")
+        if (port and not 0 < int(port) < 65536) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+            return False
+    return True
+
+
+def _vpn_group(group):
+    # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
+    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach") or [])
+            and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+def _vpn_links(links):
+    meshes, aliases = set(), set()
+    for p in links.values():
+        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share") or []):
+            return False
+        # A dotted share is a web service here. Never turn a request for a different port into web access.
+        if any("." in e.partition(":")[0] and ":" in e and e.partition(":")[2] != "443" for e in p.get("share") or []):
+            return False
+        leave = p.get("exit")          # (written empty: off, as a group's switches)
+        if leave is not None and not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
+            return False
+        if p.get("internet") is not None and not isinstance(p["internet"], bool):
+            return False
+        mesh = ipaddress.ip_network(p["mesh"], strict=False)
+        # wg-fed gives a range to one peer only: a second at the same real range takes it from the first (one inside
+        # another's is the longer prefix's, and is fine)
+        if mesh in meshes:
+            return False
+        meshes.add(mesh)
+        sources, seen = p.get("from") or [], p.get("seen_as") or {}
+        if not isinstance(sources, list) or not isinstance(seen, dict):
+            return False
+        if any(not _ipv4(x) or not ipaddress.ip_network(x, strict=False).subnet_of(mesh) for x in sources):
+            return False
+        if seen.get("mesh") and (not _ipv4(seen["mesh"], bits=True) or not seen.get("link")):
+            return False
+        # (two partners seen at one range: only one of them would ever be asked)
+        alias = ipaddress.ip_network(seen["mesh"], strict=False) if seen.get("mesh") else None
+        if alias in aliases:
+            return False
+        aliases |= {alias} - {None}
+        if any(x and (not _ipv4(x) or "/" in x) for x in (p.get("dns"), p.get("as"), seen.get("link"), seen.get("dns"))):
+            return False
+    return True
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -138,12 +208,15 @@ def _jinja():
     env.filters["boot_range"] = boot_range
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
+    env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
     # the whole value and nothing behind it (`match` with a pattern ending in $ lets a line break at the end through)
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    # what a VPN server's rules take: settings that reach iptables (vpn-server)
+    env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
     _ENV = env
     return env
 
