@@ -42,7 +42,7 @@ DNS_AT="{{ (mesh_a | names_address) if gateway else '' }}" DNS_OWN="{{ dns_ip if
 # Where the first master answers, then each of its standby masters: address:WireGuard port:SSH port. A standby master has
 # its master's WireGuard key and VPN address (kiwi-server docs/design/standby.md). Which one the tunnel goes to now is
 # kept across a restart: the master may still be away then
-ENDS=({% for e in standby_endpoints %}{{ e }} {% endfor %})
+ENDS=({% for e in standby_endpoints %}{{ e | shquote }} {% endfor %})
 MANY=0; for _ in "${ENDS[@]}"; do MANY=$(( MANY + 1 )); done
 at=${KIWI_MESH_AT:-/var/lib/kiwi-mesh/standby}
 SITE=kiwi-mesh-site

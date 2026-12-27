@@ -397,6 +397,18 @@ class TestRender(unittest.TestCase):
         self.assertEqual(r.stdout.splitlines(), ["[2001:db8::1]", "answers"], r.stderr)
         self.assertEqual(read(self.tmp, "probe6"), "2001:db8::1 22\n")         # (what /dev/tcp gets: the address without brackets)
 
+    def test_the_mesh_apps_ipv6_master_is_no_shell_pattern(self):
+        """[2001:db8::1]:51820:22 unquoted is a pattern: a file 1:51820:22 where mesh.sh runs would stand in its place."""
+        ends = ["[2001:db8::1]:51820:22", "203.0.113.9:51820:22"]
+        text = read(self.render("stand6q", self._mesh_node("stand6q", standby_endpoints=ends)), "kiwi/mesh.sh")
+        line = [x for x in text.splitlines() if x.startswith("ENDS=(")]
+        self.assertEqual(len(line), 1)
+        here = os.path.join(self.tmp, "ends6")
+        os.makedirs(here)
+        open(os.path.join(here, "1:51820:22"), "w").close()
+        r = subprocess.run(["bash", "-c", line[0] + '\nprintf "%s\\n" "${ENDS[@]}"'], capture_output=True, text=True, check=True, cwd=here)
+        self.assertEqual(r.stdout.splitlines(), ends)
+
     def test_a_node_whose_master_is_named_reads_the_resolved_config(self):
         """gluetun takes only an address for the master. Where the client config names it (a dynamic DNS
         name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
