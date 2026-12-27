@@ -122,6 +122,76 @@ def _holding(net, address):
         return False
 
 
+def _ipv4(value):
+    try:
+        return isinstance(value, str) and ipaddress.ip_network(value, strict=False).version == 4
+    except ValueError:
+        return False
+
+
+def _vpn_targets(entries):
+    """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
+    a bad address or port would keep the whole file from loading."""
+    if not isinstance(entries, list):
+        return False
+    for value in entries:
+        if _ipv4(value):
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[0-9]{1,5})?", value):
+            return False
+        host, _, port = value.partition(":")
+        if (port and not 0 < int(port) < 65536) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+            return False
+    return True
+
+
+def _vpn_group(group):
+    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach", []))
+            and all(isinstance(group.get(k, False), bool) for k in ("admin", "internet", "peers")))
+
+
+def _vpn_links(links):
+    meshes = set()
+    for p in links.values():
+        if not isinstance(p, dict) or not _ipv4(p.get("mesh")) or not _vpn_targets(p.get("share") or []):
+            return False
+        # A dotted share is a web service here. Never turn a request for a different port into web access.
+        if any("." in e.partition(":")[0] and ":" in e and e.partition(":")[2] != "443" for e in p.get("share") or []):
+            return False
+        leave = p.get("exit", False)
+        if not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
+            return False
+        if not isinstance(p.get("internet", False), bool):
+            return False
+        mesh = ipaddress.ip_network(p["mesh"], strict=False)
+        # wg-fed gives a range to one peer only: a second at the same real range takes it from the first (one inside
+        # another's is the longer prefix's, and is fine)
+        if mesh in meshes:
+            return False
+        meshes.add(mesh)
+        sources, seen = p.get("from") or [], p.get("seen_as") or {}
+        if not isinstance(sources, list) or not isinstance(seen, dict):
+            return False
+        if any(not _ipv4(x) or not ipaddress.ip_network(x, strict=False).subnet_of(mesh) for x in sources):
+            return False
+        if seen.get("mesh") and (not _ipv4(seen["mesh"]) or not seen.get("link")):
+            return False
+        if any(x and (not _ipv4(x) or "/" in x) for x in (p.get("dns"), p.get("as"), seen.get("link"), seen.get("dns"))):
+            return False
+    return True
+
+
+def _dnat_rule(rule):
+    m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
+    return bool(m and _ipv4(m[3]) and 0 < int(m[1]) <= int(m[2] or m[1]) < 65536 and 0 < int(m[4] or m[1]) < 65536)
+
+
+def _standby_endpoint(value):
+    # kiwi-server writes an IPv6 address in brackets (util.bracketed)
+    m = re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.-]*):([0-9]{1,5}):([0-9]{1,5})", str(value))
+    return bool(m and 0 < int(m[1]) < 65536 and 0 < int(m[2]) < 65536)
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -144,6 +214,9 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    # what a VPN server's rules and a VPN client's forwards take: settings that reach iptables (vpn-server, vpn-client)
+    env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links,
+                     dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     _ENV = env
     return env
 
