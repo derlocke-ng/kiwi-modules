@@ -75,7 +75,7 @@ load_groups() {
 }
 if ! load_groups; then      # not as a whole: line by line, so one rule this kernel refuses does not take the others with it
     echo "vpn-server: $groups did not load as a whole: its rules are set one by one" >&2
-    rm -f "$loaded"
+    rm -f "$loaded"; have=$(sha256sum < "$groups")     # (its watch waits for a new file: this one is not tried every 5 s)
     for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N $c 2>/dev/null || iptables -F $c; done
     iptables -t nat -N KIWI_GROUPS_NAT 2>/dev/null || iptables -t nat -F KIWI_GROUPS_NAT
     while read -r rule; do

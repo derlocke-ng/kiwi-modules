@@ -9,7 +9,8 @@
 # left of the early guard (the DROP of wg0 in mangle PREROUTING that start.sh sets first and takes away at its end):
 #   twice     a start, then a second one in the same namespace: groups.rules in force once, its watch once
 #   guard     `start.sh guard` (wg-easy's WG_PRE_UP, run.sh) closes wg0, twice is one DROP, the start after it opens it
-#   refused   groups.rules with a rule this kernel refuses: the rules one by one, the refused one left out, the others in force
+#   refused   groups.rules with a rule this kernel refuses: the rules one by one, the refused one left out, the others in force;
+#             its watch does not try the same file again
 #   garbage   groups.rules with a line that is no rule: the rules one by one, all of them in force
 #   failing   commands in the middle fail (a rule, the MTU, the watch's pid file, the jump to the NAT chain), with sh and bash
 set -eu
@@ -125,7 +126,12 @@ down
 
 echo "== refused: a rule in groups.rules that this kernel refuses"
 awk '/^-A KIWI_GROUPS_FWD / && !done { print "-A KIWI_GROUPS_FWD -s 10.8.2.0/24 -m nosuchmatch -j ACCEPT"; done = 1 } { print }' "$w/groups.rules" > "$w/refused.rules"
-up "$w/refused.rules"; : > "$w/log"; start
+mkdir -p "$w/bin"; : > "$w/tests"     # (each check of a groups.rules as a whole, the start's and its watch's)
+printf '#!/bin/sh\ncase "$*" in *--test*) echo x >> %s ;; esac\nexec %s "$@"\n' "$w/tests" "$(command -v iptables-nft-restore)" > "$w/bin/iptables-nft-restore"
+chmod +x "$w/bin/iptables-nft-restore"
+up "$w/refused.rules"; : > "$w/log"; PATH="$w/bin:$PATH" start; sleep 12
+is "$(wc -l < "$w/tests")" 1 "refused: checks of the same groups.rules as a whole in 12 s (its watch waits for a new one)"
+rm -rf "$w/bin"
 grep -q "did not load as a whole: its rules are set one by one" "$w/log" && ok "refused: the start says the rules are set one by one" || no "refused: the start does not say so"
 is "$(guards)" 0 "refused: guards left"
 [ ! -e /run/kiwi-groups.loaded ] && ok "refused: no /run/kiwi-groups.loaded" || no "refused: /run/kiwi-groups.loaded is there"
