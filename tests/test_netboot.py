@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 import ipaddress
@@ -500,6 +501,29 @@ class TestNetbootServer(unittest.TestCase):
             got = [f.result() for f in [ex.submit(get, "/m/%s/live.ign" % MAC) for _ in range(4)]]
         self.assertEqual(sorted(c for c, _b in got), [200, 410, 410, 410])
         self.assertEqual(next(b for c, b in got if c == 200), big)
+
+    def test_its_own_file_is_not_taken_again_while_the_machine_is_dropped(self):
+        """Its folder goes file by file: with the note of what went gone and piece.json still there, a request at that moment
+        was the first one again, and got the file a second time or an answer of nothing."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        piece, real, got = self.nb.read_piece(MAC), shutil.rmtree, []
+        self.assertEqual(self.nb.claim(MAC, "live.ign", piece), (True, True))
+
+        def half(path, **kw):
+            os.remove(os.path.join(path, "went"))
+            got.append(self.nb.claim(MAC, "live.ign", piece))
+            real(path, **kw)
+        with mock.patch.object(self.nb.shutil, "rmtree", half):
+            self.nb.drop(MAC, "fetched")
+        self.assertEqual(got, [(False, False)])
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
+
+    def test_a_machines_folder_goes_also_when_nothing_new_can_be_made(self):
+        """With the memory of the boot server full no folder can be made: the old one goes all the same."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        with mock.patch.object(self.nb.os, "mkdir", side_effect=OSError(28, "No space left on device")):
+            self.nb.clear(MAC)
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
 
     def test_its_own_file_cut_off_by_the_installer_ends_the_wait_and_says_so(self):
         """Seen in a review: an installer that broke off while its own file went (a reset connection) made the send
