@@ -2138,14 +2138,17 @@ esac
             prog = ("DIR=%s\nHOST=hb2.home\nHAD_BACKUPS=%s\nTARGETS=(https://backup.lychee.home)\nASK_LIMIT=3m\n" % (shlex.quote(d), had)
                     + name + "\n" + held + "\n"
                     + "restic() { while [[ $1 != -- ]]; do shift; done; shift; [[ ${1:-} == --no-lock ]] && shift\n"
-                    + "  case $1 in cat) [[ %s != none ]] ;; snapshots) [[ %s == some ]] && echo '[{\"short_id\":\"ab\"}]' || echo '[]' ;; esac; }\n"
-                    % (repo, repo)
+                    + ("  case $1 in cat) case %s in none) return 10 ;; away) return 1 ;; esac ;;\n"
+                       "  snapshots) [[ %s == some ]] && echo '[{\"short_id\":\"ab\"}]' || echo '[]' ;; esac; }\n" % (repo, repo))
                     + "held; echo rc=$?\n")
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
             kept = read(d, "held") if os.path.exists(os.path.join(d, "held")) else ""
             return r.stdout.strip(), r.stderr, kept
         self.assertEqual(run("no", "none")[0], "rc=1")                  # a new machine: its first backup starts its history
         self.assertEqual(run("no", "empty")[0], "rc=1")
+        out, err, _kept = run("no", "away")                              # a server that does not answer is no "none" (27 Dec 2026)
+        self.assertEqual(out, "rc=0")
+        self.assertIn("did not say what it holds of hb2.home", err)
         out, err, kept = run("yes", "none")                              # it had backups and none is there: it waits
         self.assertEqual(out, "rc=0")
         self.assertIn("no backup server has backups of hb2.home, though it had backups", err)
@@ -2764,6 +2767,7 @@ trap 'test_clean' EXIT
             f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
                     '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
+                    '*"copy kiwi:"*) for a; do case $a in *:/back:z) printf c > "${a%%:/back:z}/config" ;; esac; done ;; '
                     '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
         os.chmod(fake, 0o755)
         test = script

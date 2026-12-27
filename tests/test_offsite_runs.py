@@ -802,6 +802,73 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.data)), ["sh3.home"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("bcdefgh"))
 
+    # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
+    def test_a_prunes_word_holds_for_the_repository_it_pruned(self):
+        """kiwi-server prune says "fewer" for a machine's repository when it forgets an app that moved away. Said for the name, it
+        also let a new history of that name take the copy's place, and the copy's own went into .gone for good after 30 days."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("ab"))                      # pruned: much less, the same repository
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("ab")), self.said)
+        self.another("sh3.home", ["new1"])                      # another repository of that name
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("ab")), self.said)
+        self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+        self.assertEqual(self.config("sh3.home"), "config of sh3.home")
+
+    def test_what_comes_back_without_its_config_takes_no_name(self):
+        """A repository without its config is none: published, a client would start one of its own over its packs."""
+        os.makedirs(os.path.join(self.there, "sh3.home", "snapshots"))
+        with open(os.path.join(self.there, "sh3.home", "snapshots", "a"), "w") as f:
+            f.write("a")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "sh3.home")), self.said)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "offsite-pending")))     # (tried again in ten minutes)
+
+    def test_the_list_of_what_comes_back_is_on_the_disk_before_the_first_one(self):
+        """A power cut after the first repository took its name, the list not yet on the disk: the next try found a repository
+        here and asked nothing; the others never came back."""
+        self.store("sh3.home", list("abc"))
+        self.store("m1.home", list("xy"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.data)
+        os.makedirs(self.data)
+        os.remove(os.path.join(self.dir, "offsite-last"))
+        bin_ = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_)
+        with open(bin_ + "/sync", "w") as f:
+            f.write('#!/bin/sh\necho "sync $*" >> "$FAKE/log"\n')
+        os.chmod(bin_ + "/sync", 0o755)
+        os.remove(self.fake + "/log")
+        with unittest.mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
+            self.assertEqual(self.copy("first"), 0, self.said)
+        with open(self.fake + "/log") as f:
+            log = [ln.split()[:3] for ln in f if ln.startswith(("sync ", "copy kiwi:"))]
+        pending, d = ["sync", self.dir + "/offsite-pending.new"], ["sync", self.dir]
+        self.assertEqual(log[:2], [pending, d], log)
+        for n in ("m1.home", "sh3.home"):
+            i = log.index(["copy", "kiwi:" + n, "/back"])
+            self.assertEqual(log[i + 1:i + 3], [["sync", "-f", self.data + "/." + n + ".incoming"], ["sync", self.data]], log)
+        self.assertEqual(log[-1], d, log)                       # offsite-first, before the list goes
+        self.assertEqual(sorted(os.listdir(self.data)), ["m1.home", "sh3.home"])
+
+    def test_a_copy_that_cannot_be_listed_is_not_said_to_hold_nothing(self):
+        with open(os.path.join(self.fake, "down"), "w"):
+            pass
+        self.assertEqual(self.copy("bring-back"), 1, self.said)
+        self.assertIn("could not be read", self.said)
+        self.assertNotIn("holds nothing", self.said)
+
+    def test_a_name_of_dots_is_no_repository(self):
+        for n in ("..", "."):
+            self.assertEqual(self.copy("bring-back", n), 1, self.said)
+            self.assertIn("not a name of a repository", self.said)
+            self.assertEqual(self.copy("forget", n), 2, self.said)
+            self.assertEqual(self.copy("fewer", n), 2, self.said)
+
     def test_a_first_copy_larger_than_a_window_is_staged(self):
         """Three files a night: each night ends by the clock, is no failure and says what is there; the snapshots come last, and at
         the end the copy is whole (backlog 472)."""

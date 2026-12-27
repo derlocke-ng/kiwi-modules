@@ -495,6 +495,16 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begi
     local labels=(--exclude-xattr security.selinux)
     # --delete empties the target of what the snapshot does not hold: it must hold nothing but these
     restic "${mounts[@]}" -- restore "$5" --target /restore --delete "${labels[@]}" "${EXCLUDES[@]}" || return 1
+    # on the disk before the mark goes: it can lie on another disk than the data, and a power cut after let_up left the app
+    # unmarked on half of it (the recovery review, 27 Dec 2026)
+    local path
+    for m in "${mounts[@]}"; do
+        path=$(lies "$m")
+        if [[ -z $path ]] || ! sync -f "$path"; then
+            echo "backup: $module ($kind): ${m%%:*} could not be written to the disk" >&2
+            return 1
+        fi
+    done
 }
 
 service() { # stop|start SERVICE...   stop: 1 when one of them still runs
@@ -550,16 +560,20 @@ in_turn() { # COMMAND...
 # that file says nothing. not-back/MODULE names its services: kiwi-stack leaves them out of a docker start, a masked
 # unit is started by nobody.
 keep_down() { # MODULE
-    local s list f=$DIR/not-back/$1 from=$DIR/not-back/.$1.from
+    local s list f=$DIR/not-back/$1 from=$DIR/not-back/.$1.from again=''
     read -ra list <<<"${SERVICES[$1]}"
     mkdir -p "$DIR/not-back" || return 1
-    [[ -e $f ]] || rm -f "$from"
+    # a second try of one that broke off: whatever fails now, the mark of the first stays (its app has half of its data)
+    [[ ! -e $f ]] || again=1
+    [[ -n $again ]] || rm -f "$from"
     # each written beside its place first: a second try on a full disk keeps the mark of the first
     if [[ $REPO_HOST != "$HOST" ]]; then set_down "$from" "$1" "$REPO_HOST" || return 1; fi
     set_down "$f" "$1" "${list[@]}" || return 1
     [[ $REPO_HOST != "$HOST" ]] || rm -f "$from"
+    # the mark's name in its folder on the disk before the first file is put back (set_down syncs only the file)
+    if ! sync "$DIR/not-back" "$DIR"; then [[ -n $again ]] || let_up "$1"; return 1; fi
 {% if runtime == 'podman' %}
-    for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { let_up "$1"; return 1; }; done
+    for s in "${list[@]}"; do systemctl mask "$s.service" >/dev/null 2>&1 || { [[ -n $again ]] || let_up "$1"; return 1; }; done
 {% endif %}
 }
 
@@ -586,6 +600,7 @@ let_up() { # MODULE: may start again
     for s in $(cat "$DIR/not-back/$1") ${SERVICES[$1]:-}; do systemctl unmask "$s.service" >/dev/null 2>&1; done
 {% endif %}
     rm -f "$DIR/not-back/$1" "$DIR/not-back/.$1.from"
+    sync "$DIR/not-back"        # (gone on the disk before the app writes: else a power cut brought the mark back over new data)
 }
 
 # ---- the service secrets an app keeps in its own data ------------------------------------------
@@ -777,6 +792,11 @@ restore() { # [--at TIME] MODULE...
     # the next try asks again)
     local got found
     for m; do
+        # Restore all (kiwi-server says so): not over data that came here another way and is newer, as restore_all
+        if [[ ${KIWI_RESTORE_ALL:-} == 1 ]] && over "$m"; then
+            echo "backup: $m is left as it is: its data here is newer than its last backup (by hand: kiwi-stack restore $m)"
+            continue
+        fi
         if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
             run=$(freshest_run "$m" "$at"); found=$?
             if (( found == 2 )); then
@@ -875,7 +895,7 @@ restore() { # [--at TIME] MODULE...
             rc=1
             continue
         fi
-        let_up "$m"
+        let_up "$m" || rc=1
         service start "${list[@]}"
         [[ -n $broke ]] || back+=("$m")
     done
@@ -943,7 +963,8 @@ has_mine() { # does any server hold a snapshot of this machine? 1: none; 2: one 
     local t list some=1
     for t in "${TARGETS[@]}"; do
         TARGET=$t
-        LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1 || continue
+        LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1
+        case $? in 0) ;; 10) continue ;; *) return 2 ;; esac     # (10: restic's "there is no repository"; else it did not say)
         list=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$HOST" --json 2>/dev/null) || return 2
         [[ $list != *'"short_id"'* ]] || some=0
     done
@@ -1006,16 +1027,18 @@ restore_all() { # every module this machine may restore; not one whose data came
 # empty state would be the freshest snapshot, the one `restore` takes, and the next prune keeps
 # only that one of the day. So it restores first (restore: auto) or waits (restore: hold).
 held() { # true while this machine must not back up; says why on stderr. WAITING: and there is nothing to restore yet
-    local t some=''
+    local t rc some=''
     WAITING=''
     mine && return 1
     # (asked anew each time: the timer's condition and the backup are two processes, and what the first one found out was
     # lost to the second, which then "restored" from empty servers; a review, 20 Dec 2026)
     for t in "${TARGETS[@]}"; do
         TARGET=$t
-        # no repository yet, or no server: a new machine, or a run that fails on its own anyway
-        LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1 || continue
-        if ! some=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$HOST" --json 2>/dev/null); then
+        # no repository there yet (restic's 10): a new machine. A server that does not answer is no "none": the first run would
+        # start a history of its own (own-history), and the machine's backups there, once it answers, would never come back
+        LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1; rc=$?
+        (( rc != 10 )) || continue
+        if (( rc != 0 )) || ! some=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$HOST" --json 2>/dev/null); then
             echo "backup: $(name "$t") did not say what it holds of $HOST: trying again at the next run" >&2
             WAITING=1
             return 0
@@ -1157,7 +1180,11 @@ test_note() { # MODULE ok|failed|untested SNAPSHOT-TIME IDS SERVER FILES BYTES H
         fails=$(( fails + 1 ))
     fi
     line="$(date +%s) $m $result $fails ${*:3}"
-    { test_lines | awk -v p="$m" '$2 != p'; printf '%s\n' "$line"; } > "$TEST_RESULT.new" && mv -f "$TEST_RESULT.new" "$TEST_RESULT"
+    # (a result that cannot be written fails the test service: else the one of before, a pass say, stood for this one)
+    if ! { { test_lines | awk -v p="$m" '$2 != p' && printf '%s\n' "$line"; } > "$TEST_RESULT.new" && mv -fT "$TEST_RESULT.new" "$TEST_RESULT"; }; then
+        echo "restore test: $m: $result, and $TEST_RESULT could not be written" >&2
+        return 1
+    fi
     rm -f "$TEST_MISSED"
     if [[ $result == ok ]]; then
         echo "restore test: $m: ok, $6 files, $7 bytes from $5 ($8)"
@@ -1185,11 +1212,25 @@ dump_whole() { # NAME: the dump on standard input is whole, as far as its kind t
     case $1 in
         *.gz)   gzip -t 2>/dev/null ;;
         # pg_dumpall names itself in its first lines and says it is complete in its last
+        pg_dumpall.sql)
+                awk 'NR <= 10 && /^-- PostgreSQL database cluster dump$/ {pg = NR}
+                     /^-- PostgreSQL database cluster dump complete$/ {done = NR}
+                     END {exit !(pg && done > pg && NR - done <= 10)}' ;;
         *.sql)  awk 'NR <= 10 && /^-- PostgreSQL database cluster dump$/ {pg = 1}
                      /^-- PostgreSQL database cluster dump complete$/ {done = NR}
                      END {exit !(NR > 0 && (!pg || (done && NR - done <= 10)))}' ;;
         *)      [[ $(head -c 1 | wc -c) -gt 0 ]] ;;
     esac
+}
+
+# The test: is any of its two parts stored, when no run holds both? 0: one is; 1: neither; 2: a server did not answer
+unpaired() { # MODULE EPOCH
+    local kind rc
+    for kind in frozen bulk; do
+        freshest_of "$1" "$kind" "$2" >/dev/null; rc=$?
+        (( rc == 1 )) || return "$rc"
+    done
+    return 1
 }
 
 restore_test() { # [MODULE]: one module's newest copy restored into a scratch folder, checked, deleted
@@ -1211,7 +1252,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         if LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1; then found=1; break; fi
     done
     if [[ -z $found ]]; then
-        test_note "${list[0]}" failed 0 - - 0 0 - - "no backup server answered"
+        test_note "${list[0]}" failed 0 - - 0 0 - - "no backup server answered" || return 1
         return 2
     fi
     when=$(date +%s%N)
@@ -1220,14 +1261,16 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
             # its database and its files of one run, as a restore takes them (a review, 25 Dec 2026)
             found=$(freshest_run "$m" "$when"); rc=$?
-            if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
+            if (( rc == 2 )); then test_note "$m" failed 0 - - 0 0 - - "the backup server $(silent) did not answer" || return 1; return 2; fi
             if (( rc == 0 )); then
                 SNAP[frozen]="${found%% *} $(cut -d' ' -f2 <<<"$found")"
                 SNAP[bulk]="${found%% *} ${found##* }"
                 break
             fi
-            if freshest_of "$m" frozen "$when" >/dev/null || freshest_of "$m" bulk "$when" >/dev/null; then
-                test_note "$m" failed 0 - - 0 0 - - "no backup holds its database and its files of one run"
+            unpaired "$m" "$when"; rc=$?
+            if (( rc == 2 )); then test_note "$m" failed 0 - - 0 0 - - "the backup server $(silent) did not answer" || return 1; return 2; fi
+            if (( rc == 0 )); then
+                test_note "$m" failed 0 - - 0 0 - - "no backup holds its database and its files of one run" || return 1
                 return 2
             fi
         else
@@ -1235,7 +1278,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
                 [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
                 [[ -n $folders ]] || continue
                 found=$(freshest_of "$m" "$kind" "$when"); rc=$?
-                if (( rc == 2 )); then echo "restore test: the backup server $(silent) did not answer" >&2; return 1; fi
+                if (( rc == 2 )); then test_note "$m" failed 0 - - 0 0 - - "the backup server $(silent) did not answer" || return 1; return 2; fi
                 if (( rc == 0 )); then SNAP[$kind]=$found; fi
             done
             [[ -z ${SNAP[*]:-} ]] || break
@@ -1252,7 +1295,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         server=${server:-$(name "$TARGET")}
         ids+=${ids:+,}$snap
         if ! WANT[$kind]=$(test_size "$snap") || ! t=$(test_time "$snap"); then
-            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "what the copy holds could not be read"
+            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "what the copy holds could not be read" || return 1
             return 2
         fi
         if (( at == 0 || t < at )); then at=$t; fi
@@ -1260,7 +1303,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
     # a folder of its own, root's alone (what an earlier test left went before, test_run)
     if ! TEST_WORK=$(mktemp -d "$TEST_PLACE/kiwi-restore-test.XXXXXX"); then
         TEST_WORK=''
-        test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "no scratch folder could be made in $TEST_PLACE"
+        test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "no scratch folder could be made in $TEST_PLACE" || return 1
         return 2
     fi
     # Room: what is restored, a block for each entry, and the machine's own work keeps a twentieth of
@@ -1289,7 +1332,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         elif [[ $kind == frozen && -n $dumped ]]; then
             test_clean
             test_note "$m" untested "$at" "$ids" "$server" 0 0 - - "no room in $TEST_PLACE to restore its database part" \
-                "($(( (need + (1 << 20) - 1) >> 20 )) MiB needed, $(( (left > 0 ? left : 0) >> 20 )) MiB to spare)"
+                "($(( (need + (1 << 20) - 1) >> 20 )) MiB needed, $(( (left > 0 ? left : 0) >> 20 )) MiB to spare)" || return 1
             return 0
         else
             how="read"
@@ -1318,16 +1361,16 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         # an empty part (a Pastebin nobody used yet; lab, 8 Dec 2026): its copy is as empty as it was,
         # and that shows nothing about a restore: untested, not failed
         test_clean
-        test_note "$m" untested "$at" "$ids" "$server" 0 0 "$how" - "its newest copy holds no files: the part had none when it was backed up"
+        test_note "$m" untested "$at" "$ids" "$server" 0 0 "$how" - "its newest copy holds no files: the part had none when it was backed up" || return 1
         return 0
     fi
     [[ -n $why ]] || (( files > 0 )) || why="its newest copy holds no files"
     test_clean
     if [[ -n $why ]]; then
-        test_note "$m" failed "$at" "$ids" "$server" "$files" "$bytes" "$how" - "$why"
+        test_note "$m" failed "$at" "$ids" "$server" "$files" "$bytes" "$how" - "$why" || return 1
         return 2
     fi
-    test_note "$m" ok "$at" "$ids" "$server" "$files" "$bytes" "$how" "$dump"
+    test_note "$m" ok "$at" "$ids" "$server" "$files" "$bytes" "$how" "$dump" || return 1
 }
 
 test_run() { # [MODULE]: a restore test, holding lock 9 from start to end

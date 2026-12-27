@@ -216,18 +216,18 @@ bring_back() { # NAME...
     # one that is here (and the nightly copy, which waits for this lock, would not delete what it lacks)
     local n rc=0
     for n; do
-        [[ $n =~ ^[A-Za-z0-9._-]+$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
+        [[ $n =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "$n: not a name of a repository"; rc=1; continue; }
         if [[ -n $(ls -A "$data/$n" 2>/dev/null) ]]; then echo "$n: here already, left as it is"; continue; fi
         if [[ " ${halved[*]} " == *" $n "* ]]; then echo "$n: part of it is in .gone, and it could not be put back now: tried again next time"; rc=1; continue; fi
         echo "$n: from the copy"
         rm -rf "$data/.$n.incoming"
         if mkdir -p "$data/.$n.incoming" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                copy "kiwi:$n" /back --transfers 4 "${ca[@]}"; then
+                copy "kiwi:$n" /back --transfers 4 "${ca[@]}" && [[ -s $data/.$n.incoming/config ]] && sync -f "$data/.$n.incoming"; then
             rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
             if [[ -e $data/$n ]]; then
                 echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming)"; rc=1
             else
-                mv "$data/.$n.incoming" "$data/$n" || { echo "$n: did not come back"; rc=1; }
+                { mv -T "$data/.$n.incoming" "$data/$n" && sync "$data"; } || { echo "$n: did not come back"; rc=1; }
             fi
         else
             echo "$n: did not come back"; rc=1
@@ -255,7 +255,10 @@ case "${1:-}" in
              exec 8>"$lock"; flock 8
              end_moves
              names=("${@:2}")
-             if (( ${#names[@]} == 0 )); then mapfile -t names < <(rclone lsf --dirs-only kiwi: | sed 's|/$||; /^\./d'); fi
+             if (( ${#names[@]} == 0 )); then
+                 there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read"; exit 1; }
+                 mapfile -t names < <(sed 's|/$||; /^$/d; /^\./d' <<< "$there")
+             fi
              (( ${#names[@]} )) || { echo "the copy holds nothing"; exit 1; }
              bring_back "${names[@]}"; exit $? ;;
     first)   # a machine lost with its store: installed anew, the store is empty and the copy holds every backup. Nobody
@@ -273,25 +276,31 @@ case "${1:-}" in
                  rclone mkdir kiwi: || true
                  there=$(rclone lsf --dirs-only kiwi:) || { echo "what the copy at the other place holds could not be read: tried again in ten minutes"; exit 1; }
                  mapfile -t names < <(sed 's|/$||; /^$/d; /^\./d' <<< "$there")
-                 (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && mv "$pending.new" "$pending"; } || exit 1
+                 (( ${#names[@]} == 0 )) || { printf '%s\n' "${names[@]}" > "$pending.new" && sync "$pending.new" && mv "$pending.new" "$pending" && sync "$dir"; } || exit 1
              fi
              if (( ${#names[@]} )); then
                  echo "this store is new, and the copy at the other place holds ${names[*]}: they come back"
                  bring_back "${names[@]}" || exit 1
                  echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
-                 : > "$dir/offsite-first"; rm -f "$pending"
+                 { : > "$dir/offsite-first" && sync "$dir"; } || exit 1
+                 rm -f "$pending"
                  flock -u 8
                  systemctl start --no-block "$own" 2>/dev/null || true
              fi
              : > "$dir/offsite-first"
              exit 0 ;;
-    forget)  [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ ]] || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
+    forget)  [[ ${2:-} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo "usage: backup-offsite.sh forget NAME"; exit 2; }
              [[ -e $data/$2 ]] && { echo "$2 is in this store: it stays in the copy"; exit 1; }
              exec 8>"$lock"; flock 8
              end_moves
              [[ " ${halved[*]} " != *" $2 "* ]] || { echo "$2: part of it is in .gone, and it could not be put back now: try again later"; exit 1; }
              rclone purge "kiwi:$2"; exit $? ;;
-    fewer)   [[ ${2:-} =~ ^[A-Za-z0-9._-]+$ && -f $data/${2:-}/config ]] || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
+    fewer)   [[ ${2:-} =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -f $data/${2:-}/config ]] || { echo "usage: backup-offsite.sh fewer NAME"; exit 2; }
+             # a prune (kiwi-server prune) shrinks this one repository, and says so: never a word for another one of that name
+             # (a new history here) to take the copy's place. That one only a person's fewer allows
+             if [[ ${KIWI_PRUNED:-} == 1 ]]; then
+                 sum=$(sha256sum < "$data/$2/config" | cut -d' ' -f1) && [[ -n $sum ]] && echo "$2 $sum" >> "$dir/offsite-fewer"; exit $?
+             fi
              echo "$2" >> "$dir/offsite-fewer"; sed -i "/^${2//./\\.}\$/d" "$dir/offsite-shrunk" 2>/dev/null
              echo "$2: the next copy takes over what this store has; what it deletes there is kept for $keep days"; exit 0 ;;
 {% endraw %}
@@ -490,7 +499,8 @@ if there=$(rclone lsf --dirs-only kiwi:); then
             grep -qxF -- "$n" "$dir/offsite-fewer" 2>/dev/null; fewer=$?
             same "$n"
             case $? in
-            0)  (( fewer == 0 )) || { lost "$n"; case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac; } ;;
+            0)  (( fewer == 0 )) || grep -qxF -- "$n $(sha256sum < "$data/$n/config" | cut -d' ' -f1)" "$dir/offsite-fewer" 2>/dev/null ||
+                    { lost "$n"; case $? in 0) shrunk+=("$n") ;; 2) unread+=("$n") ;; esac; } ;;
             1)  # on purpose: the copy's own whole into .gone, its config and keys too, before anything of the new one goes there
                 # (a folder of its own: two of one day mixed there would be none)
                 to=.gone/$(date -u +%F)/$n.$(date -u +%H%M%S)

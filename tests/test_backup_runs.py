@@ -23,7 +23,8 @@ from test_render import SH3  # noqa: E402
 # wants to go wrong lies in $FAKE/fail: "down SERVER", "backup TAG", "partial TAG TEXT", "restore TAG", "pause CONTAINER",
 # "stop SERVICE", "kill TAG" (the script is killed in the middle of that restore), "hiccup" (one listing gets no answer),
 # "set CONTAINER" (no secret can be set in it), "kill-set CONTAINER" (the script is killed right after one was), "looks N" (the
-# server says N times what a snapshot holds, then no more), "ls" (it does not list what a snapshot holds)
+# server says N times what a snapshot holds, then no more), "ls" (it does not list what a snapshot holds), "mask" (no unit can be
+# masked), "sync -f" (a file system cannot be written to the disk; `sync`, below)
 FAKE = r'''#!/usr/bin/env python3
 import json, os, shutil, sys, time
 F = os.environ["FAKE"]
@@ -48,6 +49,7 @@ if me == "systemctl":
     if verb == "is-active":
         s = state(units[0][:-8]); print("active" if s != "stopped" else "inactive"); sys.exit(s == "stopped")
     log("systemctl", *a)
+    if verb == "mask" and fails("mask"): sys.exit("Failed to mask unit: Access denied")
     for u in units:
         n = u[:-8] if u.endswith(".service") else u
         masked = os.path.exists(F + "/masked-" + n)
@@ -178,6 +180,9 @@ class BackupRuns(unittest.TestCase):
             with open(p, "w") as f:
                 f.write(FAKE)
             os.chmod(p, 0o755)
+        with open(os.path.join(self.fake, "bin", "sync"), "w") as f:      # (what is written to the disk, and in which order)
+            f.write('#!/bin/bash\necho "sync $*" >> "$FAKE/log"\n! grep -qxF -- "sync ${1:-}" "$FAKE/fail" 2>/dev/null\n')
+        os.chmod(os.path.join(self.fake, "bin", "sync"), 0o755)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -849,6 +854,123 @@ class BackupRuns(unittest.TestCase):
         self.assertFalse(self.mark("not-back/paperless"))
 
     # ---- service secrets that are newer than the backup ----------------------------------------
+    # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
+    def test_a_server_that_does_not_answer_is_no_new_history(self):
+        """Rebuilt while its backup server did not answer, and the network had no word of its backups: the first run called
+        it a new machine (own-history), and once the server answered its empty apps were the newest backups."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("down one.home")
+        self.assertNotEqual(self.service(), 0, self.said)
+        self.assertFalse(self.mark("own-history"), self.said)
+        self.assertIn("did not say what it holds", self.said)
+        self.wrong()
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual((self.read("FROZEN", "vault"), self.read("BULK", "paperless")), ("monday", "monday"), self.said)
+
+    def test_restore_all_by_hand_leaves_what_came_another_way(self):
+        """kiwi-server's Restore all names the apps: the machine keeps one whose data came another way and is newer (not_over:
+        the control node's network data), as its own restore after a rebuild does."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.put("tuesday")
+        newer = os.path.join(self.tmp, "network-data")
+        with open(newer, "w"):
+            pass
+        with open(self.script) as f:
+            script = f.read()
+        self.assertIn('NOT_OVER[vault]=""', script)
+        with open(self.script, "w") as f:
+            f.write(script.replace('NOT_OVER[vault]=""', 'NOT_OVER[vault]="%s"' % newer))
+        self.env["KIWI_RESTORE_ALL"] = "1"
+        self.assertEqual(self.run_it("restore", "vault", "paperless"), 0, self.said)
+        self.assertIn("vault is left as it is", self.said)
+        self.assertEqual((self.read("FROZEN", "vault"), self.read("FROZEN", "paperless")), ("tuesday", "monday"))
+        del self.env["KIWI_RESTORE_ALL"]
+        self.assertEqual(self.run_it("restore", "vault"), 0, self.said)        # by its name it is restored
+        self.assertEqual(self.read("FROZEN", "vault"), "monday")
+
+    def test_only_a_whole_cluster_dump_is_whole(self):
+        self.machine()
+        with open(self.script) as f:
+            func = re.search(r"^dump_whole\(\) \{.*?^\}$", f.read(), re.S | re.M).group(0)
+        head, end = "-- PostgreSQL database cluster dump\n", "-- PostgreSQL database cluster dump complete\n"
+
+        def whole(name, text):
+            return subprocess.run(["bash", "-c", func + '\ndump_whole "$1"', "x", name], input=text, text=True).returncode
+        for text in ("an error, not a dump\n", head + "SET x;\n", end, end + head):
+            self.assertEqual(whole("pg_dumpall.sql", text), 1, text)
+        self.assertEqual(whole("pg_dumpall.sql", head + "SET x;\n" + end), 0)
+        self.assertEqual(whole("other.sql", "SELECT 1;\n"), 0)                 # (another kind of dump: as before)
+
+    def test_a_second_try_whose_units_cannot_be_masked_keeps_the_mark_of_the_first(self):
+        """The mark of the first try went with the failed mask: its app, with half of its data, could start."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertTrue(self.mark("not-back/paperless"))
+        self.wrong("mask")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertTrue(self.mark("not-back/paperless"), self.said)
+        self.assertEqual(self.run_it("backup"), 1, self.said)                   # and its half is still not stored
+
+    def test_the_mark_and_what_came_back_reach_the_disk_in_turn(self):
+        """The mark's name before the first file is put back; what came back before the mark goes, and the mark gone before the
+        app starts: a power cut leaves neither an app unmarked on half of its data nor a mark over new work."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        os.remove(os.path.join(self.fake, "log"))
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        d = os.path.join(self.docker, "kiwi", "backup")
+        log = self.log()
+        marked = log.index("sync %s/not-back %s" % (d, d))
+        put = [i for i, x in enumerate(log) if x.startswith("restored paperless")]
+        flushed = [i for i, x in enumerate(log) if x.startswith("sync -f ")]
+        up = log.index("sync %s/not-back" % d)
+        started = min(i for i, x in enumerate(log) if x.startswith("started "))
+        self.assertTrue(put and flushed, log)
+        self.assertLess(marked, min(put))
+        self.assertLess(max(put), max(flushed))                 # (each part on the disk after it was put back)
+        self.assertLess(max(flushed), up)
+        self.assertLess(up, started)
+
+    def test_what_cannot_be_written_to_the_disk_stays_down(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.wrong("sync -f")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertIn("could not be written to the disk", self.said)
+        self.assertTrue(self.mark("not-back/paperless"))
+        up = [x.split()[1] for x in self.log() if x.startswith("started ")]
+        self.assertEqual([s for s in self.parts["SERVICES", "paperless"] if s in up], [])
+
+    def last_weeks_results(self):
+        p = os.path.join(self.docker, "kiwi", "backup", "restore-test")
+        with open(p, "w") as f:                                 # (last week's: both passed)
+            f.write("1 vault ok 0 1 a server 1 1 restored -\n1 paperless ok 0 1 a,b server 1 1 restored whole\n")
+        return p
+
+    def test_a_server_that_does_not_answer_during_the_test_is_written_down(self):
+        """It said so and left last week's pass standing: the report saw a tested backup."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        p = self.last_weeks_results()
+        self.wrong("hiccup")
+        self.assertEqual(self.run_it("restore-test"), 2, self.said)
+        with open(p) as f:
+            self.assertEqual(len([x for x in f.read().splitlines() if " failed " in x and "did not answer" in x]), 1, self.said)
+
+    def test_a_test_result_that_cannot_be_written_fails_the_test(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        os.makedirs(self.last_weeks_results() + ".new")                      # (nothing can be written there: a full disk, say)
+        self.wrong("down one.home")
+        self.assertEqual(self.run_it("restore-test"), 1, self.said)
+        self.assertIn("could not be written", self.said)
+
     def given(self, n, known=True, **more):
         """The machine with service secrets number n, as an apply brings them: with those from before, when the network knows them."""
         self.older = {k: ["%s-%d" % (w, x) for x in range(n - 1, 0, -1)] for k, w in (("db_password", "db"), ("admin_password", "admin"))
