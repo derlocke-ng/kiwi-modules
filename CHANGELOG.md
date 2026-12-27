@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.238.1 — 0.238.1: a master opens nothing towards its exit tunnel
+
+- Hardening: a master's VPN client opens nothing towards its exit tunnel. What lets the members in through a node's tunnel (80 and 443, their redirect to the reverse proxy) was written on a master too; a master's sites answer in the VPN server's network namespace. What an administrator names by hand stays.
+
 ## 0.238.0 — 0.238.0: mesh lets an install over the VPN be set up
 
 - **Mesh (mesh 0.10.2): a machine installed over the VPN is set up through its one-time tunnel again.** The rule that keeps the VPN's addresses off other cards lets in SSH to that tunnel's own address, until the setup's end.
