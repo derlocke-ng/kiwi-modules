@@ -518,6 +518,16 @@ class TestNetbootServer(unittest.TestCase):
         self.assertEqual(got, [(False, False)])
         self.assertEqual(os.listdir(self.nb.machines_dir()), [])
 
+    def test_what_a_cut_off_removal_left_goes_at_the_next_look(self):
+        """A power cut while a machine's folder went: what is left of it holds secrets, and has no MAC as its name any more."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        with mock.patch.object(self.nb.shutil, "rmtree"):
+            self.nb.clear(MAC)
+        left = os.listdir(self.nb.machines_dir())
+        self.assertEqual((len(left), MAC in left), (1, False))
+        self.nb.tidy({})
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
+
     def test_a_machines_folder_goes_also_when_nothing_new_can_be_made(self):
         """With the memory of the boot server full no folder can be made: the old one goes all the same."""
         self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())

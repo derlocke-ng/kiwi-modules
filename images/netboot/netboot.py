@@ -505,6 +505,15 @@ def clear(mac):
     shutil.rmtree(aside, ignore_errors=True)
 
 
+def tidy(now):
+    """What waits no more (`now`: the MACs that do) goes with its secrets, and what a removal that was cut off left."""
+    for m in os.listdir(machines_dir()):
+        if MAC.match(m) and m not in now:
+            drop(m, "expired")
+        elif ".gone." in m:
+            shutil.rmtree(os.path.join(machines_dir(), m), ignore_errors=True)
+
+
 def drop(mac, why="dropped", detail=""):
     mac = norm_mac(mac)
     piece = read_piece(mac, now=0) or {}
@@ -771,11 +780,7 @@ def serve(interface="", port=8067, https_port=8443, dhcp="proxy", hosts_dir=""):
     proc, macs = None, None
     while not stop:
         now = {m: p.get("loader") or "" for m, p in waiting().items()}
-        for m in os.listdir(machines_dir()):        # past their time: their secrets go
-            if MAC.match(m) and m not in now:
-                drop(m, "expired")
-            elif ".gone." in m:                     # (one cut off while its folder went)
-                shutil.rmtree(os.path.join(machines_dir(), m), ignore_errors=True)
+        tidy(now)
         if dhcp != "proxy" and now != macs and hosts_dir:
             os.makedirs(hosts_dir, exist_ok=True)
             p, tmp = os.path.join(hosts_dir, "kiwi-netboot"), os.path.join(hosts_dir, ".kiwi-netboot.new")
