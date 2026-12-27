@@ -7,9 +7,10 @@
 # a smaller MSS.
 iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --set-mss {{ wg_mtu | int - 40 }}
 {% endif %}
-{# a node off the VPN (vpn: false) with a commercial VPN as its exit: its tunnel is the provider's,
-   nobody of the network comes in through it, so none of the mesh's ways in are opened there #}
-{% set mesh_here = node_type == 'master' or mesh_via %}
+{# a node off the VPN (vpn: false) with a commercial VPN as its exit, and one whose VPN is the mesh app's with
+   another VPN's client beside it: that tunnel is the provider's, nobody of the network comes in through it, so none
+   of the mesh's ways in are opened there. docker-compose.yml.j2 asks the same for gluetun's own firewall #}
+{% set mesh_here = node_type == 'master' or (mesh_via and 'mesh' not in modules) %}
 {% set mesh_ssh_on = mesh_ssh and node_type != 'master' and mesh_here %}
 {% set dnat = mesh_here and (enable_vpn_dnat or extra_dnat_rules or module_rules or mesh_ssh_on) %}
 # forwarding (gluetun's policy is DROP): no hairpin on eth0; replies to what went out;
