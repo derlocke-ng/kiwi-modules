@@ -7,9 +7,9 @@
 set -u
 conf=${KIWI_SWITCH_CONF:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/wg0.conf}
 state=${KIWI_SWITCH_STATE:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/master-switch.state}
-ping_to={{ standby_ping | default('', true) }}
+ping_to={{ standby_ping | default('', true) | shquote }}
 # each: address:wireguard port:ssh port, the master first
-endpoints=({% for e in standby_endpoints %}{{ e }} {% endfor %})
+endpoints=({% for e in standby_endpoints %}{{ e | shquote }} {% endfor %})
 DOWN=6 BACK=20 EVERY=${KIWI_SWITCH_EVERY:-30}      # checks: 3 minutes down, 10 minutes back
 tunnel_up() {
     {{ 'docker' if runtime == 'docker' else 'podman' }} exec {{ container_prefix }}-vpn-client ping -c 1 -W 3 "$ping_to" >/dev/null 2>&1

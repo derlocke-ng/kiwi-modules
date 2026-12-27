@@ -129,6 +129,25 @@ loose() {   # INTERFACE: what comes from an address the machine reaches another 
     # come through a master while this machine reaches it directly, and one address is reached through either master
     { echo 2 > "$conf4/$1/rp_filter"; } 2>/dev/null || true
 }
+pc_rule() {     # (the ones from before)
+    local x; for x in 153 154 155; do for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "$x" 2>/dev/null || break; done; done
+}
+pc_clean() {    # the PCs' rules, sets and routes. A watch may have died before its own end, or the machine is no gateway any more
+    nft delete table inet kiwi_mesh_pc 2>/dev/null || true
+    nft flush set inet kiwi_mesh pcs 2>/dev/null || true
+    nft flush set inet kiwi_mesh back 2>/dev/null || true
+    iptables -w 5 -t mangle -D PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null || true
+    iptables -w 5 -t mangle -F KIWI_HOME 2>/dev/null || true
+    iptables -w 5 -t mangle -X KIWI_HOME 2>/dev/null || true
+    pc_rule
+    ip route flush table "${WAY[pc]}" 2>/dev/null || true
+}
+# `clean`: kn-mesh-watch.service's stop. A watch begins with it too
+if [ "${1:-}" = clean ] || [ "${1:-}" = watch ]; then
+    ip link delete "$SITE" 2>/dev/null || true
+    pc_clean
+    [ "$1" != clean ] || exit 0
+fi
 if [ "${1:-}" = watch ]; then
     # kn-mesh-watch.service. Every second a packet to each master and to each neighbour:
     # - A master that did not answer twice loses the VPN subnet's route while the other one answers, and has it back
@@ -495,9 +514,6 @@ N
         ip link delete "$SITE" 2>/dev/null || true; rm -f "$state"; pc_none
         n_line=(); n_pub=(); n_vpn=(); n_miss=(); n_direct=(); n_pc=(); n_rx=(); n_heard=(); n_from=(); n_full=(); n_lan=()
     }
-    pc_rule() {     # (the ones from before)
-        local x; for x in 153 154 155; do for _ in 1 2 3 4 5 6 7 8; do ip rule del pref "$x" 2>/dev/null || break; done; done
-    }
     home_rules() {  # what the PCs' groups may reach, from the file's lines `-A ...` (kiwi-server took them from the master's own
         # groups.rules): in a chain of its own, before this machine's address is given to a container. 1: not set, no PC then
         local rules
@@ -550,17 +566,10 @@ $( [ -z "$x" ] || echo "add element inet kiwi_mesh_pc dns { $x }")" || return 0
         case $dns_said-$x in none-|*-"$DNS_AT") ;; *) echo "mesh: the DNS server here does not answer: a phone at home asks a master's" ;; esac
         dns_said=$x
     }
-    pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went with it: ExecStopPost)
+    pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went at its start)
         [ -n "$pc_on" ] || return 0
         pc_on=''; pc_said=none; dns_said=none; home_had=''
-        nft delete table inet kiwi_mesh_pc 2>/dev/null || true
-        if [ -n "$CARRIES" ]; then
-            gate_set pcs '' || true; gate_set back '' || true
-            iptables -w 5 -t mangle -D PREROUTING -i "$SITE" -j KIWI_HOME 2>/dev/null || true
-            iptables -w 5 -t mangle -F KIWI_HOME 2>/dev/null || true
-        fi
-        pc_rule
-        ip route flush table "${WAY[pc]}" 2>/dev/null || true
+        pc_clean
     }
     pc_table() {    # the PCs' own table: which PCs there are (pcs: peers here; from: they come from the site's gateway node), and which were
         # heard on kiwi-mesh-site last (here). What this machine, its containers and its LAN send to one of those leaves there. One
@@ -817,7 +826,7 @@ N
     names_back                      # (what a watch before this one left)
     # (the network had a standby master, and what came from it was dropped: it may be the master now)
     [ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true
-    site_down                       # (its interface too: the peers and routes are made anew from the file)
+    rm -f "$state"                  # the peers and routes are made anew from the file (its interface went at the start)
     trap 'names_back; site_down; rm -f "$q"; rm -rf "${looks:?}"' EXIT; trap 'exit 0' TERM INT
     tick=0; can=''; pcs_count=1
     while :; do
@@ -1085,7 +1094,7 @@ if command -v wg >/dev/null 2>&1; then
 fi
 # Nothing with an address of the VPN as its source comes in on another card. The access rules decide by the VPN address,
 # and on the LAN the machines are peers by WireGuard: whoever sends there as one of them, without the key, is dropped
-# before anything looks at the packet. (kn-mesh.service takes the table away when it stops.) Without it the watch makes
+# before anything looks at the packet. (It stays while the interfaces are there: kn-mesh.service's Gone.) Without it the watch makes
 # no direct connection.
 # One way in besides: a machine installed over the VPN (kiwi-server's install.over_vpn) is set up through its one-time
 # tunnel, kiwi-join, over SSH from the control node's address on the VPN, until it answers at its own. What comes in there
