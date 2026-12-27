@@ -340,6 +340,63 @@ class TestRender(unittest.TestCase):
         self.assertIn("-A KIWI_RELAY -s 203.0.113.9 ", calls)                    # and the home's name's
         self.assertEqual(calls.count("-A KIWI_RELAY"), 2)
 
+    def test_the_relay_gate_says_once_that_it_takes_no_ipv6_endpoint(self):
+        """The Tang servers' gate is an IPv4 chain: a peer that dials over IPv6 never goes into it, and the gate says so once."""
+        hub = json.loads(json.dumps(MACHINES["hub1"]))
+        hub["master"]["modules"] = hub["master"]["modules"] + ["tang"]
+        hub["master"]["tang"] = {"rings": {"away": "7501"}}
+        hub["master"]["vpn-server"] = dict(hub["master"]["vpn-server"], local_rings={"away": "7501"})
+        out = self.render("hub-away-v6", hub)
+        start = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "start.sh" and "vpn-server" in d][0]
+        with open(start) as f:
+            script = f.read()
+        gate = script[script.index("named() {"):script.index("relay_gate\n[ -e /run/kiwi-relay.pid ]")]
+        bin_ = os.path.join(self.tmp, "gatebin6")
+        os.makedirs(bin_)
+        for name, body in (("wg", "echo 'peerkey\t198.51.100.7:51820'; echo 'six\t[2001:db8::7]:51820'; echo 'other\t(none)'"),
+                           ("getent", "exit 2"), ("iptables", "echo \"$@\" >> %s/calls6" % self.tmp)):
+            with open(os.path.join(bin_, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body)
+            os.chmod(os.path.join(bin_, name), 0o755)
+        r = subprocess.run(["bash", "-c", gate + "\nrelay_gate; relay_gate"], capture_output=True, text=True, check=True,
+                           env=dict(os.environ, PATH=bin_ + os.pathsep + os.environ["PATH"]))
+        with open(os.path.join(self.tmp, "calls6")) as f:
+            calls = f.read()
+        self.assertEqual(calls.count("-A KIWI_RELAY -s 198.51.100.7 "), 2)       # the IPv4 peer, at each look
+        self.assertEqual(calls.count("-A KIWI_RELAY"), 2)
+        self.assertNotIn("2001:db8", calls)
+        self.assertEqual(len(r.stderr.splitlines()), 1, r.stderr)
+        self.assertIn("IPv6", r.stderr)
+
+    def test_a_standby_master_at_an_ipv6_address(self):
+        """kiwi-server writes an IPv6 master as [2001:db8::1]:51820:22: the way back to it probes that address at its SSH port."""
+        ends = ["[2001:db8::9]:51820:41022", "192.168.2.70:51820:41022"]
+        node = json.loads(json.dumps(MACHINES["min"]))
+        node["node"]["vpn-client"] = dict(node["node"].get("vpn-client") or {}, standby_endpoints=ends, standby_ping="10.8.0.1")
+        out = self.render("min-standby6", node)
+        script = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "master-switch.sh"][0]
+        with open(script) as f:
+            lines = [x for x in f.read().splitlines() if "first=${endpoints[0]}" in x or x.strip().startswith("addr=${first")]
+        for first, want in ((ends[0], "2001:db8::9 41022"), (ends[1], "192.168.2.70 41022")):
+            r = subprocess.run(["bash", "-c", "endpoints=(%s)\n%s\necho \"$addr $ssh\"" % (first, "\n".join(lines))],
+                               capture_output=True, text=True, check=True)
+            self.assertEqual(r.stdout.strip(), want)
+
+    def test_the_mesh_app_takes_a_master_at_an_ipv6_address(self):
+        """The same list for the mesh app is valid, and its probe of the first master gets the address without brackets."""
+        out = self.render("stand6", self._mesh_node("stand6", standby_endpoints=["[2001:db8::1]:51820:22", "203.0.113.9:51820:22"]))
+        text = read(out, "kiwi/mesh.sh")
+        probe = text[text.index("    machine_answers()"):text.index("    move_to()")]
+        first = [x for x in text.splitlines() if x.strip().startswith("local addr=${first")]
+        self.assertEqual(len(first), 1)
+        p = os.path.join(self.tmp, "probe6")
+        r = subprocess.run(["bash", "-c", text[text.index("numbered()"):text.index("answers_of()")] +
+                            'timeout() { echo "${@: -2}" > "$P"; echo SSH-; }\n' + probe + "\nf() { first='[2001:db8::1]:51820:22'\n" + first[0] +
+                            '\necho "$addr"; machine_answers "$addr" "${first##*:}" && echo answers; }; f'],
+                           capture_output=True, text=True, env=dict(os.environ, P=p))
+        self.assertEqual(r.stdout.splitlines(), ["[2001:db8::1]", "answers"], r.stderr)
+        self.assertEqual(read(self.tmp, "probe6"), "2001:db8::1 22\n")         # (what /dev/tcp gets: the address without brackets)
+
     def test_a_node_whose_master_is_named_reads_the_resolved_config(self):
         """gluetun takes only an address for the master. Where the client config names it (a dynamic DNS
         name), kiwi-stack resolves the name on the machine and writes wg0.resolved.conf: the VPN client
