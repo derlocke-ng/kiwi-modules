@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.242.0 — Accounts made as asked, Tor's check
+
+- **Accounts 1.10.2, public accounts 1.0.2**: a new account is made as it was asked for, or not at all: a disabled one is never enabled for a moment, and one that could not be finished is taken away again.
+- **Tor 1.2.3**: the health check asks the address and port of `tor.socks_bind`. With another port than 9050 the app counted as unhealthy, and each update went back to the earlier image.
+- **Backup server 1.7.2**: a backup client whose name starts with a dot is refused where an offsite copy is set, because the nightly copy leaves such names out.
+
 ## 0.241.0 — Web server hardening
 
 - **Web server (reverse-proxy)**: one site's name can no longer keep the others from starting: names are checked before they are written into the configuration, and names up to 253 characters fit.
