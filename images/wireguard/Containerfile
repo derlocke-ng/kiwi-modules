@@ -1,0 +1,6 @@
+# The master runs the scripts mounted at /etc/wireguard. The kernel supplies WireGuard.
+FROM docker.io/library/alpine:3.22
+RUN apk add --no-cache wireguard-tools bash iproute2 iptables iptables-legacy iputils-ping flock coreutils gawk grep musl-utils \
+    && mkdir -p /etc/iproute2 && cp /usr/share/iproute2/rt_tables /etc/iproute2/
+LABEL org.opencontainers.image.source=https://github.com/derlocke-ng/kiwi-modules
+COPY --chmod=755 kiwi-iptables /usr/local/bin/

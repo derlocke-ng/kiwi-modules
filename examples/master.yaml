@@ -1,6 +1,9 @@
-# A kiwi-master: WireGuard entry point (wg-easy) whose default route is the
+# A kiwi-master: WireGuard entry point whose default route is the
 # VPN client (gluetun — Mullvad or any provider: the double hop), Pi-hole DNS
 # and a Tor SOCKS proxy for the mesh.
+# Make secrets/seed with 32 random bytes and back it up. Keep the server's wg0.conf in
+# secrets/gate.conf, with PostUp = bash /etc/wireguard/start.sh in [Interface].
+# The VPN client needs your provider's key.
 name: gate
 domain: home
 target: debian
@@ -14,6 +17,7 @@ master:
     wireguard_addresses: 10.66.1.2/32
     server_countries: Germany
   vpn-server:
+    server_config: secrets/gate.conf
     wg_host: vpn.example.org     # what the clients connect to
   reverse-proxy:
     tls_fullchain: secrets/gate-fullchain.pem

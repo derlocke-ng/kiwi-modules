@@ -33,6 +33,7 @@ jobs:
           printf -- '-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n' > ex/ca.pem
           for f in sh3-fullchain sh3-privkey gate-fullchain gate-privkey; do echo x > ex/secrets/$f.pem; done
           printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.25/24\n[Peer]\nPublicKey = y\nEndpoint = e:1\nAllowedIPs = 0.0.0.0/0\n' > ex/secrets/sh3.home.conf
+          printf '[Interface]\nPrivateKey = x\nAddress = 10.8.0.1/24\nListenPort = 51820\nPostUp = bash /etc/wireguard/start.sh\n' > ex/secrets/gate.conf
           $HOME/km/bin/kiwi-modules render ex/sh3.yaml -o ex/sh3.bundle
           $HOME/km/bin/kiwi-modules render ex/master.yaml -o ex/gate.bundle
           test -f ex/sh3.bundle/stack.sh && test -f ex/gate.bundle/quadlets/kiwi-stack.target

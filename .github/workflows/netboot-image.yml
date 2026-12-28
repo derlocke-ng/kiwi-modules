@@ -16,7 +16,7 @@ permissions:
   packages: write
 
 env:
-  TAG: 1-kiwi3
+  TAG: 1-kiwi5
 
 jobs:
   image:

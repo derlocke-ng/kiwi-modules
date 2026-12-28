@@ -36,8 +36,14 @@ until_ok() {    # SECONDS COMMAND...: how long until the command succeeds, or "n
         sleep 0.3
     done
 }
+ends() {    # NAMESPACE WORDS [SIGNAL]: the programs there with these words in their command line. ($! after `at ... &` is the shell around the
+    # program: a signal to it leaves the program running, and the DNS server that "stopped" went on answering)
+    local p; for p in $(ip netns pids "$1"); do case $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null) in *"$2"*) kill "-${3:-TERM}" "$p" 2>/dev/null ;; esac; done
+}
 # the VPN server's image has busybox; without one here, a stand-in for `busybox nc -lk -p PORT -s ADDRESS -e COMMAND...`
-if [[ $(busybox nc --help 2>&1) == *'-e PROG'* ]]; then echo "nc: busybox"
+# Debian's has -e too but takes -ll to listen again and has no -s.
+help=$(busybox nc --help 2>&1)
+if [[ $help == *'-e PROG'* && $help == *'-k'* && $help == *'-s '* ]]; then echo "nc: busybox"
 else mkdir -p "$W/bin"; PATH=$W/bin:$PATH; cat > "$W/bin/busybox" <<'P'
 #!/usr/bin/env python3
 import socket, subprocess, sys
@@ -93,7 +99,6 @@ master:
   docker_dir: $W/$m/out
   mesh_subnet: 10.8.0.0/16
   vpn-server:
-    wg_easy: false
     wg_host: ${PUB[$m]}
     server_ip: ${AT[$m]}
     phones_subnet: "$([ "$m" = b ] && echo 10.9.0.0/16)"
@@ -253,7 +258,6 @@ boot() {    # NAME: systemd-networkd with the files it has, kn-mesh.service, the
     [ "${NETD:-yes}" = no ] || run "$1" networkctl reload
     run "$1" bash "$W/$1/out/kiwi/mesh.sh" > "$W/$1/mesh.log" 2>&1 || no "$1: mesh.sh failed: $(tail -n 2 "$W/$1/mesh.log")"
     run "$1" bash "$W/$1/out/kiwi/mesh.sh" watch >> "$W/$1/watch.log" 2>&1 &
-    echo $! > "$W/$1/watch.pid"
 }
 sign() {        # MASTER PC UNTIL NODES [KEY-OF]: the signature, as the control node makes it (another implementation than home.sh's)
     python3 -c 'import hashlib, hmac, sys
@@ -450,8 +454,43 @@ lan=$(at g ip -4 -o addr show dev lan | awk '{print $4; exit}'); lan=${lan%/*}
 # (the PC sends them into its tunnel: it is on that LAN itself, where they would go past the node's rules)
 ips=$(at p wg show vpn-a allowed-ips | awk -v k="${P[g]}" '$1 == k {$1 = ""; gsub(/ /, ","); print substr($0, 2)}')
 at p wg set vpn-a peer "${P[g]}" allowed-ips "$ips,${lan%.*}.0/24"
-at t python3 "$W/udp.py" out - - "$lan"; at p python3 "$W/udp.py" out vpn-a "${VPN[p]}" "$lan" "${lan%.*}.255" "${VPN[g]}"; sleep 1; kill $U 2>/dev/null
+at t python3 "$W/udp.py" out - - "$lan"; at p python3 "$W/udp.py" out vpn-a "${VPN[p]}" "$lan" "${lan%.*}.255" "${VPN[g]}"; sleep 1; ends g udp.py; wait $U 2>/dev/null
 is "$(tr '\n' ' ' < "$W/udp.seen")" "-:$lan " "UDP to the node's LAN address, its broadcast and its VPN address: the television's alone arrives"
+echo "== 6b the gateway node's watch is killed, and its interface does not go"
+printf '#!/bin/bash\n[ "$*" != "link delete kiwi-mesh-site" ] || [ ! -e "%s/stays" ] || exit 2\n[ ! -e "%s/norule" ] || case $* in "rule add "*) exit 2 ;; esac\nexec %s "$@"\n' "$W" "$W" "$(command -v ip)" > "$W/bin/ip"
+printf '#!/bin/bash\n[ ! -e "%s/keeps" ] || case $* in *" remove") exit 1 ;; esac\nexec %s "$@"\n' "$W" "$(command -v wg)" > "$W/bin/wg"
+printf '#!/bin/bash\n[ "$*" = "-f -" ] || exec %s "$@"\nx=$(cat); [ ! -e "%s/nosets" ] || case $x in *"flush set inet kiwi_mesh_pc pcs"*) exit 1 ;; esac\nexec %s -f - <<<"$x"\n' \
+    "$(command -v nft)" "$W" "$(command -v nft)" > "$W/bin/nft"; chmod 0755 "$W/bin/ip" "$W/bin/wg" "$W/bin/nft"
+stopped() {     # what its unit does once the watch ended, however it ended
+    local c; while read -r c; do run g bash -c "$c" < /dev/null > /dev/null 2>&1; done < <(sed -n 's/^ExecStopPost=-//p' "$W/g/out/host-units/kn-mesh-watch.service" | sed 's/\$\$/$/g')
+}
+stands() { echo "$(at g iptables-nft -t mangle -S PREROUTING | grep -c KIWI_HOME) $(at g nft list tables | grep -c 'inet kiwi_mesh_pc$') $(at g ip rule | grep -cE '^15[345]:')"; }
+: > "$W/stays"; ends g "mesh.sh watch" KILL; sleep 1; stopped
+is "$(yes at g ip link show kiwi-mesh-site): $(stands)" "yes: 1 1 3" "it is there, and so are the PCs' rules: the groups' chain, the table, the ways"
+is "$(at g wg show kiwi-mesh-site peers | grep -c .)" 0 "nobody is a peer on it any more"
+rm "$W/stays"; stopped; is "$(yes at g ip link show kiwi-mesh-site): $(stands)" "no: 0 0 0" "it goes, and its rules after it"
+run g bash "$W/g/out/kiwi/mesh.sh" watch >> "$W/g/watch.log" 2>&1 &
+under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the watch starts anew: the PC through the node again after, s"
+is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "with its group's rules"
+echo "== 6c the PCs' sets do not load, and nobody can be taken off the interface; then it does not go, and the PCs' table is away"
+pcs_on() { at g wg show kiwi-mesh-site peers | grep -cxF -e "${P[p]}" -e "${P[w]}"; }
+all_off() { [ "$(pcs_on) $(stands)" = "0 0 0 0" ]; }
+: > "$W/nosets"; : > "$W/keeps"; peers g "$(line g p full 10.8.0.7)" "$(line g w split)" "$(rules g)"        # (one PC more: other sets)
+under "$(until_ok 20 grep -q 'could not be taken off kiwi-mesh-site' "$W/g/watch.log")" 15 "a PC is said to stay after, s"
+is "$(pcs_on): $(stands)" "2: 1 1 3" "the PCs are peers still, and the rules for them are there"
+is "$(word p 10.8.0.7 8001)" refused "what the PC's group may not open stays closed"
+sleep 13; is "$(pcs_on): $(stands)" "2: 1 1 3" "and after another slow look"
+rm "$W/keeps"; under "$(until_ok 30 all_off)" 15 "they can be taken off: the PCs go, and the rules after them, s"
+rm "$W/nosets"; under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the sets load: the PC through the node again after, s"
+is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000) $(pcs_on)" "refusedsame 2" "with its group's rules"
+: > "$W/stays"; mv "$W/g/peers" "$W/g/peers.off"; under "$(until_ok 20 grep -q 'no peer on it any more' "$W/g/watch.log")" 5 "the interface does not go, s"; sleep 1
+at g nft delete table inet kiwi_mesh_pc; : > "$W/norule"; sleep 13
+is "$(yes at g ip link show kiwi-mesh-site): $(stands)" "yes: 1 0 3" "somebody took the PCs' table away, and it cannot be made: the groups' chain and the ways stay with the interface"
+rm "$W/stays" "$W/norule"; under "$(until_ok 30 all_off)" 15 "it goes, and its rules after it, s"
+mv "$W/g/peers.off" "$W/g/peers"; under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the PC through the node again after, s"
+# (WireGuard on a PC that was taken off meanwhile notices after 15 s of its own packets that its session is gone)
+under "$(until_ok 60 echo_of w 10.8.0.1)" 40 "and the one in the wide group after, s"
+is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "with its group's rules"
 echo "== 7 a phone: a fresh tunnel at every change, at home with the gateway node as its one peer"
 for n in g h; do peers $n "$(line $n p full $( [ $n = h ] || echo 10.8.0.7 ))" "$(line $n m full $( [ $n = h ] || echo 10.8.0.7 ))" "$(line $n w split)" "$(rules $n)"; done
 at p ip link del vpn-a; at p ip link del vpn-b; card away m; fresh masters
@@ -482,14 +521,14 @@ card home m; until_ok 10 echo_of m 10.8.0.1 >/dev/null; phone_home g; until_ok 5
 under "$(until_ok 20 named m node)" 14 "the node's own DNS server answers the phone in its narrow group, by UDP and TCP, after, s"
 is "$(names w)" "node node " "and the PC in the wide one"
 is "$(names w 10.8.0.5)" "node node " "at the node's own address as before"; is "$(names t)" "a a " "the television's question goes to a master as before"
-kill $D; wait $D 2>/dev/null; under "$(until_ok 20 named m a)" 14 "that DNS server stops: a master answers the phone after, s"; is "$(names w)" "a a " "and the PC"
+ends d dns.py; wait $D 2>/dev/null; under "$(until_ok 20 named m a)" 14 "that DNS server stops: a master answers the phone after, s"; is "$(names w)" "a a " "and the PC"
 at d python3 "$W/dns.py" node 0.0.0.0 & D=$!; under "$(until_ok 20 named m node)" 14 "it is back after, s"
 card away m; fresh masters; until_ok 10 echo_of m 10.8.0.1 >/dev/null; card home m; until_ok 10 echo_of m 10.8.0.1 >/dev/null; until_ok 10 echo_of m 10.8.0.2 >/dev/null
 phone_home h; is "${A%% *} ${B%% *}" "ok ok" "both masters take the ticket for the other node"; until_ok 5 echo_of m 10.8.0.1 >/dev/null
 own_tunnel w; until_ok 10 echo_of w 10.8.0.1 >/dev/null; home w h; until_ok 5 echo_of w 10.8.0.1 >/dev/null
 is "$(names m)" "a a " "through the node without a DNS server a master answers, in the narrow group"; is "$(names w)" "a a " "and in the wide one"
 at net ip link set vhainet down; under "$(until_ok 20 named m b)" 10 "the first master is away: the second one answers after, s"; is "$(names w)" "b b " "and the PC"; at net ip link set vhainet up
-kill $D 2>/dev/null
+ends d dns.py
 echo "== 9 newer tickets, from home to both masters"
 newer() {       # NAMESPACE MASTER ADDRESS: a newer ticket to that master, asked at this address, the way everything goes; the answer's first word
     local x; x=$(at "$1" timeout 4 bash -c 'exec 3<>"/dev/tcp/$1/51826" && printf "%s\n" "$2" >&3 && head -n 1 <&3' _ "$3" "${VPN[g]} $(ticket "$2" 3600 "" "$1")" 2>/dev/null)
@@ -559,7 +598,7 @@ is "$(look p)$(newer w a 10.8.0.1) $(yes echo_of w 10.8.0.1)" "ok ok ok yes" "th
 echo "== 9e nodes that lie: with a ticket they saw, from an address that is not theirs"
 thief() {       # NODE MASTER ADDRESS...: z with this node's key, at that master alone, and these addresses beside the node's
     local n=$1 m=$2 x; shift 2
-    kill "$(cat "$W/$n/watch.pid")" 2>/dev/null; for x in a b; do at $n ip link del kiwi-mesh-$x 2>/dev/null; done; at z ip link del lie 2>/dev/null
+    ends "$n" "mesh.sh watch"; for x in a b; do at $n ip link del kiwi-mesh-$x 2>/dev/null; done; at z ip link del lie 2>/dev/null
     at z ip link add lie type wireguard; at z wg set lie private-key <(echo "${K[$n]}") peer "${P[$m]}" endpoint "${PUB[$m]}:51820" persistent-keepalive 5 allowed-ips 10.8.0.0/16
     for x in "${VPN[$n]}" "$@"; do at z ip addr add "$x/32" dev lie; done; at z ip link set lie up mtu 1380; at z ip route add 10.8.0.0/16 dev lie src "${VPN[$n]}"
 }

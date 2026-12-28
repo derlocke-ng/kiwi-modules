@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.243.0 — Offsite copies delete only what a clean-up took
+
+- **Backup server 1.7.3**: at the offsite place only the files go that a clean-up here took, noted one by one (`pruning`, `forgot`, `pruned`: the control node does it from kiwi-server 2.449.0 on). When any other pack, index or snapshot is missing here, nothing is deleted there and the copy counts as failed until somebody looked. Before, only the loss of more than half was noticed. After a `restic forget` or `prune` by hand: `backup-offsite.sh fewer NAME`.
+- After a clean-up that was cut off, nothing is deleted at the offsite place until the next one has gone through. That is no failure. Network backups there that are newer than the newest one here stay.
+- The offsite copy works with Ubuntu 26.04's `sort`, which leaves an old file as it is when nothing comes in: there, files a clean-up had taken away were said to be lost.
+- **Backup 1.7.5**: a restore by name does not put this machine's older copy over an app whose move from another machine broke off. After a power cut at the end of a restore the app's services start again. A service that a person masked stays masked.
+- **Control 1.10.2**: the status page and the public registry pass on who asks, as every other page does.
+- **Reverse proxy**: a location of a module can name an address in `proxy:`.
+
+## 0.242.0 — Accounts made as asked, Tor's check
+
+- **Accounts 1.10.2, public accounts 1.0.2**: a new account is made as it was asked for, or not at all: a disabled one is never enabled for a moment, and one that could not be finished is taken away again.
+- **Tor 1.2.3**: the health check asks the address and port of `tor.socks_bind`. With another port than 9050 the app counted as unhealthy, and each update went back to the earlier image.
+- **Backup server 1.7.2**: a backup client whose name starts with a dot is refused where an offsite copy is set, because the nightly copy leaves such names out.
+
+## 0.241.0 — Web server hardening
+
+- **Web server (reverse-proxy)**: one site's name can no longer keep the others from starting: names are checked before they are written into the configuration, and names up to 253 characters fit.
+- **Certificates**: a site's certificate and its key are always replaced together. A reload that failed is asked for again on the next run, and the web server starts with the machine's own pair when a pair does not match.
+- **Public machines**: the way to the network's status page and registry is told to the VPN and to private addresses only. The redirect from a site's VPN name follows the site's access rules.
+- **Settings**: `allow_from`, `controller_lans` and `rate_limit` are checked before an apply.
+
+## 0.240.0 — Plain WireGuard only, ports for the VPN, safer restores
+
+- **Backups (backup 1.7.4, backup-server 1.7.1)**: a machine without a backup history of its own makes its first backup only once every backup server answers. A server that is silent no longer counts as an empty one.
+- **Restore**: a restore cut off by a power cut leaves no app unmarked on half of its data. Restore all leaves an app alone whose data here is newer than its last backup; restoring it by name works as before.
+- **Offsite copy**: a repository fetched from the copy counts only once it is complete on the disk, and a prune holds only for the repository it pruned.
+- **Restore test**: a backup server that did not answer half way is written down, and the service fails when its result cannot be written.
+- **VPN server (vpn-server 1.19.0)** runs plain WireGuard in our own image. The web page and its login are gone. Set `vpn-server.server_config` to your `wg0.conf` file or put it in `secrets/wg-easy/<name>.conf`.
+- **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN's addresses, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
+- **VPN server**: a linked network given by name is looked up while the VPN already runs, and again every minute until it answers, so a name that does not resolve holds up neither the VPN nor another link. In `endpoint` only an IPv6 address goes in square brackets.
+- **Access rules**: a name in `dns_records` says whether it is a machine or a page, so a group that may reach a page does not reach the machine of the same name.
+- **Tor**: SOCKS is off, and said so, where a page already uses its port on the VPN.
+- **Netboot (netboot 1.0.3)**: the image with 0.239.0's repair has a tag of its own, `1-kiwi5`, so every machine fetches it.
+- **Two masters**: a phone that sends its keepalive to both in the same second is reached through the first master again after the link between them starts anew.
+
+## 0.239.0 — Linked networks, VPN groups and the mesh cover exactly what they name
+
+- Hardening of a master's VPN rules: what a group may reach and what a linked network is shared cover exactly what they name; a refusal stands before every local grant; groups, isolated subnets and links are checked before anything is rendered
+- Linked networks: each partner's rules cover exactly the addresses WireGuard gives it, also when one VPN subnet lies inside another; translated ranges must have the same size; a second exit is refused by name; a group reaches a linked network that is seen here at another address
+- VPN peers: a cut against a machine's next key takes both of its keys out; a changed wg0.conf is loaded only when it came out whole; a removed key takes away only the peer it belongs to
+- Mesh: the addresses of a master that is given by name take turns until one answers, IPv6 ones too; the rules of the PCs at home go only once no PC is a peer any more; stopping the app keeps the check of the VPN's source addresses
+- VPN client: SSH, 80, 443 and the forwards are opened in the network's own tunnel only; it takes the mesh app's standby masters and says that it moved only when the new address is in its file
+- Second master: its phone range counts as the VPN's own (Nostr relay, fail2ban); groups of the home network on a gateway node hold for its range too
+- Ports in a compose file's long form reach the quadlet unit and the check for ports used twice; `expose` reaches the unit
+- Pi-hole's page on a master is reached on its loopback port also without the reverse proxy; a setting named `listen` that is a list is no address to bind to
+- SFTP on SSH's port gives a warning; a virtual address without its address is named; Tang without a ring writes no broken firewall rule
+- kiwi-modules without kiwi-server: only the secrets of what is turned on are asked for; a plain VPN server says that it needs its wg0.conf
+- Two drills refuse to run outside a VM's own network namespaces, as the others do
+
 ## 0.238.1 — 0.238.1: a master opens nothing towards its exit tunnel
 
 - Hardening: a master's VPN client opens nothing towards its exit tunnel. What lets the members in through a node's tunnel (80 and 443, their redirect to the reverse proxy) was written on a master too; a master's sites answer in the VPN server's network namespace. What an administrator names by hand stays.
@@ -428,7 +478,7 @@
   07:00, for a fresh exit address. A time set on the machine still counts. kiwi-stack 0.9.60 removes the timer
   that was there.
 
-## 0.174.0 — every image pinned
+## 0.174.0 — more images pinned
 
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
@@ -436,11 +486,12 @@
 - nostr-relay 1.2.0: **the relay has a health check** (backlog 11): strfry answers on its port, asked once a minute.
   The image Kiwi builds has python3 for it; another image without python3 gets no check.
 
-- **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
+- **More built-in apps have pinned images** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
   `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
   Paperless `3.6.0` (paperless 1.2.0), Portainer `2.45.5`, the version `lts` points at today (portainer 1.1.0);
-  Armory and jmcombs/sftp, which have no version tags, by their digest (hub 1.3.0, sftp 1.1.0). No app follows
-  `latest` any more: a new upstream release reaches a machine only with a kiwi-modules release and Update network.
+  Armory and jmcombs/sftp, which have no version tags, by their digest (hub 1.3.0, sftp 1.1.0).
+  Vaultwarden still follows `latest-alpine` and the ten game servers follow `latest`, `official-latest` or `stable`,
+  so an image update can bring a new version without a kiwi-modules release.
 - **A weekly check for newer images** (`.github/workflows/image-pins.yml`, Mondays): `tools/image-pins.py` asks the
   registries (skopeo, reading only) whether a pin has a newer version of the same shape or a digest moved, and keeps
   one issue "Newer images to pin" up to date; it closes it when all pins are the newest. Nothing is changed by it.

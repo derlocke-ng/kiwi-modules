@@ -3,8 +3,10 @@ was lost here is not deleted there, and what is deleted there stays for 30 days.
 import datetime
 import glob
 import hashlib
+import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -81,7 +83,7 @@ elif cmd == "about":
     print(open(F + "/about").read() if os.path.exists(F + "/about") else "{}")
 elif cmd == "deletefile": os.remove(where(words[0]))
 elif cmd == "cat":
-    s = open(where(words[0])).read(); sys.stdout.write(s); sys.exit(0 if s else 1)
+    s = open(where(words[0]), "rb").read(); sys.stdout.buffer.write(s); sys.stdout.flush(); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
 elif cmd == "check":                    # (--one-way --download --combined -: "= name" for one equal byte for byte)
     if os.path.exists(F + "/no-check"): sys.exit(2)
@@ -181,6 +183,7 @@ class OffsiteRuns(unittest.TestCase):
         node["docker_dir"] = os.path.join(self.tmp, "docker")
         node["backup-server"] = {"clients": ["sh3.home"], "offsite_url": "https://dav.example.org/kiwi", "offsite_user": "me", "offsite_password": "p"}
         out = self.render("off", dict(SH3, node=node))
+        self.unit = os.path.join(out, "host-units", "kn-backup-offsite-first.service")
         self.dir = os.path.join(self.tmp, "docker", "kn-backup-server")
         os.makedirs(os.path.dirname(self.dir))
         shutil.copytree(os.path.join(out, "kn-backup-server"), self.dir)
@@ -201,6 +204,12 @@ class OffsiteRuns(unittest.TestCase):
         self.script = os.path.join(self.tmp, "backup-offsite.sh")
         with open(self.script, "w") as f:
             f.write(script)
+
+        self.command("systemctl", 'echo "$*" >> "$FAKE/started"')
+
+    def command(self, name, body):
+        self.fake_file(name, "#!/bin/bash\n" + body + "\n")
+        os.chmod(os.path.join(self.fake, name), 0o755)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -235,10 +244,20 @@ class OffsiteRuns(unittest.TestCase):
             f.write("config of " + name)
 
     def copy(self, *argv, cut=0):
-        env = dict(os.environ, FAKE=self.fake, **({"BASH_ENV": self.cuts, "CUT": str(cut)} if cut else {}))
+        env = dict(os.environ, FAKE=self.fake, PATH=self.fake + ":" + os.environ["PATH"], **({"BASH_ENV": self.cuts, "CUT": str(cut)} if cut else {}))
         r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=env, timeout=60)
         self.said = r.stdout + r.stderr
         return r.returncode
+
+    def pruned(self, name, left=None, *gone):
+        """A step of the control node's clean-up: what it leaves of the store, or the files it takes."""
+        self.assertEqual(self.copy("pruning", name), 0, self.said)
+        if left is not None:
+            self.store(name, left)
+        for f in gone:
+            os.remove(os.path.join(self.data, name, f))
+        self.assertEqual(self.copy("forgot", name), 0, self.said)
+        self.assertEqual(self.copy("pruned", name), 0, self.said)
 
     def held(self, name, top=""):
         d = os.path.join(self.there, top, name, "snapshots")
@@ -256,7 +275,8 @@ class OffsiteRuns(unittest.TestCase):
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual((self.held("sh3.home"), self.good()), (list("abcdefgh"), True))
-        self.store("sh3.home", list("cdefghi"))                 # a day later: two pruned, one new
+        self.pruned("sh3.home", list("cdefgh"))                 # a day later: two pruned, one new
+        self.store("sh3.home", list("cdefghi"))
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual((self.held("sh3.home"), self.good()), (list("cdefghi"), True))
         self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a", "b"])
@@ -273,7 +293,7 @@ class OffsiteRuns(unittest.TestCase):
         short list has not is never taken for pruned (a review of #467)."""
         self.store("sh3.home", list("abcd"))
         self.assertEqual(self.copy(), 0, self.said)
-        self.store("sh3.home", list("bcd"))                      # (a pruned)
+        self.pruned("sh3.home", list("bcd"))
         find = os.path.join(self.fake, "bin", "find")
         os.makedirs(os.path.dirname(find))
         with open(find, "w") as f:
@@ -309,9 +329,113 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy(), 0, self.said)
         self.assertIn("goes into .gone at the other place from the next night on", self.said)
         self.assertEqual(self.held("sh3.home"), list("abcd"))
-        self.store("sh3.home", list("cd"))
+        self.pruned("sh3.home", list("cd"))
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual(self.held("sh3.home"), list("acd"))   # (b was in the new list and is lost: it goes; a stays there, said)
+
+    def test_a_list_from_before_the_clean_ups_lists_holds_nobody_up(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        with open(self.dir + "/offsite-listed") as f:
+            lines = f.readlines()
+        self.assertEqual(lines[0], "# checked\n")
+        with open(self.dir + "/offsite-listed", "w") as f:
+            f.writelines(lines[1:])
+        self.store("sh3.home", list("bcd"))
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("bcd")), self.said)
+        self.store("sh3.home", list("cd"))                      # from the next night on it is a loss
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("bcd")), self.said)
+
+    def test_only_what_a_clean_up_took_goes(self):
+        """A clean-up that took nothing excuses nothing, and one that took something not what was lost beside it (a review, 28 Dec 2026)."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        for f in ("snapshots/b", "data/ab/pack-b"):
+            with self.subTest(f):
+                self.pruned("sh3.home")
+                self.assertFalse(glob.glob(self.dir + "/offsite-pruned*"))
+                there, here = [os.path.join(d, "sh3.home", f) for d in (self.there, self.data)]
+                os.remove(here)                                     # lost before the clean-up, and lost after one
+                self.pruned("sh3.home", None, "snapshots/h", "data/ab/pack-h")
+                self.assertEqual(self.copy(), 1, self.said)
+                self.assertTrue(os.path.isfile(there) and os.path.isfile(self.there + "/sh3.home/snapshots/h"))
+                shutil.copy(there, here)
+                self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("abcdefg")), self.said)
+                self.assertFalse(glob.glob(self.dir + "/offsite-pruned*"))
+                self.store("sh3.home", list("abcdefgh"))
+                self.assertEqual(self.copy(), 0, self.said)
+
+    def test_a_prune_that_was_cut_off_is_told_by_the_next_one(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        here, there = self.data + "/sh3.home/", self.there + "/sh3.home/"
+        self.assertEqual(self.copy("pruning", "sh3.home"), 0, self.said)
+        os.remove(here + "snapshots/a")
+        self.assertEqual(self.copy("forgot", "sh3.home"), 0, self.said)
+        os.remove(here + "data/ab/pack-a")                      # the power goes here
+        for again in range(2):
+            self.assertEqual(self.copy(), 0, self.said)         # (no failure: nothing is deleted there meanwhile)
+            self.assertIn("sh3.home: a clean-up here was cut off", self.said)
+            self.assertTrue(os.path.isfile(there + "data/ab/pack-a") and os.path.isfile(there + "snapshots/a"))
+        os.remove(here + "snapshots/b")                         # (a lost snapshot is never a prune's doing)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(self.copy("pruning", "sh3.home"), 0, self.said)
+        self.assertEqual(self.copy("forgot", "sh3.home"), 0, self.said)
+        self.assertNotIn("pack-a", open(self.dir + "/offsite-pruned.sh3.home").read())      # (a forget proves nothing about packs)
+        self.assertEqual(self.copy("pruned", "sh3.home"), 0, self.said)
+        self.assertEqual(self.copy(), 1, self.said)
+        shutil.copy(there + "snapshots/b", here + "snapshots/b")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertFalse(os.path.exists(there + "data/ab/pack-a") or os.path.exists(there + "snapshots/a"))
+
+    @unittest.skipUnless(shutil.which("restic"), "restic not installed")
+    def test_the_real_restics_clean_up_is_told_whole(self):
+        """Its own folders, its indexes written anew and its packs put together: the copy follows, and stays one restic can read."""
+        env = dict(os.environ, RESTIC_PASSWORD="pw", RESTIC_CACHE_DIR=os.path.join(self.tmp, "cache"))
+
+        def restic(where, *argv):
+            r = subprocess.run(["restic", "-q", "-r", where, *argv], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout
+        here, there, app = os.path.join(self.data, "sh3.home"), os.path.join(self.there, "sh3.home"), os.path.join(self.tmp, "app")
+        restic(here, "init")
+        os.makedirs(app)
+        for day in range(6):
+            for n in range(3):
+                with open(os.path.join(app, "f%d" % n), "wb") as f:
+                    f.write(os.urandom(200000 + day))
+            restic(here, "backup", "--tag", "app", "--host", "sh3", "--time", "2026-12-%02d 03:00:00" % (10 + day), app)
+        self.assertEqual(self.copy(), 0, self.said)
+        for keep in ("3", "3", "1"):                            # (the second time: nothing to take)
+            self.assertEqual(self.copy("pruning", "sh3.home"), 0, self.said)
+            restic(here, "forget", "--group-by", "host,tags", "--keep-last", keep)
+            self.assertEqual(self.copy("forgot", "sh3.home"), 0, self.said)
+            restic(here, "prune", "--max-unused", "0")
+            self.assertEqual(self.copy("pruned", "sh3.home"), 0, self.said)
+            self.assertEqual(self.copy(), 0, self.said)
+            self.assertFalse(glob.glob(self.dir + "/offsite-pruned*") + glob.glob(self.dir + "/.pruning*"))
+            self.assertEqual(len(json.loads(restic(there, "--no-lock", "snapshots", "--json"))), int(keep))
+            restic(there, "--no-lock", "check", "--read-data")
+
+    def test_a_clean_up_keeps_a_persons_word(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new1"])
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.pruned("sh3.home")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["new1"]), self.said)
+
+    def test_a_loss_after_a_first_night_that_ended_early_is_no_prune(self):
+        self.window()
+        self.store("sh3.home", list("abcdefgh"))
+        self.fake_file("clock", "3")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertFalse(self.held("sh3.home"))
+        self.fake_file("clock", "1000")
+        pack = "/sh3.home/data/ab/" + sorted(os.listdir(self.there + "/sh3.home/data/ab"))[0]
+        os.remove(self.data + pack)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertTrue(os.path.isfile(self.there + pack))
 
     def test_a_full_place_deletes_only_what_is_past_its_days(self):
         today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -327,7 +451,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertTrue(os.path.isdir(old))                     # (nothing deleted there)
         shutil.rmtree(os.path.join(self.data, "m1.home"), ignore_errors=True)
         self.store("m1.home", list("xy"))
-        self.store("sh3.home", list("bcd"))
+        self.pruned("sh3.home", list("bcd"))
         self.assertEqual(self.copy(), 8, self.said)
         self.assertFalse(os.path.isdir(old))                    # (full, nothing missing: past 30 days goes; what was pruned here
         self.assertEqual(self.held("sh3.home"), list("abcd"))   # stays there: its snapshots need their packs, the new ones had no
@@ -386,7 +510,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertIn("new", self.held("sh3.home"))
         self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)          # on purpose: once
         self.assertEqual((self.copy(), self.held("sh3.home"), self.good()), (0, ["h", "new"], True), self.said)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "offsite-fewer")))
+        self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
 
     def test_the_alarm_does_not_end_by_itself(self):
         """Every night brings new snapshots: after a week they were half as many as the copy's, and it deleted the rest."""
@@ -745,6 +869,7 @@ class OffsiteRuns(unittest.TestCase):
                 for n in os.listdir(back + "/data/ab"):
                     with open(back + "/data/ab/" + n) as f:
                         self.assertEqual(f.read(), n)           # (not the one that was cut short)
+            self.cut_in(one_step)                               # forget, too, meets an unfinished move
             shutil.rmtree(os.path.join(self.data, "sh3.home"))
             self.assertEqual(self.copy("forget", "sh3.home"), 0, self.said)
             self.assertEqual((self.folders(), self.noted()), ({}, []))
@@ -790,10 +915,27 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual((self.copy(), self.good()), (1, False), self.said)
         self.assertEqual(len(os.listdir(os.path.join(self.there, "sh3.home", "data", "ab"))), 8)
 
+    def test_one_missing_pack_or_snapshot_keeps_the_whole_copy(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.index("sh3.home", "old")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.pruned("sh3.home", None, "index/old")
+        for path in ("data/ab/pack-a", "snapshots/a"):
+            with self.subTest(path=path):
+                here, there = [os.path.join(d, "sh3.home", path) for d in (self.data, self.there)]
+                os.remove(here)
+                self.assertEqual(self.copy(), 1, self.said)
+                self.assertIn("sh3.home", self.said)
+                self.assertIn("Was something lost here?", self.said)
+                self.assertTrue(os.path.isfile(there))
+                self.assertTrue(os.path.isfile(self.there + "/sh3.home/index/old"))
+                shutil.copy(there, here)
+        self.assertEqual(self.copy(), 0, self.said)
+
     def test_a_store_installed_anew_gets_everything_back_and_no_rubbish(self):
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)
-        self.store("sh3.home", list("bcdefgh"))
+        self.pruned("sh3.home", list("bcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)             # (.gone is there now)
         shutil.rmtree(self.data)
         os.makedirs(self.data)
@@ -801,6 +943,284 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy("first"), 0, self.said)
         self.assertEqual(sorted(os.listdir(self.data)), ["sh3.home"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("bcdefgh"))
+
+    # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
+    def test_only_a_whole_permission_for_this_history_can_replace_the_copy(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new"])
+        for line in ("sh3.home\n", "sh3.home"):
+            with open(os.path.join(self.dir, "offsite-fewer"), "w") as f:
+                f.write(line)
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(self.data + "/sh3.home/config", "w") as f:
+            f.write("yet another history")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+        self.assertEqual(self.put_away(), [])
+
+    def test_a_failed_permission_write_cannot_replace_the_copy(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new"])
+        for fail in ("exit 1", '[[ $1 != "%s" ]]' % self.dir):
+            self.command("sync", fail)
+            self.assertEqual(self.copy("fewer", "sh3.home"), 1, self.said)
+            self.command("sync", "exit 0")
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+
+    def test_a_permission_by_hand_does_not_cover_a_later_loss_of_data(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("ab"))
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        os.remove(self.data + "/sh3.home/data/ab/pack-a")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+        self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+
+    def test_a_prune_allows_only_the_snapshots_it_forgot(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.pruned("sh3.home", list("abcdefg"))
+        for left in ("ab", "abcdef"):
+            self.store("sh3.home", list(left))                  # one extra lost is a loss too
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+            self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+        self.store("sh3.home", list("abcdefg"))
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("abcdefg")), self.said)
+        self.store("sh3.home", ["a"])
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefg")), self.said)
+
+    def test_a_new_backup_takes_nothing_from_the_word_that_was_said(self):
+        """Machines back up between the prune and the night's copy: every one of them took the word away, and nothing was cleaned."""
+        for name, who in (("sh3.home", "the control node"), ("m1.home", "a person")):
+            with self.subTest(who):
+                self.store(name, list("abcdefgh"))
+                self.assertEqual(self.copy(), 0, self.said)
+                if who == "a person":
+                    self.store(name, list("abcdefg"))
+                    self.assertEqual(self.copy("fewer", name), 0, self.said)
+                else:
+                    self.pruned(name, list("abcdefg"))
+                self.store(name, list("abcdefgi"))        # i is new
+                self.assertEqual((self.copy(), self.held(name)), (0, list("abcdefgi")), self.said)
+                self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")) + glob.glob(os.path.join(self.dir, "offsite-pruned*")))
+
+    def test_a_prune_does_not_cover_lost_packs(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.pruned("sh3.home", list("ab"))
+        shutil.rmtree(self.data + "/sh3.home/data")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+        self.assertEqual(self.held("sh3.home"), list("abcdefgh"))
+
+    def new_store(self):
+        self.store("sh3.home", list("abc"))
+        shutil.move(self.data + "/sh3.home", self.there)
+        self.pending = self.dir + "/offsite-pending"
+        self.first = self.dir + "/offsite-first"
+
+    def test_publication_sync_is_retried_without_replacing_the_repository(self):
+        self.new_store()
+        self.command("sync", '[[ $1 != "%s" ]]' % self.data)
+        self.assertEqual(self.copy("first"), 1, self.said)
+        with open(self.data + "/sh3.home/local", "w") as f:
+            f.write("newer")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.assertTrue(os.path.isfile(self.pending))
+        self.assertFalse(os.path.exists(self.first))
+        self.command("sync", "exit 0")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertTrue(os.path.isfile(self.data + "/sh3.home/local"))
+
+    def test_pending_wins_until_the_completion_sync_works(self):
+        self.new_store()
+        self.command("sync", '[[ $1 != "%s" || ! -e "%s" ]]' % (self.dir, self.first))
+        for _ in range(2):
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertTrue(os.path.exists(self.pending))
+            self.assertNotIn("they are back", self.said)
+            self.assertFalse(os.path.exists(self.fake + "/started"))
+        self.command("sync", "exit 0")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertIn("they are back", self.said)
+        self.assertFalse(os.path.exists(self.pending))
+        self.assertEqual(self.copy("first"), 0, self.said)
+        with open(self.fake + "/started") as f:
+            self.assertEqual(f.read().splitlines(), ["start --no-block kn-backup.service"])
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "needs systemd-analyze condition")
+    def test_pending_lets_the_first_job_run_even_with_both_marks(self):
+        def starts():
+            # systemd needs every ordinary condition and one of the ones with |. No running manager in this test.
+            required, triggers = [], []
+            with open(self.unit) as f:
+                for line in f:
+                    key, _, arg = line.strip().partition("=")
+                    if key == "ConditionPathExists":
+                        group = triggers if arg.startswith("|") else required
+                        path = arg.lstrip("|")
+                        group.append(os.path.exists(path.lstrip("!")) != path.startswith("!"))
+                    if key == "ExecCondition":
+                        required.append(subprocess.run(shlex.split(arg)).returncode == 0)
+            return all(required) and (not triggers or any(triggers))
+
+        self.assertTrue(starts())
+        for mark in ("offsite-first", "offsite-last"):
+            open(os.path.join(self.dir, mark), "w").close()
+            self.assertFalse(starts())
+        with open(os.path.join(self.dir, "offsite-pending"), "w") as f:
+            f.write("sh3.home\n")
+        self.assertTrue(starts())
+
+    def test_an_existing_pack_without_a_config_is_left_for_recovery(self):
+        self.new_store()
+        d = self.data + "/sh3.home"
+        os.makedirs(d)
+        with open(d + "/pack", "w") as f:
+            f.write("keep")
+        for empty in (False, True):
+            if empty:
+                open(d + "/config", "w").close()
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertTrue(os.path.exists(self.pending))
+            self.assertFalse(os.path.exists(self.first))
+            with open(d + "/pack") as f:
+                self.assertEqual(f.read(), "keep")
+
+    def test_a_night_before_the_first_retry_cannot_cancel_recovery(self):
+        self.new_store()
+        self.flag("down")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.flag("down", False)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertFalse(self.good())
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertEqual(sorted(os.listdir(self.data + "/sh3.home/snapshots")), list("abc"))
+
+    def test_forget_checks_again_after_it_has_the_lock(self):
+        self.new_store()
+        self.command("flock", 'mkdir -p "%s/sh3.home" && echo back > "%s/sh3.home/config"' % (self.data, self.data))
+        self.assertEqual(self.copy("forget", "sh3.home"), 1, self.said)
+        self.assertEqual(self.held("sh3.home"), list("abc"))
+
+    def test_a_client_name_that_begins_with_a_dash_comes_back(self):
+        from kiwimodules import modules, schema
+        from kiwimodules.util import KiwiError
+        clients = next(x for x in modules.discover().get("backup-server").settings if x.key == "clients")
+        name = "-old.home"
+        self.assertEqual(schema.coerce(clients, [name], "backup-server"), [name])
+        self.store(name, list("abc"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.data + "/" + name)
+        self.good()
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertEqual(sorted(os.listdir(self.data + "/" + name + "/snapshots")), list("abc"))
+        self.assertEqual(self.copy("fewer", name), 0, self.said)
+        shutil.rmtree(self.data + "/" + name)
+        self.assertEqual(self.copy("forget", name), 0, self.said)
+        for bad in (".", ".."):
+            with self.assertRaises(KiwiError):
+                schema.coerce(clients, [bad], "backup-server")
+
+    def test_another_clients_name_is_never_used_for_scratch_space(self):
+        self.new_store()
+        self.store(".sh3.home.incoming", ["keep"])
+        self.assertEqual(self.copy("bring-back", "sh3.home"), 0, self.said)
+        self.assertTrue(os.path.isfile(self.data + "/.sh3.home.incoming/snapshots/keep"))
+
+    def test_only_the_offsite_copy_needs_the_name_of_its_archive(self):
+        import contextlib
+        import io
+        from kiwimodules import cli
+        node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
+        node["modules"] = ["vpn-client", "reverse-proxy", "backup-server"]
+        node["backup-server"] = {"clients": [".gone"]}
+        self.render("local", dict(SH3, node=node))
+        node["backup-server"].update(offsite_url="https://dav.example.org/kiwi", offsite_user="me", offsite_password="p")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["render", self.write("archive", dict(SH3, node=node)), "-o", self.tmp + "/archive.bundle"]), 1)
+        self.assertIn(".gone", err.getvalue())
+        self.assertEqual(self.copy("forget", ".gone"), 2, self.said)
+
+    def test_a_prunes_word_holds_for_the_repository_it_pruned(self):
+        """kiwi-server prune says "fewer" for a machine's repository when it forgets an app that moved away. Said for the name, it
+        also let a new history of that name take the copy's place, and the copy's own went into .gone for good after 30 days."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        # forget removes snapshots. Packs can belong to the remaining snapshots too: losing most of those is a separate alarm.
+        self.pruned("sh3.home", None, *["snapshots/" + s for s in "cdefgh"])
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("ab")), self.said)
+        self.another("sh3.home", ["new1"])                      # another repository of that name
+        self.pruned("sh3.home")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("ab")), self.said)
+        self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
+        self.assertEqual(self.config("sh3.home"), "config of sh3.home")
+
+    def test_changed_config_invalidates_the_prunes_word_even_when_the_copy_matches(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        # all packs stay: the check of their size must not catch this for the config check
+        self.pruned("sh3.home", None, *["snapshots/" + s for s in "bcdefgh"])
+        for d in (self.data, self.there):
+            with open(d + "/sh3.home/config", "w") as f:
+                f.write("different")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+
+    def test_what_comes_back_without_its_config_takes_no_name(self):
+        """A repository without its config is none: published, a client would start one of its own over its packs."""
+        os.makedirs(os.path.join(self.there, "sh3.home", "snapshots"))
+        with open(os.path.join(self.there, "sh3.home", "snapshots", "a"), "w") as f:
+            f.write("a")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "sh3.home")), self.said)
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "offsite-pending")))     # (tried again in ten minutes)
+
+    def test_the_list_of_what_comes_back_is_on_the_disk_before_the_first_one(self):
+        """A power cut after the first repository took its name, the list not yet on the disk: the next try found a repository
+        here and asked nothing; the others never came back."""
+        self.store("sh3.home", list("abc"))
+        self.store("m1.home", list("xy"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.data)
+        os.makedirs(self.data)
+        os.remove(os.path.join(self.dir, "offsite-last"))
+        bin_ = os.path.join(self.tmp, "bin")
+        os.makedirs(bin_)
+        with open(bin_ + "/sync", "w") as f:
+            f.write('#!/bin/sh\necho "sync $*" >> "$FAKE/log"\n')
+        os.chmod(bin_ + "/sync", 0o755)
+        os.remove(self.fake + "/log")
+        with unittest.mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
+            self.assertEqual(self.copy("first"), 0, self.said)
+        with open(self.fake + "/log") as f:
+            log = [ln.split()[:3] for ln in f if ln.startswith(("sync ", "copy kiwi:"))]
+        pending, d = ["sync", self.dir + "/offsite-pending.new"], ["sync", self.dir]
+        self.assertEqual(log[:2], [pending, d], log)
+        for n in ("m1.home", "sh3.home"):
+            i = log.index(["copy", "kiwi:" + n, "/back"])
+            self.assertEqual(log[i + 1:i + 3], [["sync", "-f", self.data + "/." + n + ".incoming+"], ["sync", self.data]], log)
+        self.assertEqual(log[-1], d, log)                       # offsite-first, before the list goes
+        self.assertEqual(sorted(os.listdir(self.data)), ["m1.home", "sh3.home"])
+
+    def test_a_copy_that_cannot_be_listed_is_not_said_to_hold_nothing(self):
+        with open(os.path.join(self.fake, "down"), "w"):
+            pass
+        self.assertEqual(self.copy("bring-back"), 1, self.said)
+        self.assertIn("could not be read", self.said)
+        self.assertNotIn("holds nothing", self.said)
+
+    def test_a_name_of_dots_is_no_repository(self):
+        for d in (self.data, self.tmp):
+            with open(os.path.join(d, "config"), "w") as f:
+                f.write("a config")
+        for n in ("..", "."):
+            self.assertEqual(self.copy("bring-back", n), 1, self.said)
+            self.assertIn("not a name of a repository", self.said)
+            self.assertEqual(self.copy("forget", n), 2, self.said)
+            self.assertEqual(self.copy("fewer", n), 2, self.said)
 
     def test_a_first_copy_larger_than_a_window_is_staged(self):
         """Three files a night: each night ends by the clock, is no failure and says what is there; the snapshots come last, and at
@@ -893,6 +1313,20 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(net)), names[2:])
         self.assertIn("sh3.home", os.listdir(self.there))       # (the store's sync deleted nothing of them, nor they of it)
 
+    def test_newer_network_backups_stay_when_the_store_went_back(self):
+        names = ["2026122%dT030000Z.age" % d for d in range(6)]
+        net = os.path.join(self.there, "network")
+        os.makedirs(net)
+        for d, files in ((self.nets, names[1:4]), (net, [names[0]] + names[3:])):
+            for n in files:
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(AGE + n)
+        self.store("sh3.home", ["a"])
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(sorted(os.listdir(net)), names[1:])
+        for n in names[4:]:
+            self.assertIn(n, self.said)
+
     def index(self, name, *ids):
         d = os.path.join(self.data, name, "index")
         os.makedirs(d, exist_ok=True)
@@ -923,7 +1357,8 @@ class OffsiteRuns(unittest.TestCase):
         self.index("sh3.home", "i1")
         self.assertEqual(self.copy(), 0, self.said)
         r = os.path.join(self.data, "sh3.home")
-        self.fake_file("hook", "rm %s/snapshots/s1 %s/index/i1 %s/data/ab/pack-s1; echo i3 > %s/index/i3" % (r, r, r, r))
+        self.fake_file("hook", "bash %s pruning sh3.home; rm %s/snapshots/s1 %s/index/i1 %s/data/ab/pack-s1; echo i3 > %s/index/i3; bash %s forgot sh3.home; bash %s pruned sh3.home" %
+                       (self.script, r, r, r, r, self.script, self.script))
         self.assertEqual(self.copy(), 1, self.said)
         self.assertIn("sh3.home changed here during the copy (a prune): its new backups go there next night", self.said)
         self.assertEqual(self.held("sh3.home"), ["s1", "s2"])

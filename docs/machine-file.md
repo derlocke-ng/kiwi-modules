@@ -33,7 +33,7 @@ seed: secrets/seed
 | `timezone` | `UTC` | The time zone for the containers. |
 | `admin` | `{ user: core }` | The user the services run as, unless the profile sets another. |
 | `role` | required | The profile: `master`, `node` or `bare`. |
-| `dns_records` | none | The network's names as pairs of address and name, for the DNS module. |
+| `dns_records` | none | The network's names. When a machine and its pages share an address, give the kind too, as in `[10.8.0.25, sh3.home, machine]` and `[10.8.0.25, paste.home, page]`. With just address and name, put the machine first at each address. In `reach` and `share` a name that means both a machine and a page means the machine. |
 | `lan_addresses` | none | For nodes on this machine's own LAN: the mesh address and the LAN address of each, so that traffic between them stays on the LAN. |
 | `master_ip` | none | The master's address in the mesh. Nodes use it as the upstream for DNS and as the route into the mesh. |
 | `ca_cert` | none | The certificate of the network's own certificate authority. The containers trust it. |
@@ -65,8 +65,11 @@ default. `kiwi-modules profiles` prints the profiles and presets.
 
 Paths in the machine file are relative to the file. The VPN looks for
 the WireGuard configuration of the machine at `secrets/<hostname>.conf` when
-neither `mesh.config_a` nor `vpn-client.wireguard_config` is set. On a network managed with wg-easy,
-the master exports one such file per client.
+neither `mesh.config_a` nor `vpn-client.wireguard_config` is set.
+On a master, set `vpn-server.server_config` to the server's `wg0.conf` file.
+If left empty, it uses `secrets/wg-easy/<name>.conf`. In `[Interface]`, include
+`ListenPort = 51820` and `PostUp = bash /etc/wireguard/start.sh` so the server
+loads the access rules and routes when the VPN starts.
 
 ## Generated secrets and the seed
 
@@ -77,7 +80,7 @@ module and the setting's name. This has three consequences.
 - A render is repeatable: the same machine file and the same seed give the
   same passwords every time.
 - A backup of the seed is a backup of every generated password.
-- Without a seed you have to give every secret yourself.
+- Without a seed, give the secrets for the parts you turn on.
 
 kiwi-server derives the same values from the same seed. A machine that was
 first set up from a fleet keeps its passwords when you later render it from a
