@@ -78,13 +78,17 @@ class Names(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("nginx"), "no nginx here")
     def test_nginx_takes_the_longest_name_there_is(self):
+        """(It makes its table of names only for an address with two servers. Its folders for uploads are not asked: a user may not
+        write there, and it says so after the configuration.)"""
         name = ".".join(["x" * 61] * 4) + ".org"
-        with tempfile.TemporaryDirectory() as d:
-            conf = os.path.join(d, "nginx.conf")
-            with open(conf, "w") as f:
-                f.write("pid %s/pid; error_log stderr; events {}\nhttp { server_names_hash_bucket_size 512; server { listen 127.0.0.1:8099; server_name %s; } }\n" % (d, name))
-            r = subprocess.run(["nginx", "-t", "-c", conf, "-p", d], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        for size, fits in ((512, True), (64, False)):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as d:
+                conf = os.path.join(d, "nginx.conf")
+                with open(conf, "w") as f:
+                    f.write("pid %s/pid; error_log stderr; events {}\nhttp { access_log off; server_names_hash_bucket_size %d;\n%s}\n" % (d, size, "".join(
+                        "server { listen 127.0.0.1:8099; server_name %s; }\n" % n for n in (name, "cloud.example.org"))))
+                said = subprocess.run(["nginx", "-t", "-c", conf, "-p", d], capture_output=True, text=True).stderr
+                self.assertEqual(("syntax is ok" in said, "server_names_hash" in said), (fits, not fits), said)
 
     def test_a_name_that_would_break_the_configuration_is_refused(self):
         spec = types.SimpleNamespace(hostname="gate.home")
