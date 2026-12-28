@@ -2239,8 +2239,8 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up")) + \
-            "\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
+                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up", "unmask")) + \
+            "\nmasked() { return 1; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -8007,11 +8007,14 @@ esac
         site = conf.split("server_name status.sh3.home;", 1)[1].split("\n    server {", 1)[0]
         self.assertIn("set $backend http://kn-control:8740/start;", site)        # whatever is asked for: the start page
         self.assertIn("location = /status {", site)                                # and the status page, nothing else
-        self.assertIn("set $page http://kn-control:8740/status;", site)
+        self.assertIn("set $backend http://kn-control:8740/status;", site)
         for path in ("/api/registry", "/.well-known/kiwi"):                       # the same as data, for the apps
             part = site.split("location = %s {" % path, 1)[1].split("}", 1)[0]
-            self.assertIn("set $page http://kn-control:8740/api/registry$is_args$args;", part)
-        self.assertIn("set $page http://kn-control:8740/api/ca;", site.split("location = /api/ca {", 1)[1].split("}", 1)[0])
+            self.assertIn("set $backend http://kn-control:8740/api/registry$is_args$args;", part)
+        self.assertIn("set $backend http://kn-control:8740/api/ca;", site.split("location = /api/ca {", 1)[1].split("}", 1)[0])
+        # the control part hears who asks from the proxy at each of them, never from the visitor
+        self.assertEqual(site.count("proxy_set_header X-Real-IP $remote_addr;"), site.count("proxy_pass $backend;"))
+        self.assertEqual(site.count("proxy_pass "), 5)
         m["node"]["control"] = {"about": "Ours: chat, files. # and more", "brand_name": "dlhost", "contact": "a@b.org"}
         with open(os.path.join(self.render("sh3-brand", m), "docker-compose.yml")) as f:
             env = yaml.safe_load(f)["services"]["kn-control"]["environment"]
