@@ -3585,6 +3585,134 @@ trap 'test_clean' EXIT
         apps = lambda on: {(w["app"], w["proto"], tuple(w["ports"]), w["source"]) for w in said[on] if w["app"] not in (on, "ssh")}     # noqa: E731
         self.assertEqual(apps("mesh"), apps("vpn-client"))
 
+    def _firewalld(self):
+        # The two lists can differ: a person may have added the same rule to just one. Record even an attempted second add.
+        for name, body in (("nft", r"""
+if [ "$1" = list ]; then [ -s "$D/nft.in" ]; exit; fi
+if [ -n "$NFT_FAIL" ]; then cat >/dev/null; exit 1; fi
+cat > "$D/nft.in"
+"""), ("firewall-cmd", r"""
+case "$1" in
+    --state) [ -z "$SILENT" ] || sleep 30; echo running; exit "${STATUS:-0}" ;;
+    --get-default-zone) echo public; exit 0 ;;
+esac
+list=runtime
+for arg; do
+    case "$arg" in
+        --permanent) list=permanent ;;
+        --zone=*) zone=${arg#*=} ;;
+        --*-rich-rule=*) op=${arg%%=*}; rule=${arg#*=} ;;
+        *) echo "unexpected $arg" >> "$D/changes"; exit 2 ;;
+    esac
+done
+line="$list ${zone:-public} $rule"
+if [ "$op" = --query-rich-rule ]; then grep -Fxq "$line" "$D/rules"; exit; fi
+echo "$op $line" >> "$D/changes"
+[ -z "$REFUSE" ] || [[ "$op $line" != *"$REFUSE"* ]] || exit 12
+case "$op" in
+    --add-rich-rule) echo "$line" >> "$D/rules" ;;
+    --remove-rich-rule) grep -Fxv "$line" "$D/rules" > "$D/left"; mv "$D/left" "$D/rules" ;;
+    *) exit 2 ;;
+esac
+""")):
+            with open(os.path.join(self.tmp, name), "w") as f:
+                f.write("#!/bin/bash\n" + body + "\n")
+            os.chmod(os.path.join(self.tmp, name), 0o755)
+        for name in ("rules", "changes"):
+            with open(os.path.join(self.tmp, name), "w"):
+                pass
+
+    def _run_ports(self, out, gone=False, **env):
+        if gone:
+            # kiwi-stack has the old unit, but the new bundle need no longer have its script.
+            unit = read(out, "host-units/kn-vpn-ports.service")
+            os.rename(os.path.join(out, "kiwi"), os.path.join(out, "away"))
+            command = ["bash", "-c", "\n".join(x[5:] for x in unit.splitlines() if x.startswith("Gone=")).replace("/var/lib/kiwi-mesh", self.tmp)]
+        else:
+            command = ["bash", os.path.join(out, "kiwi/vpn-ports.sh")]
+        r = subprocess.run(command, text=True, capture_output=True, timeout=12, env=dict(os.environ, D=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"],
+                           KIWI_VPN_PORTS_LAST=os.path.join(self.tmp, "vpn-ports.nft"), **env))
+        self.assertEqual(r.returncode, int(env.get("NFT_FAIL", 0)), r.stderr)
+        return r.stderr
+
+    def _rich(self, source, port, proto, lists=("runtime", "permanent")):
+        return ['%s public rule family="ipv4" source address="%s" port port="%s" protocol="%s" accept' % (which, source, port, proto) for which in lists]
+
+    def test_firewalld_on_the_mesh(self):
+        self._firewalld()
+        a, b = "10.40.0.0/16", "10.41.0.0/16"
+
+        def render(name, ports, subnet=a):
+            return self.render(name, self._ports_node(name, "mesh", mesh=dict(mesh_a=subnet, mesh_b=b, vpn_ports=ports)))
+
+        out = render("more", ["8123/tcp", "27015-27020/udp", "8123/tcp"])
+        mine = self._rich(a, "8123", "tcp", ["runtime"]) + self._rich(b, "27015-27020", "udp", ["permanent"]) + self._rich(a, "9999", "udp")
+        with open(os.path.join(self.tmp, "rules"), "w") as f:
+            f.write("\n".join(mine) + "\n")
+        want = self._rich(a, "9999", "udp")
+        for subnet in (a, b):
+            want += self._rich(subnet, "8123", "tcp") + self._rich(subnet, "27015-27020", "udp")
+        self.assertEqual(self._run_ports(out), "")
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), want)
+        changes = read(self.tmp, "changes")
+        self.assertEqual(len(changes.splitlines()), len(want) - len(mine))
+        self._run_ports(out)
+        self.assertEqual(read(self.tmp, "changes"), changes)
+        new = render("less", ["8123/tcp"], "10.42.0.0/16")
+        before = read(self.tmp, "nft.in")
+        self.assertTrue(self._run_ports(new, NFT_FAIL="1"))
+        self.assertEqual(read(self.tmp, "nft.in"), before)
+        self.assertEqual(read(self.tmp, "vpn-ports.nft"), before)
+        self.assertEqual(read(self.tmp, "changes"), changes)
+        self._run_ports(new)
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), mine + self._rich(b, "8123", "tcp") + self._rich("10.42.0.0/16", "8123", "tcp"))
+        self._run_ports(render("none", []))
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), mine)
+        self._run_ports(out)
+        self._run_ports(out, gone=True)
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), mine)
+
+    def test_firewalld_refuses_a_vpn_port(self):
+        self._firewalld()
+        out = self.render("refused", self._ports_node("refused", "mesh"))
+        self.assertEqual(self._run_ports(out, STATUS="252"), "")
+        self.assertEqual(read(self.tmp, "rules"), "")
+        self.assertEqual(read(self.tmp, "nft.in"), read(self.tmp, "vpn-ports.nft"))
+        self.assertIn("firewalld", self._run_ports(out, SILENT="yes"))
+        self.assertEqual(read(self.tmp, "rules"), "")
+        self.assertIn("firewalld", self._run_ports(out, REFUSE="--add-rich-rule permanent"))
+        a = "10.8.0.0/16"
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), self._rich(a, "8080", "tcp", ["runtime"]) + self._rich(a, "27015-27020", "udp", ["runtime"]))
+        # A person adds a rule that was refused. It never became ours.
+        mine = self._rich(a, "8080", "tcp", ["permanent"])
+        with open(os.path.join(self.tmp, "rules"), "a") as f:
+            f.write(mine[0] + "\n")
+        self._run_ports(out)
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), self._rich(a, "8080", "tcp") + self._rich(a, "27015-27020", "udp"))
+        off = self.render("closed", self._ports_node("closed", "mesh", mesh={"vpn_ports": []}))
+        self.assertIn("firewalld", self._run_ports(off, REFUSE="--remove-rich-rule permanent"))
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), mine + self._rich(a, "27015-27020", "udp", ["permanent"]))
+        self._run_ports(off)
+        self.assertEqual(read(self.tmp, "rules").splitlines(), mine)
+
+    def test_firewalld_with_the_vpn_client(self):
+        self._firewalld()
+        a = "10.60.0.0/16"
+        out = self.render("client", self._ports_node("client", "vpn-client", mesh_subnet=a))
+        self._run_ports(out)
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "nft.in")))
+        want = self._rich(a, "8080", "tcp") + self._rich(a, "27015-27020", "udp")
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), want)
+        # A restart of firewalld replaces its running rules with the permanent ones.
+        before = read(self.tmp, "rules").splitlines()
+        with open(os.path.join(self.tmp, "rules"), "w") as f:
+            for rule in before:
+                if rule.startswith("permanent "):
+                    f.write(rule + "\n" + rule.replace("permanent ", "runtime ") + "\n")
+        self.assertCountEqual(read(self.tmp, "rules").splitlines(), want)
+        self._run_ports(out, gone=True)
+        self.assertEqual(read(self.tmp, "rules"), "")
+
     def test_what_a_person_opens_on_the_vpn(self):
         out = self.render("open3", self._ports_node("open3", "mesh", mesh={"vpn_ports": ["8080/tcp", "27015-27020/udp"], "mesh_ssh": False}))
         text = read(out, "kiwi/vpn-ports.sh")
@@ -5334,7 +5462,9 @@ class TestTheSiteAndTheVpnClient(unittest.TestCase):
                                       ("n-ovpn", node, "node", {"vpn_type": "openvpn", "openvpn_config": "secrets/paid.ovpn"}), ("n-exit", MACHINES["gate"], "master", {})):
             m = json.loads(json.dumps(base))
             m[where]["vpn-client"] = dict(m[where].get("vpn-client") or {}, vpn_ports=["8080/tcp"], extra_dnat_rules=["2224/tcp:172.128.0.251:22"], **vc)
-            rules = read(self.render(name, m), ("km" if where == "master" else "kn") + "-vpn-client/post-rules.txt")
+            out = self.render(name, m)
+            self.assertEqual(os.path.isfile(os.path.join(out, "host-units/kn-vpn-ports.service")), name == "n-own")
+            rules = read(out, ("km" if where == "master" else "kn") + "-vpn-client/post-rules.txt")
             led[name] = sorted(re.findall(r"(?m)^iptables -t nat -A PREROUTING .*--dport (\S+) -j DNAT", rules), key=int)
             self.assertIn("iptables -A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)       # (for the one by hand)
         self.assertEqual(led, {"n-own": ["22", "80", "443", "2222", "2224", "8080"], "n-paid": ["2224"], "n-ovpn": ["2224"], "n-exit": ["2224"]})

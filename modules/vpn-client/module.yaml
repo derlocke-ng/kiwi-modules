@@ -4,7 +4,7 @@ module:
   name: vpn-client
   title: VPN client (gluetun)
   summary: "Connects the machine to your VPN"
-  version: 1.2.1
+  version: 1.2.2
   description: "gluetun — the tunnel every node hangs off: to the master (custom WireGuard config) or to a commercial VPN (the master's exit)"
   category: core
 
@@ -50,7 +50,13 @@ validate:
   - when: "vpn_type == 'wireguard' and vpn_provider in ['airvpn', 'windscribe'] and not wireguard_preshared_key"
     error: "provider {{ vpn_provider }} needs wireguard_preshared_key: the PresharedKey line of the same WireGuard config"
 
+derived:
+  # Only where post-rules.txt forwards vpn_ports to the machine. A provider's tunnel and a master's exit have none.
+  host_ports: "{{ 'yes' if vpn_ports and mesh_via and 'mesh' not in modules and node_type != 'master' and vpn_provider == 'custom' and vpn_type == 'wireguard' else '' }}"
+
 templates:
+  ports_script: ../mesh/vpn-ports.sh.j2
+  ports_service: ../mesh/kn-vpn-ports.service.j2
   compose: docker-compose.yml.j2
   post_rules: post-rules.txt.j2
   master_switch: master-switch.sh.j2
@@ -61,6 +67,8 @@ templates:
   through_vpn_service: through-vpn.service.j2
 
 outputs:
+  ports_script: { path: "kiwi/vpn-ports.sh", mode: 0755, when: host_ports }
+  ports_service: { kind: host_unit, name: kn-vpn-ports.service, when: host_ports }
   post_rules: { path: "{{ container_prefix }}-vpn-client/post-rules.txt", mode: 0644 }
   wireguard_config: { path: "{{ container_prefix }}-vpn-client/wg0.conf", mode: 0600 }
   openvpn_config: { path: "{{ container_prefix }}-vpn-client/custom.ovpn", mode: 0600 }

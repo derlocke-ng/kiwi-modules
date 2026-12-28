@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN alone, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
+
 ## 0.238.1 — 0.238.1: a master opens nothing towards its exit tunnel
 
 - Hardening: a master's VPN client opens nothing towards its exit tunnel. What lets the members in through a node's tunnel (80 and 443, their redirect to the reverse proxy) was written on a master too; a master's sites answer in the VPN server's network namespace. What an administrator names by hand stays.
