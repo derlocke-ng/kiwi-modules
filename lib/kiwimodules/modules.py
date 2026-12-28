@@ -1005,8 +1005,9 @@ class Renderer:
                 doc = util.yaml_load(rendered) or {}
             except yaml.YAMLError as e:
                 raise KiwiError("modules/%s: rendered compose is not valid YAML: %s" % (name, e))
+            # An app can have a listen setting of its own, like ai's list of networks.
             listen = ctx.get("listen")
-            if isinstance(listen, str) and listen.strip():     # ai.listen is a list of networks
+            if isinstance(listen, str) and listen.strip():
                 self.bind_ports(name, listen.strip(), doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:

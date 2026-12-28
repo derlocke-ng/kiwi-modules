@@ -293,6 +293,30 @@ class TestRender(unittest.TestCase):
         self.assertIn("/etc/kiwi-names:ro", " ".join(svc["volumes"]))
         self.assertIn("kn-pihole/names", b.dirs)
 
+    def test_pihole_addresses_follow_the_proxy_and_the_published_port(self):
+        gate = json.loads(json.dumps(MACHINES["gate"]))
+        gate["master"]["dns"].update(expose_web_ui=True, web_ui_bind="192.168.1.5", web_ui_port=9090)
+        for proxy, target in ((True, 8081), (False, 80)):
+            with self.subTest(proxy=proxy):
+                if not proxy:
+                    gate["master"]["modules"] = ["vpn-client", "vpn-server", "dns"]
+                _, b = self.stack_of(gate)
+                self.assertIn("127.0.0.1:8080:%s/tcp" % target, b.compose["services"]["km-vpn-server"]["ports"])
+                self.assertNotIn("ports", b.compose["services"]["km-pihole"])
+                urls = " ".join(b.urls)
+                self.assertEqual("https://pihole.gate.home/admin" in urls, proxy)
+                self.assertIn("http://127.0.0.1:8080/admin", urls)
+                self.assertNotIn("192.168.1.5:9090", urls)
+
+        node = dict(MACHINES["min"], node={"modules": ["dns"], "dns": {"expose_web_ui": True, "web_ui_port": 9090}})
+        _, b = self.stack_of(node)
+        self.assertIn("127.0.0.1:9090:80/tcp", b.compose["services"]["kn-pihole"]["ports"])
+        self.assertIn("http://127.0.0.1:9090/admin", " ".join(b.urls))
+        self.assertNotIn("https://pihole.", " ".join(b.urls))
+        node["node"]["dns"]["expose_web_ui"] = False
+        _, b = self.stack_of(node)
+        self.assertFalse([url for url in b.urls if "Pi-hole" in url])
+
     def test_a_part_says_how_it_is_named(self):
         """named_by: the setting that holds a part's name and its own word (kiwi-server names a part
         by service and keeps the name when it moves)."""
@@ -3074,6 +3098,19 @@ trap 'test_clean' EXIT
         out = self.backup_node("tang3", modules=("tang",))
         self.assertIn('BULK[tang]="/home/user/docker/kn-tang:/source/home/user/docker/kn-tang"', read(out, "kiwi/backup.sh"))
 
+    def test_ldap_is_for_apps_on_the_container_network_and_xmpp_keeps_its_accounts(self):
+        node = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "accounts", "xmpp"], "reverse-proxy": TLS})
+        _, off = self.stack_of(node)
+        node["node"]["accounts"] = {"ldap": True}
+        _, on = self.stack_of(node)
+        self.assertEqual(off.files["kn-xmpp/ejabberd.yml"], on.files["kn-xmpp/ejabberd.yml"])
+        self.assertNotIn("ldapbindaddress", off.files["kn-accounts/server.toml"][0])
+        port = re.search(r'ldapbindaddress = "0.0.0.0:(\d+)"', on.files["kn-accounts/server.toml"][0])[1]
+        self.assertNotIn("ports", on.compose["services"]["kn-accounts"])
+        app = modules.discover().get("accounts").as_dict()
+        self.assertNotIn("XMPP", app["description"])
+        self.assertIn(port, next(s["help"] for s in app["settings"] if s["key"] == "ldap"))
+
     def test_the_extra_containers_can_be_left_out(self):
         compose = read(self.apps_node("apps3", immich={"machine_learning": False}, paperless={"office_documents": False}),
                        "docker-compose.yml")
@@ -5492,6 +5529,15 @@ class TestFederation(unittest.TestCase):
         del m["master"]["vpn-client"]["reconnect"]
         out = self.render("gate-reconnect-none", m)
         self.assertFalse([f for _r, _d, fs in os.walk(out) for f in fs if "vpn-reconnect" in f])
+
+    def test_ai_listen_is_no_address_for_published_ports(self):
+        renderer = modules.Renderer()
+        spec = modules.StackSpec("node", "min.home", ["ai"])
+        base, bundle = renderer.base_context(spec, spec.modules), modules.Bundle()
+        # Neither engine publishes a port today. If one does, its address must never be a list of networks.
+        with mock.patch.object(renderer.ms.get("ai"), "template", return_value='services: {kn-ai: {ports: ["8000:8000"]}}'):
+            renderer.render_compose(spec, spec.modules, base, bundle)
+        self.assertEqual(bundle.compose["services"]["kn-ai"]["ports"], ["8000:8000"])
 
     def test_a_local_ai_on_the_lan_and_the_vpn_only(self):
         """ai (Unsloth Studio): the GPU into the container, the page and the API only for the

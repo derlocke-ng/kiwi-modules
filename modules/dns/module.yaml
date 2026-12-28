@@ -107,7 +107,9 @@ host_integration:
   disable_resolved_stub: true
 
 urls:
-  - "Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% if expose_web_ui %}, http://{{ web_ui_bind or '<this machine>' }}:{{ web_ui_port }}/admin{% endif %}"
+  - "{% if has_reverse_proxy %}Pi-hole admin: https://{{ pihole_hostname or 'pihole.' ~ hostname }}/admin (through the reverse proxy){% endif %}"
+  - "{% if expose_web_ui and not network_mode %}Pi-hole admin: http://{{ web_ui_bind or listen or '<this machine>' }}:{{ web_ui_port }}/admin{% endif %}"
+  - "{% if expose_web_ui and network_mode == 'vpn-server' and has_vpn_server %}Pi-hole admin: http://127.0.0.1:8080/admin on the master{% endif %}"
 
 logins:
   - label: DNS server (Pi-hole)
@@ -170,16 +172,16 @@ settings:
   - key: expose_web_ui
     type: bool
     label: Publish the admin page on a port
-    help: "Plain HTTP on web_ui_bind:web_ui_port. The reverse proxy serves the admin page over TLS at pihole.<hostname> anyway."
+    help: "Plain HTTP on web_ui_bind:web_ui_port when Pi-hole has its own address. When it shares the VPN server's network, the admin page is always on 127.0.0.1:8080 on the master. With a reverse proxy, the page also has an HTTPS address."
     default: false
   - key: web_ui_bind
     label: Admin page listen address
-    help: "127.0.0.1 (reach it with ssh -L), or 0.0.0.0 for the whole LAN."
+    help: "When Pi-hole has its own address, use 127.0.0.1 to reach it with ssh -L or 0.0.0.0 for the whole LAN."
     default: 127.0.0.1
   - key: web_ui_port
     group: Advanced
     type: int
-    help: "The machine's port of the admin page while expose_web_ui is on: http://<web_ui_bind>:<this port>/admin."
+    help: "The machine's port for the admin page when Pi-hole has its own address and expose_web_ui is on."
     default: 8080
   - key: web_port
     type: int
