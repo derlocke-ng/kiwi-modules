@@ -23,7 +23,7 @@
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
 {% set tor_cfg = module_config.get('tor') or {} %}
 {% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
-{% set tor_port = '9050' if tor_port and not tor_port.isdigit() else tor_port %}
+{% set tor_port = (tor_port | int | string if tor_port.isdigit() else '9050') if tor_port else '' %}
 {% set dns_cfg = module_config.get('dns') or {} %}
 {% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 {# the control node by its page's name: it may be answered from every group, also from one that reaches nothing (a machine's one-time
@@ -34,18 +34,24 @@
 {# At FORWARD a translated link already has its real addresses, which can be our own. Keep the link's refusal
    ahead of every local grant, even the answers to the control node. The link's mark is set in start.sh.
    Only for the addresses that are ours as well, and not for another linked network's range inside this one's #}
+{% set translated_grants = [] %}
 {% for pname, p in (federation or {}).items() %}
 {% if (p.seen_as or {}).get('mesh') %}
 {% set mark = 300 + loop.index %}
-{% set ours = p.mesh | also_ours(mesh_subnet, federation.values() | map(attribute='mesh')) %}
+{% set ours = p.mesh | link_ranges(federation, mesh_subnet) %}
 {% for g in all_groups.values() %}
 {% set reach = g.get('reach', ['all']) or [] %}
 {% for net in ours %}
 -A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} {{ '-m connmark ! --mark ' ~ mark ~ ' ' if pname in reach or 'all' in reach else '' }}-j DROP
+{% if pname in reach or 'all' in reach %}
+{# The marked connection goes to the partner. A refusal of a local machine at the same address does not apply. #}
+{% set _ = translated_grants.append('-A KIWI_GROUPS_FWD -s ' ~ g.subnet ~ ' -o wg-fed -d ' ~ net ~ ' -m connmark --mark ' ~ mark ~ ' -j ACCEPT') %}
+{% endif %}
 {% endfor %}
 {% endfor %}
 {% endif %}
 {% endfor %}
+{{ translated_grants | join('\n') }}
 {# ... and the answers of a connection this master does not know: one that was open through the other master when that one
    went away (kiwi-server docs/design/one-address.md: a transfer stopped otherwise). TCP without SYN opens nothing either #}
 {% for ip in control_ips | unique %}
@@ -160,7 +166,9 @@
 {% endif %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
 {% for pname, p in (federation or {}).items() if p.mesh %}
--A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ p.mesh | string | replace('\n', ' ') | replace('\r', ' ') }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
+{% for net in p.mesh | link_ranges(federation) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ net }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
+{% endfor %}
 {% endfor %}
 {% endif %}
 {% if not internet %}

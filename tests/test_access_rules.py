@@ -343,7 +343,7 @@ class AccessRules(unittest.TestCase):
 
     def test_client_forwarding(self):
         def client(**kw):
-            return self.render("vpn-client/post-rules.txt", node_type="node", ssh_port=2222, **kw)
+            return self.render("vpn-client/post-rules.txt", node_type="node", ssh_port=2222, **dict(dict(vpn_provider="custom", vpn_type="wireguard"), **kw))
 
         base = ["iptables -A FORWARD -i eth0 -o eth0 -j REJECT",
                 "iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"]
@@ -383,6 +383,14 @@ class AccessRules(unittest.TestCase):
         entries = [f"{source} to {NODE} tcp:443,udp:53", f"{source} to {MASTER} any", f"{source} drop",
                    "192.168.4.0/24 all", f"{source} typo {MASTER} any",
                    f"{source} all extra", f"{source} drop extra", f"{source} to {MASTER} any extra"]
+        # The second master's range: the same machine at the same place there, and what was not given is dropped there too
+        two = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[f"{source} to {MASTER} any", f"{source} drop"], pub_iface="lan0",
+                          mesh_subnets=[MESH, "10.9.0.0/16"])
+        self.assertEqual(lines(two, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
+            f"{source} -d {MASTER} -j RETURN", f"{source} -d {MASTER.replace('10.8.', '10.9.', 1)} -j RETURN", f"{source} -j DROP")])
+        self.assertEqual(lines(two, 'iptables -I FORWARD -i "$PUB_IFACE" -d')[1:3], [
+            'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
+            'iptables -I FORWARD -i "$PUB_IFACE" -d 10.9.0.0/16 -j KIWI_GW_LAN'])
         default = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[])
         self.assertIn(f'VPN_SUBNET="{MESH}"', default)
         self.assertNotIn("-A KIWI_GW_LAN", default)
@@ -527,12 +535,11 @@ iptables -t mangle -S KIWI_HOME 3 | grep -q DROP
                                      dict(path="/feed", config="allow all;")])
         conf = self.proxy([site], public_names=["chat.example.org"], exposed={"names": {"box.example.org": NODE}})
         own = conf.split("location = /.well-known/kiwi-own {")[1].split("}")[0]
-        self.assertEqual(self.acl(own), ["deny 10.8.2.0/24", "deny 10.9.2.0/24",
-                                         "allow 10.8.0.0/16", "allow 10.9.0.0/16", "deny all"])
+        self.assertEqual(self.acl(own), ["allow 10.8.0.0/16", "allow 10.9.0.0/16", "deny all"])
         self.ordered(conf, "stream {", "default 127.0.0.1:8443;", "box.example.org 10.8.0.9:8443;", "listen 443;", "ssl_preread on;", "proxy_pass $kiwi_to;", "proxy_protocol on;",
                      "set_real_ip_from 127.0.0.1;", "real_ip_header proxy_protocol;",
                      "listen 80 default_server;", "server_name _;",
-                     "location = /.well-known/kiwi-own {", "deny 10.8.2.0/24;", "deny 10.9.2.0/24;",
+                     "location = /.well-known/kiwi-own {",
                      "allow 10.8.0.0/16;", "allow 10.9.0.0/16;", "deny all;",
                      "listen 80;", "server_name box.example.org;", "location /.well-known/acme-challenge/ {",
                      "proxy_pass http://10.8.0.9:80;", "server_name chat.home;", "allow 10.8.0.0/16;", "allow 10.9.0.0/16;", "deny all;",

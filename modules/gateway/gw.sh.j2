@@ -305,18 +305,24 @@ iptables -A KIWI_GW_LAN -s {{ w[0] }} -j RETURN
 {% elif w | length == 2 and w[1] == 'drop' %}
 iptables -A KIWI_GW_LAN -s {{ w[0] }} -j DROP
 {% elif w | length == 4 and w[1] == 'to' %}
+{# the same machine at its address in the second master's range #}
+{% for to in w[2] | parallel(mesh_subnets) %}
 {% for p in w[3].split(',') %}
 {% if p == 'any' %}
-iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ w[2] }} -j RETURN
+iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ to }} -j RETURN
 {% else %}
-iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ w[2] }} -p {{ p.split(':')[0] }} --dport {{ p.split(':')[1] }} -j RETURN
+iptables -A KIWI_GW_LAN -s {{ w[0] }} -d {{ to }} -p {{ p.split(':')[0] }} --dport {{ p.split(':')[1] }} -j RETURN
 {% endif %}
+{% endfor %}
 {% endfor %}
 {% else %}
 # lan group rule {{ r }}: not understood, left out
 {% endif %}
 {% endfor %}
 iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN
+{% for m in (mesh_subnets or [])[1:] %}
+iptables -I FORWARD -i "$PUB_IFACE" -d {{ m }} -j KIWI_GW_LAN
+{% endfor %}
 {% endif %}
 # LAN clients must not reach the containers' own addresses — but this rule sits above
 # everything else, so it must spare the replies to what the containers themselves

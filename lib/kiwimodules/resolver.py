@@ -181,7 +181,7 @@ def another_vpn(client, hostname):
             or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
 
 
-def vpn_app(ms, wanted, raw, node_type, hostname):
+def vpn_app(ms, wanted, raw, node_type, hostname, master_ip):
     """What takes a node whose list `wanted` has the mesh app onto the VPN: (the list, the apps for which the VPN client is in
     the mesh app's place, the settings `raw`). A machine whose VPN client somebody set up or named keeps it, and one with an
     app that runs in the client's network or goes out through it: one WireGuard key has one end."""
@@ -201,6 +201,10 @@ def vpn_app(ms, wanted, raw, node_type, hostname):
     raw = {k: v for k, v in raw.items() if k != "mesh"}         # (its settings do not wait for anything)
     # the same place on the VPN, and open there what the mesh app would open
     same = {"wireguard_config": mesh.get("config_a"), "mesh_ssh": mesh.get("mesh_ssh"), "vpn_ports": mesh.get("vpn_ports")}
+    if mesh.get("standby_endpoints") and client.get("standby_endpoints") is None:
+        # The client takes the same tunnel and checks the same master. Its settings have no pattern for these addresses.
+        setting = next(s for s in ms.get("mesh").settings if s.key == "standby_endpoints")
+        same.update(standby_endpoints=coerce(setting, mesh["standby_endpoints"], hostname + ".mesh"), standby_ping=master_ip)
     same = {k: v for k, v in same.items() if v is not None and client.get(k) is None}
     if same:
         raw["vpn-client"] = dict(client, **same)
@@ -246,7 +250,7 @@ def resolve_settings(role, host, modset=None):
                                 "or downloads: vpn_provider mullvad, protonvpn, …), not the network's own VPN" % where)
             wanted = [m for m in wanted if m != "mesh" and (exit_only or m != "vpn-client")]
         elif "mesh" in wanted:
-            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname)
+            wanted, host.vpn_client_for, raw = vpn_app(ms, wanted, raw, role.node_type, host.hostname, host.role_settings.get("master_ip") or getattr(host, "master_ip", ""))
         # a node whose sites strangers reach bans who keeps failing at them: fail2ban comes with it
         if (role.node_type != "master" and "reverse-proxy" in wanted and "fail2ban" not in wanted
                 and isinstance(raw.get("reverse-proxy"), dict) and raw["reverse-proxy"].get("public")

@@ -104,18 +104,26 @@ backup:
 
 validate:
   # what reaches iptables as it is written: one bad value kept the whole groups.rules from loading
+  - when: "mesh_ips | reject('ipv4') | list or mesh_ips | reject('whole', '[0-9.]+') | list"
+    error: "Each address in dns_records for the VPN server must be one IPv4 address."
   - when: "(groups or {}) is not mapping or (groups or {}).keys() | reject('whole', '[A-Za-z0-9][A-Za-z0-9_.-]*') | list or (groups or {}).values() | reject('vpn_group') | list"
     error: "Each VPN group needs a name, an IPv4 subnet and, for reach, a list of names, ports or IPv4 ranges. Ports are 1 to 65535, with no zero in front."
   - when: "(isolated_subnet and isolated_subnet is not ipv4) or (isolated_allow or []) is not vpn_targets"
     error: "Check isolated_subnet and isolated_allow. Use IPv4 addresses or ranges and ports from 1 to 65535, with no zero in front."
+  - when: "isolated_subnet and 'isolated' in (groups or {})"
+    error: "isolated_subnet already uses the group name isolated. Choose another name for your group."
   - when: "federation and federation is not mapping"
     error: "federation.yaml: the linked networks are a mapping of name to partner, not a list"
   # a partner's values come from its card, from someone else: each holds its own characters and nothing
   # more (start.sh quotes them all the same, and Pi-hole's lines take the name ending and the address)
   - when: "(federation or {}).keys() | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | map(attribute='endpoint') | reject('whole', '[][A-Za-z0-9.:_-]+') | list or (federation or {}).values() | map(attribute='public_key') | reject('whole', '[A-Za-z0-9+/=_-]+') | list or (federation or {}).values() | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (federation or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list"
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
-  - when: "(federation or {}) is not mapping or (federation or {}) is not vpn_links"
-    error: "Each linked network needs an IPv4 VPN subnet, not the same as another's, nor seen_as at the same one. Check from, as, seen_as, share, exit and internet. A port goes with a short name like papaya:22."
+  - when: "(federation or {}) is not mapping or (federation or {}) is not vpn_links(mesh_subnet)"
+    error: "Each linked network needs its own key and IPv4 VPN subnet. Two cannot have the same subnet, nor seen_as at the same one. A translated range must have the same size and be clear of the other ranges. Check from, as, seen_as, share, exit and internet. A port goes with a short name like papaya:22."
+  - when: "(federation or {}).values() | selectattr('seen_as') | rejectattr('domain', 'defined') | list or (federation or {}).values() | selectattr('seen_as') | rejectattr('dns', 'defined') | rejectattr('seen_as.dns') | list"
+    error: "With seen_as, give the linked network's domain and its DNS address in dns or seen_as.dns."
+  - when: "(federation or {}).values() | selectattr('exit') | list | length > 1"
+    error: "Only one linked network can be the exit. Check exit in federation.yaml."
   - when: "(federation or {}).values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | list"
     error: "federation.yaml: exit names groups this VPN does not have: {{ (federation or {}).values() | rejectattr('exit', 'sameas', true) | selectattr('exit') | map(attribute='exit') | sum(start=[]) | reject('in', (groups or {}).keys() | list + (['isolated'] if isolated_subnet else [])) | join(', ') }} (its groups: {{ (groups or {}).keys() | join(', ') }})"
   - when: "other_master and (['name', 'address', 'endpoint', 'public_key'] | reject('in', other_master.keys() | list) | list or not other_master_psk)"
