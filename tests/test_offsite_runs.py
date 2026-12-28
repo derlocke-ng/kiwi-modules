@@ -345,6 +345,33 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy(), 1, self.said)
         self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-b"))
 
+    def test_a_list_from_before_the_prunes_word_holds_nobody_else_up(self):
+        for name in ("sh3.home", "m1.home"):
+            self.store(name, list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        with open(self.dir + "/offsite-listed") as f:
+            lines = f.readlines()
+        self.assertEqual(lines[0], "# checked\n")
+        with open(self.dir + "/offsite-listed", "w") as f:
+            f.writelines(lines[1:])
+        for name in ("sh3.home", "m1.home"):
+            self.store(name, list("bcd"))
+        self.pruned("m1.home")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual((self.held("sh3.home"), self.held("m1.home")), (list("abcd"), list("bcd")), self.said)
+
+    def test_a_loss_after_a_first_night_that_ended_early_is_no_prune(self):
+        self.window()
+        self.store("sh3.home", list("abcdefgh"))
+        self.fake_file("clock", "3")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertFalse(self.held("sh3.home"))
+        self.fake_file("clock", "1000")
+        self.assertEqual(self.copy(), 0, self.said)
+        os.remove(self.data + "/sh3.home/data/ab/pack-a")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-a"))
+
     def test_a_prunes_word_during_the_copy_stays_for_the_next_night(self):
         self.store("sh3.home", list("abcd"))
         self.assertEqual(self.copy(), 0, self.said)

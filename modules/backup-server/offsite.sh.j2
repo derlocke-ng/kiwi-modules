@@ -697,11 +697,16 @@ gone_there() {
         ($2 == "data" || $2 == "snapshots") && !index(allowed, " " $1 " ") && !seen[$1]++ {print $1}
     ' "$run/gone.snapshots" "$run/gone.rest") || return 1
     if [[ -n $lost ]]; then
-        # The old list did not say whether a prune had been reported. Keep the copy and begin with tonight's list.
+        # A list from before prunes were reported cannot tell the two apart: what is missing of these stays there this once
         if [[ $(head -n 1 "$dir/offsite-listed") != '# checked' ]]; then
-            echo "$lost: the old list says nothing about a prune. Nothing is deleted there tonight"
-            gone_done=yes; return 0
+            echo "$lost: the old list says nothing about a prune. What is missing here of them stays there"
+            for what in snapshots index rest; do
+                awk -F/ -v lost=" ${lost//$'\n'/ } " '!index(lost, " " $1 " ")' "$run/gone.$what" > "$run/gone.new" && mv "$run/gone.new" "$run/gone.$what" || return 1
+            done
+            lost=''
         fi
+    fi
+    if [[ -n $lost ]]; then
         echo "$lost: a pack or snapshot is missing here. Was something lost here? Nothing is deleted at the other place." \
              "They come back with backup-offsite.sh restore NAME DIR; fewer on purpose: backup-offsite.sh fewer NAME"
         exit 1
@@ -719,7 +724,8 @@ listed_whole() {
     local new=$dir/offsite-listed.$$ last=()
     [[ -n $gone_done || ! -s $dir/offsite-listed ]] || last=("$dir/offsite-listed")
     local checked=''
-    [[ -z $gone_done ]] || checked='# checked'
+    # (a first list has nothing before it that a prune could explain)
+    [[ -z $gone_done && -s $dir/offsite-listed ]] || checked='# checked'
     whole_list "$run/end" && sort -mu -o "$new" "$run/all" "$run/end" "${last[@]}" <(printf '%s' "$checked") && sync "$new" && mv "$new" "$dir/offsite-listed" ||
         { rm -f "$new"; echo "this store's list could not be kept for the next night"; }
 }

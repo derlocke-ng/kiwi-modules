@@ -523,6 +523,9 @@ service() { # stop|start SERVICE...   stop: 1 when one of them still runs
 {% if runtime != 'podman' %}
         docker container inspect "$s" >/dev/null 2>&1 || continue       # left out of the stack while it was kept down: stack_up makes it
 {% endif %}
+{% if runtime == 'podman' %}
+        if [[ $verb == start ]] && masked "$s"; then continue; fi        # a person's mask (ours are gone before a start): it is not to run
+{% endif %}
         if [[ $verb == start ]]; then ask start "$s" || return 1; continue; fi
         ask stop "$s"
         # a start that somebody else asks for in that moment cancels the stop (systemd's "Job canceled": a machine that was just
@@ -578,8 +581,8 @@ keep_down() { # MODULE
     # The masks of ours, written down before the mark: only these go again, one a person set stays. A mark without that list is
     # from before there was one, when all of them were ours
     local pending=$DIR/not-back/.$1.unmask ours=()
-    if [[ -e $pending ]]; then read -rd '' -a ours < "$pending"
-    elif [[ -e $f ]]; then ours=("${list[@]}"); fi
+    if [[ -e $pending ]]; then mapfile -t ours < "$pending" || return 1
+    elif [[ -e $f ]]; then mapfile -t ours < "$f" || return 1; ours+=("${list[@]}"); fi
     for s in "${list[@]}"; do
         [[ " ${ours[*]} " != *" $s "* ]] || continue
         masked "$s" || ours+=("$s")
@@ -587,14 +590,16 @@ keep_down() { # MODULE
     set_down "$pending" "$1" "${ours[@]}" || return 1
 {% endif %}
     # each written beside its place first: a second try on a full disk keeps the mark of the first
-    if [[ $REPO_HOST != "$HOST" ]]; then set_down "$from" "$1" "$REPO_HOST" || return 1; fi
-    set_down "$f" "$1" "${list[@]}" || return 1
+    if ! { [[ $REPO_HOST == "$HOST" ]] || set_down "$from" "$1" "$REPO_HOST"; } || ! set_down "$f" "$1" "${list[@]}"; then
+        [[ -n $again ]] || rm -f "$DIR/not-back/.$1.unmask"
+        return 1
+    fi
     [[ $REPO_HOST != "$HOST" ]] || rm -f "$from" || return 1
     # the mark's name in its folder on the disk before the first file is put back (set_down syncs only the file)
     if ! sync "$DIR/not-back" "$DIR"; then [[ -n $again ]] || let_up "$1"; return 1; fi
 {% if runtime == 'podman' %}
     for s in "${ours[@]}"; do
-        systemctl mask "$s.service" >/dev/null 2>&1 || { [[ -n $again ]] || let_up "$1"; return 1; }
+        [[ -z $s ]] || systemctl mask "$s.service" >/dev/null 2>&1 || { [[ -n $again ]] || let_up "$1"; return 1; }
     done
 {% endif %}
 }
@@ -639,7 +644,7 @@ let_up() { # MODULE: may start again
 unmask() { # MODULE SERVICE...
     local s
     for s in "${@:2}"; do
-        systemctl unmask "$s.service" >/dev/null 2>&1 || { echo "backup: $1: could not unmask $s" >&2; return 1; }
+        [[ -z $s ]] || systemctl unmask "$s.service" >/dev/null 2>&1 || { echo "backup: $1: could not unmask $s" >&2; return 1; }
     done
     rm -f "$DIR/not-back/.$1.unmask" && sync "$DIR/not-back"
 }
@@ -648,14 +653,14 @@ masked() { case $(systemctl is-enabled "$1.service" 2>/dev/null) in masked|maske
 
 # The power went after the mark was gone and before the last unmask: the app's data is back, and nobody could start it
 unmask_left() {
-    local f m s units
+    local f m s units=()
     for f in "$DIR"/not-back/.*.unmask; do
         [[ -f $f ]] || continue
         m=${f##*/.}; m=${m%.unmask}
         [[ ! -e $DIR/not-back/$m ]] || continue
-        read -rd '' -a units < "$f"
+        mapfile -t units < "$f" || continue
         unmask "$m" "${units[@]}" || continue
-        for s in "${units[@]}"; do systemctl start --no-block "$s.service" >/dev/null 2>&1 || true; done
+        for s in "${units[@]}"; do [[ -z $s ]] || systemctl start --no-block "$s.service" >/dev/null 2>&1 || true; done
         echo "backup: $m: started again (the power went at the end of its restore)"
     done
 }
@@ -670,11 +675,6 @@ release() { # MODULE SERVICE...: also for start-anyway, which keeps what is ther
         return 1
     fi
     if let_up "$m"; then
-{% if runtime == 'podman' %}
-        local s up=()
-        for s; do masked "$s" || up+=("$s"); done      # (still masked: a person's, who does not want it to run)
-        set -- "${up[@]}"
-{% endif %}
         service start "$@" && return 0
         # Its data is whole and written down as back. A mark now would have the next automatic restore go over what it, or the
         # person who repaired it by hand, has written since. A move keeps its marks: its data is still on the other machine

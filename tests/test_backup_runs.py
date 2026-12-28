@@ -789,6 +789,10 @@ class BackupRuns(unittest.TestCase):
         open(mask, "w").close()
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         self.assertTrue(os.path.exists(mask))
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertEqual(self.run_it("start-anyway", "paperless"), 0, self.said)
+        self.assertTrue(os.path.exists(mask))
 
     def test_a_mark_from_before_the_list_of_masks_lets_every_service_up(self):
         self.machine().put("monday")
@@ -818,6 +822,86 @@ class BackupRuns(unittest.TestCase):
         self.assertTrue(self.mark("not-back/.paperless.from"))
         self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 0, self.said)
         self.assertEqual(self.read("BULK", "paperless"), "newer")
+
+    def test_a_power_cut_in_the_middle_leaves_it_down(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.put("tuesday")
+        self.wrong("kill paperless,bulk")
+        self.assertNotEqual(self.run_it("restore", "paperless"), 0)
+        self.wrong()
+        self.boot()
+        self.assertEqual((self.up("paperless"), self.up("vault")), ({"stopped"}, {"running"}))
+        n = len([x for x in self.log() if x.startswith("stored paperless")])
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertEqual(len([x for x in self.log() if x.startswith("stored paperless")]), n)
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual((self.up("paperless"), self.read("BULK", "paperless")), ({"running"}, "monday"))
+
+    def test_where_it_cannot_be_marked_nothing_is_restored(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.put("tuesday")
+        with open(os.path.join(self.docker, "kiwi", "backup", "not-back"), "w"):         # (no folder can be made there: as on a full disk)
+            pass
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.up("paperless")), ("tuesday", {"running"}), self.said)
+
+    def test_a_folder_that_was_moved_is_found_out_before_anything_is_touched(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        with open(self.script) as f:
+            s = f.read()
+        for m in self.parts["BULK", "paperless"]:
+            s = s.replace(m, m.replace("kn-paperless", "kn-paperless-new"))
+        with open(self.script, "w") as f:
+            f.write(s)
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.up("paperless"), self.mark("not-back/paperless")), ("tuesday", {"running"}, False), self.said)
+
+    # ---- whose data is the newest --------------------------------------------------------------
+    def other(self, host, text):
+        """The same apps' backups as another machine made them, a moment ago."""
+        s = os.path.join(self.fake, "servers", "one.home")
+        shutil.copytree(os.path.join(s, "sh3.home"), os.path.join(s, host))
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        for f in os.listdir(os.path.join(s, host)):
+            p = os.path.join(s, host, f)
+            with open(p) as fh:
+                d = json.load(fh)
+            d.update(hostname=d["hostname"].replace("sh3.home", host), time=stamp,
+                     files={k: v.split(": ")[0] + ": " + text for k, v in d["files"].items()})
+            with open(p, "w") as fh:
+                json.dump(d, fh)
+
+    ENV = "RESTIC_PASSWORD=x\nRESTIC_REST_PASSWORD=y\n"
+
+    def test_an_app_that_moved_to_a_rebuilt_machine_is_not_overwritten_with_its_old_self(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)          # it ran here once
+        self.other("m1.home", "a week later")
+        self.rebuilt()
+        self.put("a fresh install")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "--after", str(int(time.time()) - 3600), "paperless", stdin=self.ENV), 0, self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "a week later")
+        self.assertEqual(self.service(), 0, self.said)          # the night after: the others come back, this one stays
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless"), self.read("FROZEN", "vault")),
+                         ("a week later", "a week later", "monday"), self.said)
+
+    def test_a_move_that_broke_off_does_not_point_at_the_older_copy(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.other("m1.home", "a week later")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.assertIn("Its data is still on m1.home", self.said)
+        source = os.path.join(self.docker, "kiwi", "backup", "not-back", ".paperless.from")
+        with open(source) as f:                                 # (kiwi-server's Restore again reads whose backups it takes)
+            self.assertEqual(f.read(), "m1.home\n")
+        self.wrong()
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 0, self.said)
+        self.assertEqual((self.read("BULK", "paperless"), os.path.exists(source)), ("a week later", False))
 
     def test_a_move_takes_every_part_or_nothing(self):
         """A move takes every part of the app from the backup made after it stopped, or nothing (a review, 25 Dec 2026)."""
