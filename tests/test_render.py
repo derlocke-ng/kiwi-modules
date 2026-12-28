@@ -5,6 +5,7 @@ secrets derive from the same seed). Run: python3 -m unittest discover -s tests
 """
 import base64
 import calendar
+import configparser
 import contextlib
 import datetime
 import difflib
@@ -458,6 +459,18 @@ class TestRender(unittest.TestCase):
         self.assertIn("deny 10.9.1.0/24;", conf)
         self.assertIn("deny 10.9.5.0/24;", conf)
         self.assertIn("allow 10.9.0.0/16;", conf)
+
+    def test_fail2ban_spares_both_vpn_ranges_with_ignore_home_off(self):
+        node = self._mesh_node("bans")
+        node["node"]["modules"].append("fail2ban")
+        node["node"]["fail2ban"] = {"ignore_home": False, "ignore": ["198.51.100.7"]}
+        out = self.render("bans", node)
+        jail = configparser.RawConfigParser()
+        jail.read_string(read(out, "kn-fail2ban/config/fail2ban/jail.d/kiwi.local"))
+        ignored = [ipaddress.ip_network(net, strict=False) for net in jail["sshd"]["ignoreip"].split()]
+        for addr in ("10.8.5.4", "10.9.5.4", "198.51.100.7", "127.0.0.1", "::1", "172.128.0.2"):
+            self.assertTrue(any(ipaddress.ip_address(addr) in net for net in ignored), addr)
+        self.assertFalse(any(ipaddress.ip_address("10.10.5.4") in net for net in ignored))
 
     def test_the_mesh_app_is_the_vpn_an_app_wants_and_only_an_exit_brings_gluetun(self):
         """Two masters in use (docs/design/two-masters.md): a node runs mesh instead of vpn-client. Cloud, paste and
@@ -1009,9 +1022,9 @@ class TestRender(unittest.TestCase):
             conf = f.read()
         return out, conf
 
-    def ask_policy(self, out, requests):
+    def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
-        r = subprocess.run([sys.executable, os.path.join(out, "km-nostr-relay", "write-policy.py")],
+        r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
                            input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return [json.loads(line) for line in r.stdout.splitlines()]
@@ -1040,6 +1053,14 @@ class TestRender(unittest.TestCase):
 
     def verdicts(self, answers):
         return [a["action"] for a in answers]
+
+    def test_the_relay_takes_posts_from_both_vpn_ranges(self):
+        node = self._mesh_node("posts")
+        node["node"]["modules"].extend(["reverse-proxy", "nostr-relay"])
+        node["node"]["reverse-proxy"] = dict(TLS)
+        out = self.render("posts", node)
+        answers = self.ask_policy(out, [self.post(self.PERSON, addr) for addr in ("10.8.5.4", "10.9.5.4", "10.10.5.4", self.OUTSIDE)], prefix="kn")
+        self.assertEqual(self.verdicts(answers), ["accept", "accept", "reject", "reject"])
 
     def test_the_relay_takes_posts_from_the_mesh_and_admins(self):
         out, conf = self.relay_files("hub5", write_pubkeys=[self.ADMIN])
