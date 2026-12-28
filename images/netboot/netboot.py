@@ -494,6 +494,7 @@ def put(mac, stream, out=sys.stderr):
 def clear(mac):
     """Its folder goes: out of the way in one step first, then file by file. In place, a request that came between the note of
     what went and piece.json was the first one again, and got the machine's own file a second time."""
+    mac = norm_mac(mac)
     if not os.path.isdir(piece_dir(mac)):
         return
     # (a name nobody has, not a folder made for it: with the disk full it goes as well)
@@ -519,7 +520,15 @@ def drop(mac, why="dropped", detail=""):
     piece = read_piece(mac, now=0) or {}
     # said first, then gone: whoever sees it no longer waiting finds why (CI, 13 Dec 2026: the test read the events in
     # the moment between the two, twice in a day)
-    event(why, mac, piece.get("name", ""), detail, piece.get("id", ""))
+    what = (why, mac, piece.get("name", ""), detail, piece.get("id", ""))
+    try:
+        event(*what)
+    except OSError:         # (the memory is full: its folder, with its secrets, goes all the same, and makes room for the note)
+        clear(mac)
+        try:
+            event(*what)
+        except OSError as e:
+            say("%s (%s) waits no more (%s), which could not be noted: %s" % (what[2] or mac, mac, why, e))
     clear(mac)
     tell_server()
 
