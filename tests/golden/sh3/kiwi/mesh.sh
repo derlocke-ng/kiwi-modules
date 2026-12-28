@@ -273,7 +273,7 @@ N
     # A finding lies in its file of $looks until it is read; an empty file is none
     found() { local f=$looks/$1; [ -s "$f" ] || return 1; cat "$f"; : > "$f"; }          # NAME: what was found, once
     finds() { local f=$looks/$1; { printf '%s\n' "$2" > "$f.new"; } 2>/dev/null && mv -f "$f.new" "$f" || true; }      # NAME TEXT (the watch may have ended)
-    declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0) tried=([a]='' [b]='')
+    declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0) tried=([a]='' [b]='') turn=([a]=-1000 [b]=-1000)
     look_up() {     # LETTER: its master's name in the background; one at a time
         local host; host=$(place "$1"); host=${host%:*}
         if [ -z "$host" ] || numbered "$host"; then return 0; fi
@@ -282,7 +282,7 @@ N
         looking[$1]=$!
     }
     follow() {      # LETTER: its tunnel goes where its master is
-        local to host port now ip ips got
+        local to host port now ip ips got round next
         local -a choices
         command -v wg >/dev/null 2>&1 || return 0
         to=$(place "$1"); host=${to%:*}; port=${to##*:}; now=$(goes_to "$1")
@@ -309,15 +309,21 @@ N
             if [ -n "${known[$1]}" ] && [[ " $ips " == *" ${known[$1]} "* ]]; then return 0; fi
             if [ -n "${MASTER[$1]}" ] && command -v ping >/dev/null && { [ "$1" != a ] || [ "$ip" != "$left" ]; }; then return 0; fi
         fi
-        # A name may give its addresses in another order each time. Try each once, IPv4 first.
+        # A name may give its addresses in another order each time. Each has its turn, IPv4 first, and 15 seconds to answer.
+        # After the last one it begins again: a master that was only restarted answers where it was asked before.
+        if [ -n "$ip" ] && (( tick - turn[$1] < ${KIWI_MESH_TURN:-15} )); then return 0; fi
         if [ -n "$ip" ] && [[ " ${tried[$1]} " != *" $ip "* ]]; then tried[$1]+=" $ip"; fi
         read -r -a choices <<<"$ips"
-        for ip in "${choices[@]}"; do
-            [[ " ${tried[$1]} " != *" $ip "* ]] || continue
-            if connect "$1" "$ip:$port"; then
-                known[$1]=$ip; lan_left[$1]=''; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"
-                break
-            fi
+        for round in 1 2; do
+            for next in "${choices[@]}"; do
+                [[ " ${tried[$1]} " != *" $next "* ]] || continue
+                if connect "$1" "$next:$port"; then
+                    known[$1]=$next; lan_left[$1]=''; turn[$1]=$tick
+                    echo "mesh: the master $host is asked at $next${now:+, not at $ip any more}"
+                    return 0
+                fi
+            done
+            tried[$1]=" $ip"
         done
     }
     # ---- a master at this site, at its LAN address -------------------------------------------------------------------
