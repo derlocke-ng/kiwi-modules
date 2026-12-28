@@ -2176,7 +2176,7 @@ esac
                     with open(os.path.join(d, "%s.%s" % (host, kind)), "w") as f:
                         json.dump([{"time": t, "short_id": i} for k, t, i in held if k == kind], f)
             prog = ("set -uo pipefail\nDIR=%s\nHOST=h REPO_HOST=h\nASK_LIMIT=3m\nTARGETS=(https://a.home https://b.home)\nMODULES=(cloud)\nAFTER=0\n"
-                    "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
+                    "declare -A BULK=([cloud]='/files') FROZEN=([cloud]='/db') NO_RESTORE=([cloud]='') ASIDE=([cloud]='') SERVICES=([cloud]='')\n" % shlex.quote(d)
                     + funcs + "\nKIWI_RESTORING=$DIR/run/restoring\nrestic() { local h=${TARGET#https://}; case \"$*\" in *cloud,frozen*) cat \"$DIR/$h.frozen\" ;; *) cat \"$DIR/$h.bulk\" ;; esac; }\n"
                     "stack_up() { :; }\nsettled() { :; }\nafter_restore() { :; }\nput_back() { [[ ${6:-} == look ]] || echo \"put $2 ${4#https://} $5\"; }\nrestore %s\necho rc=$?\n" % args)
             r = subprocess.run(["bash", "-c", prog], capture_output=True, text=True)
@@ -2220,7 +2220,7 @@ esac
             "\nkeep_down() { :; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
-            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') ASIDE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
                     + funcs + "\nhas_mine() { :; }" + "\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
                     "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1, marked $(( $(cat \"$KIWI_RESTORING\") == $$ ))\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
                     "systemctl() { echo \"systemctl $*\" >&2; [[ $1 != is-active ]] || echo %s; [[ $1 != stop || %s == inactive ]]; }\n"
@@ -2244,7 +2244,7 @@ esac
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
             d = tempfile.mkdtemp(dir=self.tmp)
-            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') ASIDE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
                     + funcs + "\nhas_mine() { :; }\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
                     "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1: $(cat $DIR/unit)\"; }\nKIWI_RESTORING=$DIR/run/restoring\n"
                     "echo active > $DIR/unit; echo %d > $DIR/cancel\n"
@@ -2269,7 +2269,7 @@ esac
             "\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
             d = tempfile.mkdtemp(dir=self.tmp)
-            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
+            prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault)\ndeclare -A BULK=([vault]='') FROZEN=([vault]='/x') NO_RESTORE=([vault]='') ASIDE=([vault]='') SERVICES=([vault]='kn-vault') NOT_OVER=([vault]='')\nHOST=h REPO_HOST=h\n" % shlex.quote(d)
                     + funcs + "\nhas_mine() { :; }\nname() { echo lychee; }\nfreshest_of() { echo 'https://b aaaa'; }\nstack_up() { :; }\nafter_restore() { :; }\n"
                     "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1: $(cat $DIR/unit)\"; }\nKIWI_RESTORING=$DIR/run/restoring KS_STARTS_LOCK=$DIR/run/starts.lock KS_STARTS_WAIT=%s\n"
                     "echo true > $DIR/unit; echo %d > $DIR/again; mkdir $DIR/run\n"
@@ -2462,7 +2462,7 @@ esac
         place = os.path.join(self.tmp, "place")
         os.makedirs(d, exist_ok=True)
         os.makedirs(place, exist_ok=True)
-        prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault cloud wg)\ndeclare -A FROZEN BULK NO_RESTORE\n"
+        prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault cloud wg)\ndeclare -A FROZEN BULK NO_RESTORE ASIDE=([vault]= [cloud]= [wg]=)\n"
                 'FROZEN[vault]="/v:/source/v"; BULK[vault]=""; NO_RESTORE[vault]=""\n'
                 'FROZEN[cloud]="cloud_db:/volume/cloud_db $DIR/dumps/cloud:/source$DIR/dumps/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
                 'FROZEN[wg]="/wg:/source/wg"; BULK[wg]=""; NO_RESTORE[wg]="it carries the mesh"\n'
@@ -2834,13 +2834,42 @@ trap 'test_clean' EXIT
         once its services run again. A module without after_restore: nothing."""
         import subprocess
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
-        self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
+        self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || { rc=1; echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertRegex(script, r'    stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
+        self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
         self.assertNotIn("nc_scan nextcloud", plain.split("after_restore() {")[1].split("\n}")[0])
+
+    def test_an_app_that_runs_through_its_restore_names_nothing_else(self):
+        """Backlog 581: `aside: true` (dns) stops nothing for a backup or a restore. So its block may name no folder, volume or
+        container, and the script knows none of its services: nothing in it can stop the machine's DNS."""
+        from kiwimodules import modules
+        real, seen = modules.Renderer.backup_sources, []
+
+        def sources(r, *a):
+            dns = r.ms.get("dns")
+            block = dns.backup
+            for more in ({"paths": ["/x"]}, {"volumes": ["x"]}, {"frozen": {"containers": ["x"]}}, {"exclude": ["x"]}, {"before": []},
+                         {"after_restore": []}, {"aside": "yes"}):
+                dns.backup = dict(block, **more)
+                with self.assertRaisesRegex(modules.KiwiError, "aside: true goes with before: and after_restore:"):
+                    real(r, *a)
+            dns.backup = block
+            seen.extend(real(r, *a))
+            return real(r, *a)
+        host = self.public_hub()
+        host["master"]["modules"] = [*host["master"]["modules"], "backup"]
+        host["master"]["backup"] = {"server": "https://backup.lychee.home"}
+        with mock.patch.object(modules.Renderer, "backup_sources", sources):
+            script = read(self.render("aside", host), "kiwi/backup.sh")
+        dns = next(s for s in seen if s["name"] == "dns")
+        self.assertEqual((dns["services"], dns["freeze"], dns["bulk"]), ([], [], []))
+        self.assertEqual(dns["frozen"], ["/home/user/docker/kiwi/backup/dumps/dns:/source/home/user/docker/kiwi/backup/dumps/dns"])
+        self.assertIn('SERVICES[dns]=""\n', script)
+        self.assertIn('ASIDE[dns]="yes"\n', script)
+        self.assertIn('ASIDE[reverse-proxy]=""\n', script)
 
     def test_a_backup_keeps_the_certificates_of_a_public_site(self):
         host = self.public_hub()

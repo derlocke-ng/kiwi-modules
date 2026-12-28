@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -134,7 +135,7 @@ if cmd == "backup":
     files = {}
     for p in paths:
         for top, _d, names in os.walk(real(p)):
-            for n in names: files[p + (top + "/" + n)[len(real(p)):]] = open(top + "/" + n).read()
+            for n in names: files[p + (top + "/" + n)[len(real(p)):]] = open(top + "/" + n, encoding="latin-1", newline="").read()
     t = opt("--time")
     stamp = t.replace(" ", "T") + "Z" if t else time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%09dZ" % (time.time_ns() % 10**9)
     n = len(snaps) + 1; sid = "%s%06x" % (tags[1][:2].replace("fr", "fa").replace("bu", "bb"), n)
@@ -180,7 +181,7 @@ if cmd == "restore":
         shutil.rmtree(home, ignore_errors=True); os.makedirs(home)
         for p, text in s["files"].items():
             if p.startswith(inner + "/") and not bad:
-                os.makedirs(os.path.dirname(home + p[len(inner):]), exist_ok=True); open(home + p[len(inner):], "w").write(text)
+                os.makedirs(os.path.dirname(home + p[len(inner):]), exist_ok=True); open(home + p[len(inner):], "w", encoding="latin-1", newline="").write(text)
     if kill: import signal; os.kill(os.getppid(), signal.SIGKILL); sys.exit(1)
     log("restored", s["tags"][0] + "," + s["tags"][1], s["short_id"])
     sys.exit("restic: the server closed the connection" if bad else 0)
@@ -209,12 +210,12 @@ class BackupRuns(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def machine(self, name="sh3", modules=("vault", "paperless"), paperless=None, **backup):
+    def machine(self, name="sh3", modules=("vault", "paperless"), paperless=None, dns=None, **backup):
         """A machine's own backup script, its apps' folders with a file in each. Two apps: one with a database, one with both."""
         self.docker = os.path.join(self.tmp, name)
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
         node.update(modules=["vpn-client", "reverse-proxy", *modules, "backup"], docker_dir=self.docker,
-                    backup=dict({"server": "https://one.home"}, **backup), **({"paperless": paperless} if paperless else {}))
+                    backup=dict({"server": "https://one.home"}, **backup), **({"paperless": paperless} if paperless else {}), **({"dns": dns} if dns else {}))
         self.made = getattr(self, "made", 0) + 1
         with mock.patch.object(machine.Secrets, "older_secrets", lambda _s, _h, _m, key: self.older.get(key, []), create=True):
             out = self.render("%s%d" % (name, self.made), dict(SH3, node=node))
@@ -1619,6 +1620,265 @@ class BackupRuns(unittest.TestCase):
         d = os.path.join(self.docker, "kiwi", "backup", "holds")
         self.assertEqual({os.stat(os.path.join(d, *x)).st_mode & 0o777 for x in ((), ("paperless",))}, {0o700})
         self.assertEqual(os.stat(os.path.join(d, "paperless", "secrets")).st_mode & 0o777, 0o600)
+
+
+# ---- Pi-hole's typed-in lists (backlog 581) ----------------------------------------------------
+# A Pi-hole whose commands run for real, with a folder of its own for /etc/pihole: what the script has the container do is tried,
+# and the zip it writes is read by python's zipfile. busybox's flock knows no -w. What goes wrong ($FAKE/fail): "pihole away" (no
+# name is answered), "pihole export", "pihole refuse", "pihole half" (the script is killed when only the settings are in), "pihole
+# fetch" (it is killed while the blocklists are fetched)
+PIHOLE = r'''#!/usr/bin/env -S python3 -IS
+import json, os, re, shutil, signal, sqlite3, sys, zipfile
+F = os.environ["FAKE"]; P = F + "/etc-pihole"; me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
+def fails(what):
+    return os.path.exists(F + "/fail") and what in open(F + "/fail").read().splitlines()
+def items(text):    # {(section, key): its lines}
+    out, section, key = {}, "", None
+    for line in text.splitlines():
+        if re.match(r"\[.*\]$", line): section, key = line, None
+        elif re.match(r" *\w+ = ", line): key = (section, line.split(" = ")[0].strip()); out[key] = line
+        elif key and re.match(r' *("|\])', line): out[key] += "\n" + line
+    return out
+def log(what): open(F + "/log", "a").write(what + "\n")
+if me == "dig": sys.exit(9 if fails("pihole away") else 0)
+if me == "flock": assert a[0] == "-n", "busybox: unrecognized option"; os.execv("/usr/bin/flock", ["flock"] + a)
+if me == "pihole":
+    assert a == ["-g"]; log("pihole -g")
+    if fails("pihole fetch"): os.kill(int(open(os.environ["KIWI_RESTORING"] + ".pid").read()), signal.SIGKILL)
+    sys.exit(0)
+if me == "unzip":
+    z = zipfile.ZipFile(a[1])
+    for n in a[2:]: z.extract(n)
+    sys.exit(0)
+if a[0] == "sqlite3":
+    for row in sqlite3.connect(a[1]).execute(a[2]): print("|".join(map(str, row)))
+elif a[0] == "--config":
+    section, key = a[1].rsplit(".", 1)
+    got = re.findall(r'^ *"(.*)",?$', items(open(P + "/pihole.toml").read()).get(("[%s]" % section, key), ""), re.M)
+    print("[ %s ]" % ", ".join(got) if got else "[]")
+elif a == ["--teleporter"]:
+    print("5 FTLCONF environment variables found")
+    if fails("pihole export"): print("Failed to create Teleporter ZIP file"); sys.exit(1)
+    with zipfile.ZipFile("pi-hole_x_teleporter.zip", "w", zipfile.ZIP_DEFLATED) as z:
+        for n in ("pihole.toml", "gravity.db", "dhcp.leases", "pihole-FTL.db"): z.write(P + "/" + n, "etc/pihole/" + n)
+elif a[0] == "--teleporter":
+    z = zipfile.ZipFile(a[1]); assert z.testzip() is None and z.namelist() == ["etc/pihole/pihole.toml", "etc/pihole/gravity.db"], z.namelist()
+    if fails("pihole refuse"): print("Failed to read Teleporter ZIP file"); sys.exit(1)
+    now, new = items(open(P + "/pihole.toml").read()), items(z.read("etc/pihole/pihole.toml").decode())
+    now.update({k: v for k, v in new.items() if "(env)" not in now.get(k, "")}); text = ""
+    for s in dict.fromkeys(k[0] for k in now): text += "\n".join([s] + [v for k, v in now.items() if k[0] == s]) + "\n"
+    open(P + "/pihole.toml", "w").write(text)
+    if fails("pihole half"): os.kill(int(open(os.environ["KIWI_RESTORING"] + ".pid").read()), signal.SIGKILL); sys.exit(1)
+    open(P + "/gravity.db", "wb").write(z.read("etc/pihole/gravity.db")); log("pihole took it")
+else: sys.exit("pihole-FTL: " + " ".join(a))
+'''
+TOML = """# Pi-hole configuration file (v6.9.1)
+[dns]
+  # Upstream DNS Servers
+  upstreams = [
+    "10.8.0.1#5335"
+  ] ### CHANGED (env), default = []
+  hosts = [%s] ### CHANGED, default = []
+  cnameRecords = []
+  dnssec = %s
+  listeningMode = "ALL" ### CHANGED (env), default = "LOCAL"
+[dhcp]
+  hosts = []
+[webserver.api]
+  # API password hash
+  pwhash = "$BALLOON-SHA256$the-password" ### CHANGED, default = ""
+  totp_secret = "%s"
+  app_pwhash = ""
+"""
+
+
+class PiholeLists(unittest.TestCase):
+    write, render, tearDown = BackupRuns.write, BackupRuns.render, BackupRuns.tearDown
+    machine, place, put, read = BackupRuns.machine, BackupRuns.place, BackupRuns.put, BackupRuns.read
+    wrong, run_it, fstab, service = BackupRuns.wrong, BackupRuns.run_it, BackupRuns.fstab, BackupRuns.service
+    mark, rebuilt, stored, log = BackupRuns.mark, BackupRuns.rebuilt, BackupRuns.stored, BackupRuns.log
+
+    def setUp(self):
+        BackupRuns.setUp(self)
+        self.env["KIWI_PIHOLE_WAIT"] = "0"
+        p = os.path.join(self.fake, "bin", "podman")
+        with open(p) as f:
+            text = f.read()
+        a = 'if a[0] == "exec" and "NEW" in a:\n'
+        self.assertEqual(text.count(a), 1)
+        with open(p, "w") as f:
+            f.write(text.replace(a, 'if a[0] == "exec" and "kn-pihole" in a:\n'
+                                    '    if state("kn-pihole") != "running": sys.exit("no container is running")\n'
+                                    '    os.environ["PATH"] = F + "/in-pihole:" + os.environ["PATH"]; c = a[a.index("kn-pihole") + 1:]\n'
+                                    '    os.execvp(c[0], [x.replace("/etc/pihole", F + "/etc-pihole") if n < 3 or x.startswith("/etc/") else x for n, x in enumerate(c)])\n' + a))
+        for d in ("etc-pihole", "in-pihole"):
+            os.makedirs(os.path.join(self.fake, d))
+        for n in ("dig", "flock", "pihole", "pihole-FTL", "unzip"):
+            with open(os.path.join(self.fake, "in-pihole", n), "w") as f:
+                f.write(PIHOLE)
+            os.chmod(os.path.join(self.fake, "in-pihole", n), 0o755)
+        self.pihole()
+
+    def etc(self, name):
+        return os.path.join(self.fake, "etc-pihole", name)
+
+    def pihole(self, hosts=(), deny=(), clients=(), lists=(), secret="", dnssec="false"):
+        """What is typed into the machine's Pi-hole: no arguments, a fresh one with its default blocklist."""
+        with open(self.etc("pihole.toml"), "w") as f:
+            f.write(TOML % ("".join('\n    "%s",' % h for h in hosts).rstrip(",") + ("\n  " if hosts else ""), dnssec, secret))
+        for n in ("gravity.db", "pihole-FTL.db"):
+            if os.path.exists(self.etc(n)):
+                os.remove(self.etc(n))
+        d = sqlite3.connect(self.etc("gravity.db"))
+        d.executescript('create table "group" (id, name); insert into "group" values (0, "Default"); create table domainlist (domain);'
+                        "create table client (ip); create table adlist (address, comment);")
+        d.execute("insert into adlist values ('https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts', 'Added during install')")
+        d.executemany("insert into domainlist values (?)", [(x,) for x in deny])
+        d.executemany("insert into client values (?)", [(x,) for x in clients])
+        d.executemany("insert into adlist values (?, null)", [(x,) for x in lists])
+        d.commit()
+        d.close()
+        for n, text in (("pihole-FTL.db", "aa:bb:cc:dd:ee:ff"), ("dhcp.leases", "aa:bb:cc:dd:ee:ff"), ("gravity.lock", "")):
+            with open(self.etc(n), "w") as f:
+                f.write(text)
+
+    def typed(self):
+        """(its local names, what it denies), as Pi-hole holds them now."""
+        with open(self.etc("pihole.toml")) as f:
+            hosts = re.search(r"^\[dns\].*?^  hosts = \[(.*?)\]", f.read(), re.S | re.M).group(1)
+        d = sqlite3.connect(self.etc("gravity.db"))
+        deny = [x for (x,) in d.execute("select domain from domainlist")]
+        d.close()
+        return re.findall('"(.*?)"', hosts), deny
+
+    def kept(self):
+        """The files of dns in its newest snapshot."""
+        found = []
+        for p in self.stored():
+            with open(os.path.join(self.fake, "servers", p)) as f:
+                s = json.load(f)
+            if s["tags"][0] == "dns" and s["hostname"] == "sh3.home":
+                found.append((s["n"], s["files"]))
+        return {os.path.basename(k): v for k, v in max(found, key=lambda x: x[0])[1].items()} if found else None
+
+    def two(self):
+        self.machine(modules=("vault", "dns"), dns={"pihole_password": "golden-pihole"})
+        self.put("monday")
+        shutil.rmtree(os.path.join(self.docker, "kiwi", "backup", "dumps", "dns"), ignore_errors=True)       # (put's own file)
+        return self
+
+    def undisturbed(self):
+        """No container or unit of Pi-hole was stopped, started or masked."""
+        self.assertEqual([x for x in self.log() if re.match("(systemctl|started) .*kn-(pihole|dns-up)", x)], [])
+
+    def test_what_a_person_typed_comes_back(self):
+        self.two().pihole(hosts=["10.0.0.7 printer.home"], deny=["bad.example"], clients=["10.0.0.50"], dnssec="true")
+        self.assertEqual(self.service(), 0, self.said)
+        d = os.path.join(self.docker, "kiwi", "backup", "dumps", "dns")
+        self.assertEqual(sorted(os.listdir(d)), ["gravity.db", "pihole.toml"])
+        self.assertEqual({os.stat(os.path.join(d, n)).st_mode & 0o777 for n in os.listdir(d)}, {0o600})
+        with open(os.path.join(d, "pihole.toml")) as f:
+            toml = f.read()
+        self.assertIn('"10.0.0.7 printer.home"', toml)
+        self.assertIn("dnssec = true", toml)
+        for gone in ("pwhash", "the-password", "totp_secret", "(env)", "upstreams = ", "5335", "listeningMode"):
+            self.assertNotIn(gone, toml)
+        self.pihole(hosts=["10.0.0.9 other.home"], deny=["later.example"], secret="THEIRS")
+        self.assertEqual(self.run_it("restore", "dns"), 0, self.said)
+        self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], ["bad.example"]), self.said)
+        with open(self.etc("pihole.toml")) as f:
+            now = f.read()
+        for stays in ("$the-password", 'totp_secret = "THEIRS"', '"10.8.0.1#5335"'):
+            self.assertIn(stays, now)
+        self.assertEqual([x for x in self.log() if x.startswith("pihole")], ["pihole took it", "pihole -g"])
+        self.undisturbed()
+        self.assertNotIn("systemctl start kiwi-stack.target", self.log())       # (nothing was stopped for it)
+        self.assertEqual(os.listdir(os.path.join(self.docker, "kiwi", "backup", "to-import")), [])
+
+    def test_restore_all_goes_over_nothing_typed_in(self):
+        self.two().pihole(hosts=["10.0.0.7 printer.home"], deny=["bad.example"])
+        self.assertEqual(self.service(), 0, self.said)
+        self.env["KIWI_RESTORE_ALL"] = "1"
+        for what in ({"deny": ["new.example"]}, {"hosts": ["10.0.0.9 new.home"]}, {"clients": ["10.0.0.51"]}, {"lists": ["https://lists.example/a"]}):
+            self.pihole(**what)
+            before = self.typed()
+            self.assertEqual(self.run_it("restore", "vault", "dns"), 0, self.said)
+            self.assertEqual(self.typed(), before, what)
+            self.assertIn("dns is left as it is", self.said)
+        self.pihole()
+        self.assertEqual(self.run_it("restore", "vault", "dns"), 0, self.said)
+        self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], ["bad.example"]), self.said)
+        self.undisturbed()
+
+    def test_a_rebuilt_machine_gets_them_back_and_waits_for_nothing(self):
+        self.two().pihole(deny=["bad.example"])
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.pihole()
+        self.wrong("pihole away")
+        self.assertEqual(self.service(), 0, self.said)              # the other app is back, and is backed up again
+        self.assertTrue(self.mark("last-success"), self.said)
+        self.assertEqual(self.typed(), ([], []))
+        with open(os.path.join(self.tmp, "kept.db"), "wb") as f:    # the newest backup is still the one with the lists
+            f.write(self.kept()["gravity.db"].encode("latin-1"))
+        d = sqlite3.connect(os.path.join(self.tmp, "kept.db"))
+        self.assertEqual(d.execute("select domain from domainlist").fetchall(), [("bad.example",)])
+        d.close()
+        self.wrong()
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)  # the next start of the stack
+        self.assertEqual(self.typed(), ([], ["bad.example"]), self.said)
+        self.undisturbed()
+
+    def test_a_pihole_that_says_nothing_costs_the_others_no_backup(self):
+        self.two().pihole(deny=["bad.example"])
+        self.wrong("pihole export")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertIn("the rest goes on", self.said)
+        self.assertTrue(self.mark("last-success"))
+        self.assertIsNone(self.kept())
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertIsNotNone(self.kept())
+        with open(os.path.join(self.fake, "containers.json"), "w") as f:
+            json.dump({"kn-pihole": "stopped"}, f)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertRegex(self.said, r"kn-pihole is not running: its lists of \d{4}-.* are kept")
+
+    def test_a_cut_in_the_middle_goes_on_and_a_refusal_changes_nothing(self):
+        self.two().pihole(hosts=["10.0.0.7 printer.home"], deny=["bad.example"])
+        self.assertEqual(self.service(), 0, self.said)
+        self.pihole(deny=["new.example"])
+        self.wrong("pihole refuse")
+        self.assertEqual(self.run_it("restore", "dns"), 1, self.said)
+        self.assertEqual(self.typed(), ([], ["new.example"]))
+        self.wrong()
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)  # (nobody waits for it any more)
+        self.assertEqual(self.typed(), ([], ["new.example"]), self.said)
+        self.pihole()
+        self.wrong("pihole half")                                   # the power goes with only its settings back
+        self.env["KIWI_RESTORE_ALL"] = "1"
+        self.run_it("restore", "dns")
+        self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], []), self.said)
+        self.wrong()
+        del self.env["KIWI_RESTORE_ALL"]
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], ["bad.example"]), self.said)
+        self.wrong("pihole fetch")                                  # and with all of it back: it is over
+        self.run_it("restore", "dns")
+        self.wrong()
+        self.pihole(deny=["new.example"])
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.assertEqual(self.typed(), ([], ["new.example"]), self.said)
+
+    def test_no_restore_test_and_no_new_version_waits_for_it(self):
+        self.two().pihole(deny=["bad.example"])
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertEqual(self.parts["SERVICES", "dns"] + self.parts["FREEZE", "dns"], [])
+        self.run_it("restore-test")
+        self.run_it("restore-test")
+        with open(os.path.join(self.docker, "kiwi", "backup", "restore-test")) as f:
+            self.assertEqual({x.split()[1] for x in f}, {"vault"})
+        self.assertEqual(self.run_it("restore-test", "dns"), 1, self.said)
 
 
 if __name__ == "__main__":

@@ -1143,6 +1143,12 @@ class Renderer:
                 continue
             ctx, where = self.module_context(spec, ordered, base, name), "modules/%s/module.yaml backup" % name
             frozen = b.get("frozen") or {}
+            # `aside: true`: the backup holds what `before:` exports from the running app and nothing of its own files, and
+            # `after_restore:` puts that into it again while it runs (Pi-hole). Nothing of it stops, so it can name nothing else
+            aside = b.get("aside") or False
+            if aside is not False and (aside is not True or set(b) - {"aside", "before", "after_restore"}
+                                       or not (b.get("before") and b.get("after_restore"))):
+                raise KiwiError("%s: aside: true goes with before: and after_restore:, and with nothing else" % where)
             # commands backup.sh runs before a run reads anything, one a line: a database's dump (its
             # function dump), which goes into kiwi/backup/dumps/<module> and is kept with the frozen part
             before = values(b.get("before"), ctx, where)
@@ -1158,7 +1164,7 @@ class Renderer:
             secrets = [x for x in secrets if x["values"]]
             dumps += ["%s/kiwi/backup/holds/%s" % (ctx["docker_dir"], name)] if secrets else []
             sources.append({
-                "name": name, "services": bundle.module_services.get(name) or [],
+                "name": name, "aside": aside, "services": [] if aside else bundle.module_services.get(name) or [],
                 # a template may name several (one container per game server), a space between them
                 "freeze": [c for x in values(frozen.get("containers"), ctx, where) for c in x.split()],
                 "frozen": mounts(frozen, ctx, where) + ["%s:/source%s" % (d, d) for d in dumps],
