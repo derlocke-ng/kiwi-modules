@@ -192,6 +192,19 @@ def _vpn_links(links):
     return True
 
 
+def also_ours(mesh, own, links):
+    """The addresses of a linked network's real range that are this VPN's own as well, as ranges: only there a group's grant of
+    a machine here would hold for a machine there. Without the ranges of other linked networks inside it (links: all of them):
+    on the link those are the longer prefix's, and a group reaches them as its reach says."""
+    mesh, own = ipaddress.ip_network(str(mesh), strict=False), ipaddress.ip_network(str(own), strict=False)
+    parts = [mesh if mesh.subnet_of(own) else own] if mesh.overlaps(own) else []
+    for link in links:
+        other = ipaddress.ip_network(str(link), strict=False)
+        if other != mesh and other.subnet_of(mesh):
+            parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
+    return [str(p) for p in sorted(parts)]
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -208,6 +221,7 @@ def _jinja():
     env.filters["boot_range"] = boot_range
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
+    env.filters["also_ours"] = also_ours
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None

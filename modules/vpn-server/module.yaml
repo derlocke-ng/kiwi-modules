@@ -201,7 +201,7 @@ settings:
     type: list
     group: Advanced
     label: Names that open the Tang gate
-    help: "Host names whose addresses also get through to the Tang servers and port forwards here, looked up every 30 s: a home's dynamic DNS name (MyFRITZ, DuckDNS). A home whose address changed in a power cut gets through before any of its machines is back on the VPN."
+    help: "Host names whose addresses also get through to the Tang servers and port forwards here, looked up every 30 s: a home's dynamic DNS name (MyFRITZ, DuckDNS). A home whose address changed in a power cut gets through before any of its machines is back on the VPN. A name that gives no address keeps its last one for 5 minutes."
     default: []
     pattern: '[A-Za-z0-9][A-Za-z0-9.-]*'
   - key: wg_hostname

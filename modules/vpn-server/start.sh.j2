@@ -13,11 +13,12 @@
 {% set host_ips = {} %}
 {% for name, ip in machine_ips.items() %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
 {% for ip, name in dns_records if name.endswith('.' ~ domain) and '.' in name[:-(domain | length + 1)] %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
-{# ... a site at a public name (git.example.org), by that full name only; a page named for itself (paste.home) is no machine:
-   only its full name, written with its dot, is its web address #}
+{# ... a site at a public name (git.example.org), by that full name only #}
 {% for ip, name in dns_records if '.' in name and not (domain and name.endswith('.' ~ domain)) and name not in host_ips %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
-{% set page_ips = {} %}
-{% for ip, name in dns_records if name not in host_ips %}{% set _ = page_ips.update({name: ip}) %}{% endfor %}
+{# every record by its name and its first word: a page that is no machine (paste.home) is its web address, and with a port
+   (paste.home:22, paste:22) that port of its machine, as written #}
+{% set named_ips = {} %}
+{% for ip, name in dns_records %}{% set _ = named_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
@@ -224,7 +225,10 @@ for proto in udp tcp; do iptables -I INPUT 1 -i {{ i }} -d {{ names_ip }} -p $pr
 # the packet goes into the mesh without leaving the kernel, and this master learns nothing
 # it can use: Tang's exchange is safe in the clear. The gate lets through only the addresses
 # enrolled machines last connected from, so a box carried off elsewhere is dropped first.
-iptables -N KIWI_RELAY 2>/dev/null       # (at a second start it keeps the addresses it has until the ones of now are in)
+# A second start begins with it closed, as the first does, and with the refresh of the one before ended: a gate that cannot be
+# made anew never keeps the addresses of before
+[ -e /run/kiwi-relay.pid ] && kill "$(cat /run/kiwi-relay.pid)" 2>/dev/null
+iptables -N KIWI_RELAY 2>/dev/null || iptables -F KIWI_RELAY
 {% for port, dest in unlock_relay.items() %}
 {% set ip, dport = dest.split(':') %}
 iptables -t nat -A PREROUTING -i eth0 -p tcp --dport {{ port }} -j DNAT --to-destination {{ dest }}
@@ -245,8 +249,7 @@ iptables -A INPUT -i eth0 -p tcp --dport {{ port }} -m conntrack --ctstate NEW -
 iptables -t mangle -A PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark
 # a home's dynamic name: its address now, before any of its machines is back on the VPN (the research of 13 Dec 2026:
 # after a power cut with a new address, every machine at home waited at boot and none could open the gate)
-# They are asked at once, 5 s at most. A name that gives no address now keeps the last one it gave
-known=/run/kiwi-relay.names; mkdir -p "$known"
+# They are asked at once, 5 s at most
 limit=''; if command -v timeout >/dev/null 2>&1; then limit='timeout 5'; fi
 # shellcheck disable=SC2086 # $limit: a command and its time, or nothing
 look_up() {     # NAME: its IPv4 addresses, one a line
@@ -256,34 +259,51 @@ look_up() {     # NAME: its IPv4 addresses, one a line
         $limit nslookup "$1" 2>/dev/null | awk '/^Name:/ {f = 1} f && /^Address/ {for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+(\.[0-9]+)+$/) print $i}'
     fi
 }
-named() {
+named() {       # a line "NAME ADDRESS" for each address of each name
     for n in {{ relay_names | map('shquote') | join(' ') }}; do
-        ( now=$(look_up "$n" | sort -u); [ -z "$now" ] || printf '%s\n' "$now" > "$known/$n"; cat "$known/$n" 2>/dev/null ) &
+        ( look_up "$n" | awk -v n="$n" '{print n, $1}' | sort -u ) &
     done
     wait
 }
+# What the gate was made of, a line "WHO ADDRESS SECOND" each (WHO: a name, or -wg0 for wg0's peers; SECOND: of the uptime,
+# when it was given). Kept here and in no file: who gives no answer now keeps the last one for 300 s and no longer, since
+# the address may be a stranger's by then
+relay_known=''
 relay_gate() {
-    # wg0 not readable now: the gate stays as it is
-    ends=$(wg show wg0 endpoints) || return 1
-    ends=$(printf '%s\n' "$ends" | awk '{print $2}')
-    ips=$( { printf '%s\n' "$ends" | sed -n 's/^\([0-9.]*\):.*/\1/p'; named; } | grep -E '^[0-9]+(\.[0-9]+){3}$' | sort -u)
+    read -r now _ < /proc/uptime; now=${now%%.*}
+    if peers=$(wg show wg0 endpoints); then peers=$(printf '%s\n' "$peers" | awk '{print "-wg0", $2} END {print "-wg0 read"}'); else peers=''; fi
     # an IPv6 endpoint has no place in this IPv4 chain: said once, never put in
-    if [ -z "${relay_said:-}" ] && printf '%s\n' "$ends" | grep -q '^\['; then
+    if [ -z "${relay_said:-}" ] && printf '%s\n' "$peers" | grep -q '^-wg0 \['; then
         relay_said=1
         echo "vpn-server: the Tang servers' gate is IPv4 only: the machines that dial over IPv6 do not get through it" >&2
     fi
-    # the addresses first, then the chain anew in one step: a load that is refused leaves the gate as it was
-    {
+    relay_known=$( { printf '%s\n' "$peers"; named; echo -before; printf '%s\n' "$relay_known"; } | awk -v now="$now" '
+        function ipv4(a,  o, i) {
+            if (split(a, o, ".") != 4) return 0
+            for (i = 1; i <= 4; i++) if (o[i] !~ /^[0-9][0-9]?[0-9]?$/ || o[i] + 0 > 255) return 0
+            return 1
+        }
+        $1 == "-before" { before = 1; next }
+        !before { sub(/:[0-9]+$/, "", $2) }
+        !before && $1 == "-wg0" && $2 == "read" { given[$1] = 1 }
+        !before && ipv4($2) { given[$1] = 1; print $1, $2, now }
+        before && NF == 3 && !($1 in given) && now >= $3 + 0 && now - $3 < 300')
+    # the addresses first, then the chain anew in one step; a load that is refused closes the gate until the next look
+    if ! {
         echo '*filter'
         echo ':KIWI_RELAY - [0:0]'
-        for ip in $ips; do
+        for ip in $(printf '%s\n' "$relay_known" | awk '{print $2}' | sort -u); do
             echo "-A KIWI_RELAY -s $ip -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT"
         done
         echo COMMIT
-    } | restore
+    } | restore; then
+        iptables -F KIWI_RELAY
+        [ -n "${relay_shut:-}" ] || echo "vpn-server: the Tang servers' gate did not load: closed, tried again every 30 s" >&2
+        relay_shut=1; return 1
+    fi
+    relay_shut=''
 }
 relay_gate
-[ -e /run/kiwi-relay.pid ] && kill "$(cat /run/kiwi-relay.pid)" 2>/dev/null
 # (it writes to the container's log where it can; where it cannot, the gate is kept up to date all the same)
 log=/dev/null; if ( : >> /proc/1/fd/1 ) 2>/dev/null; then log=/proc/1/fd/1; fi
 ( while sleep 30; do relay_gate; done ) >> "$log" 2>&1 &
@@ -425,10 +445,11 @@ iptables -t nat -A POSTROUTING -s {{ p.mesh | shquote }} -o wg0 -j SNAT --to-sou
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
 {# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
-{% set ip = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') or (page_ips.get(host) if '.' in host else '') %}
+{% set machine = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
+{% set ip = machine or named_ips.get(host ~ '.' ~ domain) or named_ips.get(host) %}
 {% if not ip %}
 # share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
-{% elif '.' in host %}
+{% elif '.' in host or not (machine or port) %}
 iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport 443 -j ACCEPT
 {% elif port %}
 iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ port | shquote }} -j ACCEPT
