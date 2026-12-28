@@ -4004,7 +4004,7 @@ machine_answers master 22
         out, t, put = self._lan_run("addresses")
         stubs = {"wg": self.WG_PEER, "ping": self.PING_AT,
                  "getent": 'printf "%s STREAM master\\n" 2001:db8::1 2001:db8::2 192.0.2.1 192.0.2.1 192.0.2.2'}
-        env = dict(PUB=self._peer(out), KIWI_MESH_RESOLVER="getent ahosts", KIWI_MESH_EVERY="100")
+        env = dict(PUB=self._peer(out), KIWI_MESH_RESOLVER="getent ahosts", KIWI_MESH_EVERY="100", KIWI_MESH_TURN="1")
         # A working tunnel stays even if DNS no longer lists its address, also on an apply.
         for current in ("[2001:db8::9]:51820\n", "[2001:db8::1]:51820\n"):
             put("ends.kiwi-mesh-a", current)
@@ -4022,8 +4022,14 @@ machine_answers master 22
         did, said = self._watch(out, t, 23, stubs, have="a", **env)
         self.assertEqual(self._moves(did), ["192.0.2.1:51820", "[2001:db8::1]:51820", "[2001:db8::2]:51820"], said)
         put("answers", "")
-        did, said = self._watch(out, t, 28, stubs, have="a", **env)
-        self.assertEqual(self._moves(did), ["192.0.2.1:51820", "192.0.2.2:51820", "[2001:db8::1]:51820"], said)
+        # Nobody answers, as while the master restarts: from the front again, until one does.
+        did, said = self._watch(out, t, 43, stubs, have="a", **env)
+        moves = self._moves(did)
+        self.assertEqual(moves[:5], ["192.0.2.1:51820", "192.0.2.2:51820", "[2001:db8::1]:51820", "192.0.2.1:51820", "192.0.2.2:51820"], said)
+        # Each has fifteen seconds for its answer.
+        put("ends.kiwi-mesh-a", "[2001:db8::2]:51820\n")
+        did, said = self._watch(out, t, 24, stubs, have="a", **dict(env, KIWI_MESH_TURN="15"))
+        self.assertEqual(self._moves(did), ["192.0.2.1:51820", "192.0.2.2:51820"], said)
 
     def test_without_ping_no_lan_address_is_tried(self):
         """Without ping the watch cannot tell an answer at the LAN address (its stand-in sends and hears nothing): the master is
