@@ -1,5 +1,6 @@
 """The backup script, whole, against a restic made up here (the outside review of 20 Dec 2026, B1-B3, backlog 245): what counts as a
 good run, what a rebuilt machine does, and what a restore that breaks off leaves behind."""
+import fcntl
 import json
 import os
 import re
@@ -82,7 +83,11 @@ if a[0] == "exec" and "NEW" in a:
     elif has["admin"] == old: has["admin"] = new
     elif has["admin"] != new: sys.exit(77)
     json.dump(has, open(p, "w"))
-    if fails("kill-set", c): import signal; os.kill(int(open(os.environ["KIWI_RESTORING"] + ".pid").read()), signal.SIGKILL)
+    if fails("kill-set", c):
+        import fcntl, signal
+        with open(F + "/fail") as gate:
+            os.kill(int(open(os.environ["KIWI_RESTORING"] + ".pid").read()), signal.SIGKILL)
+            fcntl.flock(gate, fcntl.LOCK_SH)        # even on a quiet machine the command outlives the script
     sys.exit(0)
 if a[0] == "exec":
     print("dump"); sys.exit(0)
@@ -942,13 +947,20 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual((self.app(), self.read("BULK", "paperless")), (self.NOW, "monday"), self.said)
 
     def test_a_power_cut_while_the_secrets_are_set(self):
-        for where in ("kn-paperless-db", "kn-paperless"):
+        for where, admin in (("kn-paperless-db", "admin-1"), ("kn-paperless", "admin-2")):
             self.rotated()
             self.wrong("kill-set " + where)
-            self.assertEqual(self.run_it("restore", "paperless"), -9, self.said)
+            with open(os.path.join(self.fake, "fail")) as gate:
+                fcntl.flock(gate, fcntl.LOCK_EX)
+                self.assertEqual(self.run_it("restore", "paperless"), -9, self.said)
+                self.assertEqual(self.app(), {"db": "db-2", "admin": admin})
+            # A power cut takes podman and timeout with it. Both inherit the lock, and set-secrets steps aside while it is held.
+            subprocess.run(["flock", "-w", "5", os.path.join(self.docker, "kiwi", "backup", "lock"), "true"], check=True)
+            n = len(self.log())
             self.wrong()
             self.assertEqual(self.run_it("set-secrets"), 0, self.said)          # the next start of the stack
             self.assertEqual((self.app(), self.read("BULK", "paperless")), (self.NOW, "monday"), self.said)
+            self.assertIn("set kn-paperless", self.log()[n:])    # even when the cut came just after the admin's was set
 
     def test_a_power_cut_while_the_data_comes_back(self):
         self.rotated()
