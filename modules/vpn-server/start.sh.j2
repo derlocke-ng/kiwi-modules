@@ -7,19 +7,7 @@
 {% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
-{# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
-{% set machine_ips = {} %}
-{% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
-{# A short name means a machine. A page like cloud.papaya must never stand for a machine called cloud. #}
-{% set host_ips = {} %}
-{% for name, ip in machine_ips.items() %}{% set _ = host_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
-{% for ip, name in dns_records if name.endswith('.' ~ domain) and '.' in name[:-(domain | length + 1)] %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
-{# ... a site at a public name (git.example.org), by that full name only #}
-{% for ip, name in dns_records if '.' in name and not (domain and name.endswith('.' ~ domain)) and name not in host_ips %}{% set _ = host_ips.update({name: ip}) %}{% endfor %}
-{# every record by its name and its first word: a page that is no machine (paste.home) is its web address, and with a port
-   (paste.home:22, paste:22) that port of its machine, as written #}
-{% set named_ips = {} %}
-{% for ip, name in dns_records %}{% set _ = named_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
+{% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
@@ -403,6 +391,7 @@ iptables -I INPUT 1 -i {{ i }} -p udp --dport 5353 -j DROP
 iptables -I INPUT 1 -i {{ i }} -p tcp --dport 5353 -j DROP
 {% endfor %}
 {% endif %}
+{% set named_links = [] %}
 {% for pname, p in federation.items() %}
 {# an IPv6 address stands in brackets, and only a colon behind them is a port's #}
 {% set ep = '[' ~ p.endpoint ~ ']' if (p.endpoint | string).count(':') > 1 and '[' not in p.endpoint | string else p.endpoint | string %}
@@ -413,7 +402,10 @@ iptables -I INPUT 1 -i {{ i }} -p tcp --dport 5353 -j DROP
 {% set mark = 300 + loop.index %}
 {# a partner's values come from its card: quoted wherever they stand in a command, and never a line of their own #}
 # {{ (pname ~ ': ' ~ p.mesh ~ ' at ' ~ ep ~ (', seen here as ' ~ seen if seen else '')) | replace('\n', ' ') | replace('\r', ' ') }}
-wg set wg-fed peer {{ p.public_key | shquote }} endpoint {{ ep | shquote }} allowed-ips {{ (mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
+{# Give even a partner whose name does not answer its range now. Otherwise a wider link could take it. #}
+{% set literal = ep.startswith('[') or ep.partition(':')[0] is ipv4 %}
+{% if not literal %}{% set _ = named_links.append((p.public_key, ep)) %}{% endif %}
+wg set wg-fed peer {{ p.public_key | shquote }}{{ ' endpoint ' ~ (ep | shquote) if literal else '' }} allowed-ips {{ (mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25
 {% if seen %}
 {% set seen = seen | network %}
 # Its mesh is this network's own, so it is seen here under another one (docs/design/federation.md,
@@ -462,9 +454,7 @@ iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o wg0 -j SNAT --to-source
 {% for source in (p['from'] or []) %}{% set _ = sources.extend(mesh | link_ranges(federation, source)) %}{% endfor %}
 {% for e in (p.share or []) %}
 {% set host, _, port = (e | string).partition(':') %}
-{# (cloud.papaya where the page has a name of its own: its machine's address, as in groups.rules) #}
-{% set machine = host_ips.get(host ~ '.' ~ domain) or host_ips.get(host) or (machine_ips.get(host.partition('.')[2] ~ '.' ~ domain) if '.' in host and not port else '') %}
-{% set ip = machine or named_ips.get(host ~ '.' ~ domain) or named_ips.get(host) %}
+{% set ip, machine = (host, false) if host is ipv4 else lookup(host, port) %}
 {% if not ip %}
 # share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
 {% else %}
@@ -499,6 +489,25 @@ iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o eth0 -j MASQUERADE
 {% endfor %}
 {% endfor %}
 iptables -A KIWI_FED -j DROP
+{% if named_links %}
+# Only now ask for the names. WireGuard chooses the address (IPv4 or IPv6). One slow name holds up no other link.
+fed_loop="$$ $(cat /proc/uptime)"; echo "$fed_loop" > /run/kiwi-fed.loop
+fed_log=/proc/1/fd/1
+if ! ( : >> "$fed_log" ) 2>/dev/null; then fed_log=/dev/stderr; fi
+dial_link() {       # KEY HOST:PORT
+    name=${2%:*}
+    try_link() { WG_ENDPOINT_RESOLUTION_RETRIES=0 timeout 5 wg set wg-fed peer "$1" endpoint "$2" 2>/dev/null; }
+    try_link "$@" && return
+    echo "vpn-server: $name does not answer. Trying again every minute."
+    # A new start may give the same partner another name.
+    while sleep 60 && [ "$(cat /run/kiwi-fed.loop)" = "$fed_loop" ]; do
+        if try_link "$@"; then echo "vpn-server: $name answers now."; return; fi
+    done
+}
+{% for key, ep in named_links %}
+dial_link {{ key | shquote }} {{ ep | shquote }} >> "$fed_log" 2>&1 &
+{% endfor %}
+{% endif %}
 {% for pname, p in federation.items() if p.exit %}
 {% if loop.first %}
 

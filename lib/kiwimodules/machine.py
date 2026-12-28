@@ -100,7 +100,7 @@ class Machine:
         self.role_settings, self.role_files, self.modules, self.module_settings, self.module_files = {}, {}, [], {}, {}
         self.warnings = []
         self.secrets = Secrets(directory, data.get("seed"))
-        self.dns_records = [(str(ip), str(n)) for ip, n in (data.get("dns_records") or [])]
+        self.dns_records = [tuple(map(str, record)) for record in (data.get("dns_records") or [])]
         self.lan_addresses = {str(k): str(v) for k, v in (data.get("lan_addresses") or {}).items()}
         self.mesh_only = [str(n) for n in data.get("mesh_only") or []]
         self.master_ip = str(data.get("master_ip") or "")

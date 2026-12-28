@@ -5963,8 +5963,11 @@ class TestFederation(unittest.TestCase):
         for given in ("2001:db8::7", "[2001:db8::7]"):
             self.assertIn("wg set wg-fed peer %s endpoint '[2001:db8::7]:51822' allowed-ips" % self.PARTNER["public_key"],
                           start(dict(self.PARTNER, endpoint=given)), given)
-        for given, wanted in (("vpn.example.org", "vpn.example.org:51822"), ("vpn.example.org:4500", "vpn.example.org:4500"), ("198.51.100.9:4500", "198.51.100.9:4500")):
-            self.assertIn(" endpoint %s allowed-ips" % wanted, start(dict(self.PARTNER, endpoint=given)), given)
+        self.assertIn(" endpoint 198.51.100.9:4500 allowed-ips", start(dict(self.PARTNER, endpoint="198.51.100.9:4500")))
+        for given, wanted in (("vpn.example.org", "vpn.example.org:51822"), ("vpn.example.org:4500", "vpn.example.org:4500")):
+            named = start(dict(self.PARTNER, endpoint=given))
+            self.assertIn("wg set wg-fed peer %s allowed-ips 10.10.0.0/16 persistent-keepalive 25" % self.PARTNER["public_key"], named)
+            self.assertIn("dial_link %s %s " % (self.PARTNER["public_key"], wanted), named)
         for field, value in (("endpoint", "198.51.100.9;touch /tmp/x"), ("endpoint", "198.51.100.9 x"), ("endpoint", "$(id)"),
                              ("endpoint", "198.51.100.9\n"), ("public_key", self.PARTNER["public_key"] + ";id"),
                              ("public_key", self.PARTNER["public_key"] + "\n"), ("mesh", "10.10.0.0/16;id"), ("mesh", "10.10.0.0/16\n"),
@@ -11181,7 +11184,7 @@ class TestGroupRepairs(unittest.TestCase):
             for j, sources in enumerate(([], ["10.10.0.0/17", "10.10.200.7", "10.10.5.7"])):
                 wide["from"] = sources
                 start = self.files("shares%d%d" % (i, j), self.gate(federation=dict(zip(("one", "two"), pair))))[0]["start.sh"]
-                rules = "\n".join(x.replace("iptables -A KIWI_FED ", "-A KIWI_GROUPS_FWD ") for x in start.splitlines() if x.startswith("iptables -A KIWI_FED "))
+                rules = self.link_rules(start)
                 for src, sh3, ssh in (("10.10.0.7", True, False), ("10.10.5.7", False, True), ("10.10.5.8", False, False),
                                       ("10.10.200.7", True, False), ("10.10.200.8", not sources, False)):
                     self.assertEqual(self.forwarded(rules, src, "10.8.0.25"), sh3, (src, i, j))
@@ -11216,10 +11219,139 @@ class TestGroupRepairs(unittest.TestCase):
                         self.assertFalse(self.forwarded(rules, src, "10.8.33.7"))
                         self.assertFalse(self.forwarded(rules, src, "192.0.2.7"))
 
+    @staticmethod
+    def link_rules(start):
+        return "\n".join(x.replace("iptables -A KIWI_FED ", "-A KIWI_GROUPS_FWD ") for x in start.splitlines() if x.startswith("iptables -A KIWI_FED "))
+
+    def test_a_shared_address_without_a_port_warns_and_opens_only_443(self):
+        for i, dest in enumerate(("10.8.0.25", "10.8.0.16/28")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                files, _ = self.files("https%d" % i, self.gate(federation={"there": dict(self.PARTNER, share=[dest])}))
+            rules = self.link_rules(files["start.sh"])
+            for port in (22, 80, 443, 8443):
+                self.assertEqual(self.forwarded(rules, "10.10.0.9", "10.8.0.25", port=port), port == 443)
+            self.assertFalse(self.forwarded(rules, "10.10.0.9", "10.8.0.6"))
+            self.assertRegex(err.getvalue(), r"warning: .*there.*share.*" + re.escape(dest) + r".*443 only")
+
+    def test_only_the_named_ports_of_a_shared_address_or_range(self):
+        link = dict(self.PARTNER, share=["10.8.0.25:22", "10.8.0.16/28:8443", "10.8.0.16/28:65535"], **{"from": ["10.10.0.9"]})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            files, _ = self.files("ports", self.gate(federation={"there": link}))
+        self.assertNotIn("warning:", err.getvalue())
+        rules = self.link_rules(files["start.sh"])
+        for src in ("10.10.0.9", "10.10.0.8"):
+            for dst, ports in (("10.8.0.25", (22, 8443, 65535)), ("10.8.0.17", (8443, 65535)), ("10.8.0.32", ())):
+                for port in (22, 80, 443, 8443, 65535):
+                    self.assertEqual(self.forwarded(rules, src, dst, port=port), src == "10.10.0.9" and port in ports, (src, dst, port))
+        for i, bad in enumerate(("10.8.0.25:0", "10.8.0.25:022", "10.8.0.0/24:65536", "10.8.0.0/08:22", "10.8.0.1/24:22", "10.8.0.999:22")):
+            self.assertTrue(self.refused("bad-share%d" % i, self.gate(federation={"there": dict(link, share=[bad])}))[0], bad)
+
+    def test_reach_keeps_whole_addresses_and_ranges(self):
+        groups = {"kids": {"subnet": "10.8.6.0/24", "reach": ["10.8.0.6", "10.8.0.16/28"], "peers": False}}
+        rules = self.files("whole", self.gate(groups=groups))[0]["groups.rules"]
+        for port in (22, 80, 443, 8443):
+            for dst in ("10.8.0.6", "10.8.0.25", "10.8.0.9"):
+                self.assertEqual(self.forwarded(rules, "10.8.6.7", dst, port=port, via="wg0"), dst != "10.8.0.9")
+
+    def test_pages_and_machines_at_one_address_can_come_in_either_order(self):
+        records = [["10.8.0.25", "paste.home", "page"], ["10.8.0.25", "box.home", "machine"]]
+        refused, said = self.refused("kind", self.gate(records=[["10.8.0.25", "paste.home", "typo"]]))
+        self.assertTrue(refused)
+        self.assertIn("dns_records", said)
+        for i, order in enumerate((records, records[::-1])):
+            for name in ("paste", "box"):
+                groups = {"kids": {"subnet": "10.8.6.0/24", "reach": [name], "peers": False}}
+                files, out = self.files(name + str(i), self.gate(records=order, groups=groups, federation={"there": dict(self.PARTNER, share=[name])}))
+                names = [line.split() for line in read(out, "km-pihole/names/kiwi.hosts").splitlines()]
+                for ip, full, _ in records:
+                    self.assertIn([ip, full], names)
+                for port in (22, 80, 443):
+                    self.assertEqual(self.forwarded(files["groups.rules"], "10.8.6.7", "10.8.0.25", port=port), name == "box" or port in (80, 443))
+                    self.assertEqual(self.forwarded(self.link_rules(files["start.sh"]), "10.10.0.7", "10.8.0.25", port=port), name == "box" or port == 443)
+
+    def test_reach_and_share_prefer_the_machine(self):
+        # A page on the master has the machine's exact name. It must not give the group a port on the master too.
+        records = [["10.8.0.25", "box.home", "machine"], ["10.8.0.1", "box.home", "page"], ["10.8.0.1", "gate.home", "machine"]]
+        pairs = [records[i][:2] for i in (0, 2, 1)]
+        for i, order in enumerate((pairs, records, records[::-1])):
+            for j, target in enumerate(("box", "box:22", "box.home:22")):
+                groups = {"kids": {"subnet": "10.8.6.0/24", "reach": [target], "peers": False}}
+                files, _ = self.files("names%d%d" % (i, j), self.gate(records=order, groups=groups, federation={"there": dict(self.PARTNER, share=[target])}))
+                for rules, src in ((files["groups.rules"], "10.8.6.7"), (self.link_rules(files["start.sh"]), "10.10.0.7")):
+                    for port in (22, 443):
+                        self.assertEqual(self.forwarded(rules, src, "10.8.0.25", port=port), target == "box" or port == 22)
+                self.assertFalse(self.forwarded(self.link_rules(files["start.sh"]), "10.10.0.7", "10.8.0.1", port=22))
+                local = "\n".join(x.replace("KIWI_GROUPS_IN", "KIWI_GROUPS_FWD") for x in files["groups.rules"].splitlines()
+                                  if x.startswith("-A KIWI_GROUPS_IN ") and "-p udp" not in x)
+                self.assertFalse(self.forwarded(local, "10.8.6.7", "10.8.0.1", port=22))
+
+    def test_a_page_keeps_its_port_when_tor_asks_for_it(self):
+        groups = {"kids": {"subnet": "10.8.6.0/24", "reach": []}, "staff": {"subnet": "10.8.7.0/24", "admin": True, "internet": False},
+                  "dns": {"subnet": "10.8.8.0/24", "reach": ["gate:8181"], "internet": False}}
+
+        def tor(name, bind, mode="vpn-server"):
+            data = self.gate(groups=groups)
+            data["master"]["dns"]["web_port"] = 8181
+            data["master"]["tor"] = {"network_mode": mode, "socks_bind": bind}
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                files, _ = self.files(name, data)
+            return files["groups.rules"], err.getvalue()
+        pages, _ = tor("pages", "0")
+        for port in (80, 443, 51821, 8181):
+            rules, warning = tor("tor%d" % port, "10.8.0.1:0%d IsolateDestAddr" % port)
+            self.assertEqual(rules, pages)
+            self.assertRegex(warning, r"warning: .*Tor.*%d.*tor\.socks_bind" % port)
+        rules, warning = tor("any", "0.0.0.0:8181")
+        self.assertEqual(rules, pages)
+        self.assertIn("tor.socks_bind", warning)
+        for i, (bind, mode) in enumerate((("10.8.0.1:9150", "vpn-server"), ("10.8.0.2:8181", "vpn-server"), ("10.8.0.1:8181", ""))):
+            self.assertNotIn("socks_bind", tor("apart%d" % i, bind, mode)[1])
+
+    def test_a_named_partner_is_tried_until_it_answers(self):
+        # Run the rendered commands with a clock and WireGuard that record every try. Only the third lookup works.
+        links = {"there": dict(self.PARTNER, endpoint="away.example.org:4500", share=["sh3:22"]),
+                 "here": dict(self.PARTNER, public_key="other", mesh="10.11.0.0/16", endpoint="198.51.100.8")}
+        data = self.gate(wg_easy=False, federation=links)
+        data["master"]["modules"] = ["vpn-server"]
+        start = self.files("retry", data)[0]["start.sh"]
+        start = start.replace("/etc/wireguard/", "./").replace("/run/", "./").replace("/proc/1/fd/1", "./log")
+        with open(os.path.join(self.tmp, "groups.rules"), "w") as f:
+            f.write("*filter\nCOMMIT\n")
+        fake = """
+ip() { :; }
+iptables() { echo "$*" >> calls; }
+sleep() { [ "$1" = 60 ] || return 1; echo "sleep $1" >> calls; }
+timeout() { limit=$1; shift; "$@"; }
+wg() {
+    case "$*" in
+        *" endpoint away.example.org:4500"*) echo "try $limit" >> calls; [ "$(grep -c '^try ' calls)" -ge 3 ] ;;
+        *" endpoint "*) echo "$*" >> calls ;;
+    esac
+}
+"""
+        # No network tools on PATH, even on a machine that has them.
+        for name in ("cat", "grep", "sha256sum"):
+            os.symlink(shutil.which(name), os.path.join(self.tmp, name))
+        os.symlink(shutil.which("true"), os.path.join(self.tmp, "iptables-restore"))
+        p = subprocess.run(["/bin/sh", "-c", fake + start + "\nwait"], cwd=self.tmp, env={"PATH": self.tmp}, capture_output=True, text=True, timeout=5)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        calls = read(self.tmp, "calls").splitlines()
+        self.assertEqual([x for x in calls if x.startswith(("try ", "sleep "))], ["try 5", "sleep 60", "try 5", "sleep 60", "try 5"])
+        self.assertIn("-A FORWARD -i wg0 -j ACCEPT", calls[:calls.index("try 5")])
+        self.assertIn("-A KIWI_FED -j DROP", calls[:calls.index("try 5")])
+        self.assertEqual(sum("endpoint 198.51.100.8:51822" in x for x in calls), 1)
+        log = p.stdout + p.stderr + read(self.tmp, "log")
+        self.assertEqual(log.count("away.example.org"), 2, log)
+        self.assertIn("away.example.org does not answer", log)
+        self.assertIn("away.example.org answers", log)
+
     def test_a_dotted_share_keeps_its_port(self):
-        for i, (name, port) in enumerate((("sh3.home:8443", 8443), ("cloud.sh3:22", 22), ("cloud.sh3", 443))):
+        for i, (name, port) in enumerate((("sh3.home:8443", 8443), ("cloud.sh3:22", 22), ("cloud.sh3.home:8443", 8443), ("cloud.sh3", 443))):
             start = self.files("dotted%d" % i, self.gate(federation={"there": dict(self.PARTNER, share=[name])}))[0]["start.sh"]
-            rules = "\n".join(x.replace("iptables -A KIWI_FED ", "-A KIWI_GROUPS_FWD ") for x in start.splitlines() if x.startswith("iptables -A KIWI_FED "))
+            rules = self.link_rules(start)
             for ask in (22, 443, 8443):
                 self.assertEqual(self.forwarded(rules, "10.10.0.7", "10.8.0.25", port=ask), ask == port, (name, ask))
 

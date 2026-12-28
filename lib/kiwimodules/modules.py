@@ -165,7 +165,7 @@ def _ipv4(value, bits=False):
         return False
 
 
-def _vpn_targets(entries):
+def _vpn_targets(entries, share=False):
     """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
     a bad address or port would keep the whole file from loading."""
     if entries is None or entries == "":         # written empty
@@ -173,14 +173,44 @@ def _vpn_targets(entries):
     if not isinstance(entries, list):
         return False
     for value in entries:
-        if _ipv4(value):
-            continue
-        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[1-9][0-9]{0,4})?", value):    # (iptables reads 022 as octal)
+        if not isinstance(value, str):
             return False
-        host, _, port = value.partition(":")
-        if (port and int(port) > 65535) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+        host, colon, port = value.partition(":")
+        if colon and (not re.fullmatch("[1-9][0-9]{0,4}", port) or int(port) > 65535):    # iptables reads 022 as octal
+            return False
+        if (share or not colon) and _ipv4(host):
+            continue
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", host) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
             return False
     return True
+
+
+def _vpn_names(records, domain):
+    """One lookup for reach and share. A machine wins over a page, even by its short name or with a port."""
+    machines, pages = {}, {}
+    seen = {ip for ip, name, *kind in records if kind == ["machine"]}
+    for ip, name, *kind in records:
+        if not _ipv4(ip):
+            continue
+        # With just address and name the machine comes first at its address. A record that names its kind can come anywhere.
+        machine = kind[0] == "machine" if kind else ip not in seen
+        if machine:
+            seen.add(ip)
+        names = machines if machine else pages
+        names[name] = names[name.split(".")[0]] = ip
+
+    def lookup(host, port):
+        full = host if host.endswith("." + domain) else host + "." + domain
+        ip = machines.get(full) or machines.get(host)
+        if ip:
+            return ip, True
+        ip = pages.get(full) or pages.get(host)
+        # A page with a name of its own (control.home) can also be given as control.papaya. A port needs a real record.
+        if not ip and not port and "." in full[:-(len(domain) + 1)]:
+            ip = machines.get(full.partition(".")[2])
+        return ip, False
+
+    return lookup
 
 
 def _vpn_group(group):
@@ -197,7 +227,7 @@ def _vpn_links(links, own):
         return False
     local = ipaddress.ip_network(own, strict=False)
     for p in links.values():
-        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share")):
+        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share"), share=True):
             return False
         leave = p.get("exit")          # (written empty: off, as a group's switches)
         if leave is not None and not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
@@ -252,6 +282,23 @@ def _socks_port(value):
     return jinja2.filters.do_int(port, default=9050)
 
 
+def _vpn_socks(config, server_ip):
+    """Tor's port and whether a page already answers there on the master's VPN address."""
+    tor = config.get("tor") or {}
+    if tor.get("network_mode") != "vpn-server":
+        return 0, False
+    bind = str(tor.get("socks_bind", ""))
+    port = _socks_port(bind)
+    address = (bind.split() or [""])[0].rpartition(":")[0]
+    if address not in ("", "*", "0.0.0.0", server_ip):
+        return port, False
+    proxy = (config.get("reverse-proxy") or {}).get("network_mode") == "vpn-server"
+    dns = config.get("dns") or {}
+    page = dns.get("web_port") or (8081 if proxy else 80)
+    taken = (proxy and port in (80, 443)) or (port == 51821 and (config.get("vpn-server") or {}).get("wg_easy"))
+    return port, taken or (dns.get("network_mode") == "vpn-server" and str(port) == str(page))
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -271,7 +318,9 @@ def _jinja():
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["link_ranges"] = link_ranges
+    env.filters["vpn_names"] = _vpn_names
     env.filters["socks_port"] = _socks_port
+    env.filters["vpn_socks"] = _vpn_socks
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
@@ -749,7 +798,12 @@ class StackSpec:
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
         self.files = dict(files or {})        # "module/key" -> bytes (embedded file settings)
-        self.dns_records = list(dns_records or [])  # (ip, name) pairs for the dns module
+        self.vpn_records = list(dns_records or [])
+        self.dns_records = []       # DNS itself only needs the address and name
+        for record in self.vpn_records:
+            if len(record) != 2 and not (len(record) == 3 and record[2] in ("machine", "page")):
+                raise KiwiError("In dns_records give an address and a name, optionally followed by machine or page.")
+            self.dns_records.append((record[0], record[1]))
         self.lan_addresses = dict(lan_addresses or {})  # mesh address: LAN address, of the nodes on this one's LAN
         # names that keep their mesh address on a LAN too: the service answers there only (Jabber's
         # ports on a node are at its VPN address, not at its address at home)
@@ -957,6 +1011,7 @@ class Renderer:
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
+            "vpn_records": spec.vpn_records,
             "lan_addresses": dict(spec.lan_addresses), "mesh_only": sorted(spec.mesh_only),
             "moving_names": list(spec.moving),
             "master_ip": spec.master_ip, "mesh_subnet": spec.mesh_subnet, "domain": spec.domain,

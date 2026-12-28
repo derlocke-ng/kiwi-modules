@@ -278,6 +278,17 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+        if "vpn-server" in ordered:
+            server = host.module_settings["vpn-server"]
+            links = server.get("federation")
+            for name, link in (links.items() if isinstance(links, dict) else []):
+                share = link.get("share") if isinstance(link, dict) else None
+                for dest in share if isinstance(share, list) else []:
+                    if modmod._ipv4(dest):
+                        _warn(host, "For linked network %s, share opens %s on TCP port 443 only. Give a port to open another one." % (name, dest))
+            port, taken = modmod._vpn_socks(host.module_settings, server.get("server_ip"))
+            if taken:
+                _warn(host, "Tor's SOCKS port %s is already used by a page on this master. The page keeps it. Choose another port in tor.socks_bind." % port)
         if "sftp" in ordered:
             port = host.module_settings["sftp"]["sftp_port"]
             vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
