@@ -25,7 +25,7 @@ validate:
   - when: "offsite_url and not (offsite_user and offsite_password)"
     error: "backup-server.offsite_url needs offsite_user and offsite_password (the account at the other place)"
   - when: "offsite_url and clients | select('match', '[.]') | list"
-    error: "The offsite copy leaves out names that start with a dot: rename that backup client."
+    error: "The offsite copy keeps deleted backups in .gone and leaves out other names that start with a dot: rename that backup client."
 
 templates:
   compose: docker-compose.yml.j2
