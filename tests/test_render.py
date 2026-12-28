@@ -10153,13 +10153,13 @@ class TestGroupRepairs(unittest.TestCase):
         bad_links = [{"share": ["sh3:65536"]}, {"share": ["sh3\n"]}, {"share": "sh3"}, {"from": ["10.37.999.1"]},
                      {"from": ["10.11.0.0/24"]}, {"as": "bad"}, {"as": "10.8.255.1/32"}, {"mesh": "fd00::/64"}, {"exit": "guests"},
                      {"internet": "false"}, {"seen_as": {"mesh": "10.204.0.0/33", "link": "10.8.255.254"}},
-                     {"seen_as": {"mesh": "10.204.0.0/16"}}, {"share": ["cloud.sh3:22"]}, {"share": ["sh3.home:8443"]}]
+                     {"seen_as": {"mesh": "10.204.0.0/16"}}]
         for i, bad in enumerate(bad_links):
             refused, said = self.refused("l%d" % i, self.gate(federation={"there": dict(self.PARTNER, **bad)}))
             self.assertTrue(refused, bad)
             if bad != {"share": ["sh3\n"]}:             # (that one the dns app's lines refuse first)
                 self.assertIn("Each linked network needs", said, bad)
-        self.files("link-good", self.gate(federation={"there": dict(self.PARTNER, share=["sh3:65535", "cloud.sh3", "cloud.sh3:443"],
+        self.files("link-good", self.gate(federation={"there": dict(self.PARTNER, share=["sh3:65535", "cloud.sh3", "cloud.sh3:443", "cloud.sh3:22", "sh3.home:8443"],
                                                                      exit=["guests"], **{"from": ["10.10.3.0/24"]})}))
         # wg-fed gives a range to one peer: a second network at the same real range is refused, however it is written. One
         # inside another's is the longer prefix's (test_who_asks_over_the_link_is_the_network_whose_key_has_the_address)

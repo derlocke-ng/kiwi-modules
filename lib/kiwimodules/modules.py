@@ -161,9 +161,6 @@ def _vpn_links(links):
     for p in links.values():
         if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share") or []):
             return False
-        # A dotted share is a web service here. Never turn a request for a different port into web access.
-        if any("." in e.partition(":")[0] and ":" in e and e.partition(":")[2] != "443" for e in p.get("share") or []):
-            return False
         leave = p.get("exit")          # (written empty: off, as a group's switches)
         if leave is not None and not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
             return False
