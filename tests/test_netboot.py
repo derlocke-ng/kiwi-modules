@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 import ipaddress
@@ -500,6 +501,98 @@ class TestNetbootServer(unittest.TestCase):
             got = [f.result() for f in [ex.submit(get, "/m/%s/live.ign" % MAC) for _ in range(4)]]
         self.assertEqual(sorted(c for c, _b in got), [200, 410, 410, 410])
         self.assertEqual(next(b for c, b in got if c == 200), big)
+
+    def test_its_own_file_is_not_taken_again_while_the_machine_is_dropped(self):
+        """Its folder goes file by file: with the note of what went gone and piece.json still there, a request at that moment
+        was the first one again, and got the file a second time or an answer of nothing."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        piece, real, got = self.nb.read_piece(MAC), shutil.rmtree, []
+        self.assertEqual(self.nb.claim(MAC, "live.ign", piece), (True, True))
+
+        def half(path, **kw):
+            os.remove(os.path.join(path, "went"))
+            got.append(self.nb.claim(MAC, "live.ign", piece))
+            real(path, **kw)
+        with mock.patch.object(self.nb.shutil, "rmtree", half):
+            self.nb.drop(MAC, "fetched")
+        self.assertEqual(got, [(False, False)])
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
+
+    def test_what_a_cut_off_removal_left_goes_at_the_next_look(self):
+        """A power cut while a machine's folder went: what is left of it holds secrets, and has no MAC as its name any more."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        with mock.patch.object(self.nb.shutil, "rmtree"):
+            self.nb.clear(MAC)
+        left = os.listdir(self.nb.machines_dir())
+        self.assertEqual((len(left), MAC in left), (1, False))
+        self.nb.tidy({})
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
+
+    def test_a_machines_folder_goes_also_when_nothing_new_can_be_made(self):
+        """With the memory of the boot server full no folder can be made: the old one goes all the same."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+        with mock.patch.object(self.nb.os, "mkdir", side_effect=OSError(28, "No space left on device")):
+            self.nb.clear(MAC)
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [])
+
+    def test_a_machine_is_cleared_by_its_mac_however_it_is_written(self):
+        """What a removal that was cut off leaves is named by the MAC as the server writes it, or the next look would not know it."""
+        self.nb.put(MAC, piece_tar(), io.StringIO())
+        with mock.patch.object(self.nb.shutil, "rmtree"):
+            self.nb.clear(" %s " % MAC.upper().replace(":", "-"))
+        self.assertEqual([x.split(".gone.")[0] for x in os.listdir(self.nb.machines_dir())], ["." + MAC])
+        with self.assertRaises(ValueError):
+            self.nb.clear("../" + MAC)
+
+    def test_a_machine_is_dropped_also_when_its_event_cannot_be_written(self):
+        """The memory of the boot server is full: the note of what happened does not go in, the folder with the secrets goes all
+        the same, and the server goes on. The room it makes is the note's."""
+        real = self.nb.event
+        for free in (True, False):
+            self.nb.put(MAC, piece_tar(secret={"live.ign": b"OWN"}), io.StringIO())
+
+            def full(*a, **kw):
+                if not free or os.path.isdir(self.nb.piece_dir(MAC)):
+                    raise OSError(28, "No space left on device")
+                real(*a, **kw)
+            with mock.patch.object(self.nb, "event", full), mock.patch.object(self.nb, "say") as said:
+                self.nb.drop(MAC, "fetched")
+            self.assertEqual(os.listdir(self.nb.machines_dir()), [], free)
+            self.assertEqual(said.call_count, 0 if free else 1)
+            self.assertEqual([e["what"] for e in self.nb.events()][-1], "fetched" if free else "waits")
+
+    def test_a_machine_past_its_time_goes_and_the_others_stay(self):
+        other = MAC[:-2] + "99"
+        self.nb.put(MAC, piece_tar(), io.StringIO())
+        self.nb.put(other, piece_tar(name="pxe2"), io.StringIO())
+        with open(os.path.join(self.nb.piece_dir(MAC), "piece.json")) as f:
+            piece = json.load(f)
+        with open(os.path.join(self.nb.piece_dir(MAC), "piece.json"), "w") as f:
+            json.dump(dict(piece, expires=int(time.time()) - 1), f)
+        self.nb.tidy(self.nb.waiting())
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [other])
+        self.assertEqual([(e["what"], e["mac"]) for e in self.nb.events()][-1], ("expired", MAC))
+
+    def test_a_waiting_machine_is_replaced_in_one_step(self):
+        """A second installer for a machine that waits: while the first one goes, none of its files can be taken again, and what
+        waits then is the second, with nothing taken of it."""
+        self.nb.put(MAC, piece_tar(secret={"live.ign": b"ONE"}, pid="1" * 16), io.StringIO())
+        piece, real, got = self.nb.read_piece(MAC), shutil.rmtree, []
+        self.assertEqual(self.nb.claim(MAC, "live.ign", piece), (True, True))
+
+        def half(path, **kw):
+            if os.path.exists(os.path.join(path, "went")):
+                os.remove(os.path.join(path, "went"))
+                got.append(self.nb.claim(MAC, "live.ign", piece))
+            real(path, **kw)
+        with mock.patch.object(self.nb.shutil, "rmtree", half):
+            self.nb.put(MAC, piece_tar(secret={"live.ign": b"TWO"}, pid="2" * 16), io.StringIO())
+        self.assertEqual(got, [(False, False)])
+        self.assertEqual(os.listdir(self.nb.machines_dir()), [MAC])
+        self.assertEqual(self.nb.read_piece(MAC)["id"], "2" * 16)
+        with open(os.path.join(self.nb.piece_dir(MAC), "live.ign"), "rb") as f:
+            self.assertEqual(f.read(), b"TWO")
+        self.assertEqual(self.nb.claim(MAC, "live.ign", self.nb.read_piece(MAC)), (True, True))
 
     def test_its_own_file_cut_off_by_the_installer_ends_the_wait_and_says_so(self):
         """Seen in a review: an installer that broke off while its own file went (a reset connection) made the send
