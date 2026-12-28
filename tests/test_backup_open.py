@@ -1,5 +1,6 @@
 """The backup server's backup-open.sh (Open files… on the control page), with a stand-in for the container runtime: what it takes,
 what it hands to restic, and what it refuses before restic runs. With the real restic: tests/apps/backup-open.sh."""
+import fcntl
 import json
 import os
 import shutil
@@ -51,7 +52,7 @@ class TestBackupOpen(unittest.TestCase):
 
     def open(self, mode, host="lime.home", ident="", path="", rest="the password\n", raw=None, **env):
         data = raw if raw is not None else ("%s\0%s\0%s\0%s" % (host, ident, path, rest)).encode()
-        return subprocess.run(["bash", self.script] + mode.split(), input=data, capture_output=True, env=dict(os.environ, **env), timeout=60)
+        return subprocess.run(["bash", self.script] + mode.split(), input=data, capture_output=True, env=dict(os.environ, KIWI_RUN=self.tmp, **env), timeout=60)
 
     def ran(self):
         """What the runtime was called with, call by call."""
@@ -115,6 +116,17 @@ class TestBackupOpen(unittest.TestCase):
             self.assertEqual(self.open("ls", raw=raw).returncode, 64)
         self.assertEqual([c for c in self.ran() if c["args"][0] == "run"], [])
         self.assertEqual(self.open("ls", ident=ID, path=long[:-1]).returncode, 0)       # (4096 bytes are fine)
+
+    def test_one_look_at_a_time_and_a_download_beside_it(self):
+        with open(os.path.join(self.tmp, "kiwi-backup-open.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(self.open("file", ident=ID, path=P + "/x").returncode, 0)
+            with open(self.script) as f:
+                script = f.read()
+            with open(self.script, "w") as f:
+                f.write(script.replace("flock -w 20 9", "flock -w 1 9"))
+            self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 75)
+        self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 0)
 
     def test_only_a_repository_of_its_own_data_directory(self):
         elsewhere = os.path.join(self.tmp, "elsewhere")

@@ -12,7 +12,7 @@
 # for snapshots), then a line with the repository's password. That line is not read here: it goes on to restic as it is, and is
 # in no argument, no environment, no file and no log.
 # Exit: restic's own status, or 64 not a valid request, 66 the disk of the Data directory is not mounted, 67 restic's image is not
-# here, 10 no such repository (restic's own number for it), 124 the time was up.
+# here, 75 it reads another backup already, 10 no such repository (restic's own number for it), 124 the time was up.
 set -uo pipefail
 export LC_ALL=C                         # (a character is a byte: the limits below count bytes)
 data={{ data_path }}; data=${data%/}
@@ -63,6 +63,12 @@ repo=${real%/}/$host
 [[ -d $repo && ! -L $repo && -d $repo/locks && ! -L $repo/locks ]] || no 10 "no repository of $host here"
 "$rt" image inspect "$image" >/dev/null 2>&1 || no 67 "$image is not here"
 
+# One look at a time and one download at a time on this server: restic holds a repository's index in memory
+lock=${KIWI_RUN:-/run}/kiwi-backup-open
+case $1 in file|zip) lock=$lock-data ;; esac
+exec 9>"$lock.lock" || no 73 "no lock can be made in ${KIWI_RUN:-/run}"
+flock -w 20 9 || no 75 "it reads another backup already"
+
 case $1 in
     snapshots) limit=170; ask=(snapshots --json --host "$host") ;;
     ls) limit=170; ask=(ls --json -- "$id" "$path") ;;
@@ -81,5 +87,5 @@ trap over EXIT
 trap 'exit 143' TERM INT HUP
 trap 'exit 141' PIPE
 timeout -k 30 "$limit" "$rt" run --rm -i --name "$name" --pull=never --network none --log-driver none --security-opt label=disable \
-    "${most[@]}" -v "$repo:/repo:ro" -v "$repo/locks:/repo/locks" "$image" -r /repo --no-cache --retry-lock 15s "${ask[@]}"
+    "${most[@]}" -v "$repo:/repo:ro" -v "$repo/locks:/repo/locks" "$image" -r /repo --no-cache --retry-lock 15s "${ask[@]}" 9>&-
 {% endraw %}
