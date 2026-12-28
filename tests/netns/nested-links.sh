@@ -9,6 +9,7 @@
 # (10.8.7.9: the linked network wide), kids (10.8.9.9: the machine 10.8.0.5 here and nothing else). A stand-in for a machine in
 # each linked network answers with that network's name on port 443, so an answer says who was reached.
 set -u
+[ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,10p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/nested-links.XXXXXX)
 bad=0
