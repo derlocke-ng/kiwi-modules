@@ -633,6 +633,22 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("snapshots", "--json"), 0, self.said)
         self.assertEqual({x["hostname"] for x in json.loads(self.said.split("\t", 1)[1])}, {"sh3.home"}, self.said)
 
+    def test_the_list_names_an_app_whose_name_the_machine_has_too(self):
+        """Its only copy, of a run that did not go through, was left out: the machine's name in the others passed for it."""
+        self.machine().put("monday")
+        with open(self.script) as f:
+            text = f.read()
+        self.assertIn("\nHOST=sh3.home\n", text)
+        with open(self.script, "w") as f:
+            f.write(text.replace("\nHOST=sh3.home\n", "\nHOST=paperless\n"))
+        self.wrong("partial paperless,bulk open /data/x: input/output error")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.wrong()
+        self.assertEqual(self.run_it("snapshots", "--json"), 0, self.said)
+        got = {(x["tags"][0], x["hostname"]) for x in json.loads(self.said.split("\t", 1)[1])}
+        self.assertIn(("paperless", "paperless.pending"), got, self.said)
+        self.assertIn(("vault", "paperless"), got, self.said)
+
     def test_an_app_that_is_back_and_does_not_start_is_not_restored_again(self):
         """Its data is whole. The next automatic restore put last night's over what it, or a person, had written since."""
         self.machine().put("monday")

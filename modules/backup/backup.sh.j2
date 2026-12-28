@@ -71,7 +71,7 @@ before() { # MODULE
 
 # A container's state in the runtime's words, "silent" when it says nothing in time: a runtime that hangs held up every app's backup,
 # and its silence is not "not running"
-INSPECT_LIMIT=${KIWI_INSPECT_LIMIT:-20}
+INSPECT_LIMIT=${KIWI_INSPECT_LIMIT:-60}
 state_of() { # CONTAINER
     local s
     s=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect --format '{% raw %}{{.State.Status}}{% endraw %}' "$1" 2>/dev/null)
@@ -253,7 +253,8 @@ pihole_import() { # CONTAINER, with pihole.tar in $FROM      3: refused: it is o
     echo "backup: $module: Pi-hole has its lists and settings back"
     # its new blocklists: not waited for, and what watches over the command does not keep this script's lock (9). Beside another
     # fetch, or a backup that has the lock of gravity.db, Pi-hole refuses: tried again
-    timeout -k 5 20 {{ runtime }} exec -d "$1" sh -c 'n=0; until timeout 900 pihole -g || [ $n -ge 3 ]; do n=$((n + 1)); sleep 20; done' >/dev/null 2>&1 9>&- \
+    # (not `exec -d`: podman's watcher of that ends with the unit of the nightly backup, and the fetch with it)
+    timeout -k 5 20 {{ runtime }} exec "$1" sh -c '(n=0; until timeout 900 pihole -g || [ $n -ge 3 ]; do n=$((n + 1)); sleep 20; done) >/dev/null 2>&1 </dev/null &' >/dev/null 2>&1 9>&- \
         || echo "backup: $module: Pi-hole could not start to fetch its blocklists: it does once a week, or on its page (Update Gravity)" >&2
 }
 
@@ -1425,7 +1426,8 @@ snapshots() { # [--json] MODULE...      --json: a line "server<TAB>restic's JSON
         more=''
         [[ $found == null ]] || more=$(restic -- --no-lock --json snapshots --host "$HOST.pending" "${tags[@]}" 2>/dev/null) || more=''
         for m in "${@:-${MODULES[@]}}"; do
-            [[ $more == *"\"$m\""* && $found != *"\"$m\""* ]] || continue
+            # (by its tag, "tags":["MODULE","KIND"]: a machine may have an app's name)
+            [[ $more == *"\"tags\":[\"$m\""* && $found != *"\"tags\":[\"$m\""* ]] || continue
             if [[ -z $json ]]; then
                 echo "$m: no complete backup yet, only:"
                 restic -- --no-lock snapshots --host "$HOST.pending" --tag "$m"
