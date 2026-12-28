@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.241.0 — Web server hardening
+
+- **Web server (reverse-proxy)**: one site's name can no longer keep the others from starting: names are checked before they are written into the configuration, and names up to 253 characters fit.
+- **Certificates**: a site's certificate and its key are always replaced together. A reload that failed is asked for again on the next run, and the web server starts with the machine's own pair when a pair does not match.
+- **Public machines**: the way to the network's status page and registry is told to the VPN and to private addresses only. The redirect from a site's VPN name follows the site's access rules.
+- **Settings**: `allow_from`, `controller_lans` and `rate_limit` are checked before an apply.
+
 ## 0.240.0 — Plain WireGuard only, ports for the VPN, safer restores
 
 - **Backups (backup 1.7.4, backup-server 1.7.1)**: a machine without a backup history of its own makes its first backup only once every backup server answers. A server that is silent no longer counts as an empty one.
