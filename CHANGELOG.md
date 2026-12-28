@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **VPN server (vpn-server 1.19.0)** runs plain WireGuard in our own image. The web page and its login are gone. Set `vpn-server.server_config` to your `wg0.conf` file or put it in `secrets/wg-easy/<name>.conf`.
+
 - **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN's addresses, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
 - **VPN server**: a linked network given by name is looked up while the VPN already runs, and again every minute until it answers, so a name that does not resolve holds up neither the VPN nor another link. In `endpoint` only an IPv6 address goes in square brackets.
 - **Access rules**: a name in `dns_records` says whether it is a machine or a page, so a group that may reach a page does not reach the machine of the same name.

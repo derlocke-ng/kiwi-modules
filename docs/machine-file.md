@@ -65,8 +65,11 @@ default. `kiwi-modules profiles` prints the profiles and presets.
 
 Paths in the machine file are relative to the file. The VPN looks for
 the WireGuard configuration of the machine at `secrets/<hostname>.conf` when
-neither `mesh.config_a` nor `vpn-client.wireguard_config` is set. On a network managed with wg-easy,
-the master exports one such file per client.
+neither `mesh.config_a` nor `vpn-client.wireguard_config` is set.
+On a master, set `vpn-server.server_config` to the server's `wg0.conf` file.
+If left empty, it uses `secrets/wg-easy/<name>.conf`. In `[Interface]`, include
+`ListenPort = 51820` and `PostUp = bash /etc/wireguard/start.sh` so the server
+loads the access rules and routes when the VPN starts.
 
 ## Generated secrets and the seed
 

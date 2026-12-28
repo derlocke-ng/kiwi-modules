@@ -314,7 +314,7 @@ def _vpn_socks(config, server_ip, mesh_subnet="10.8.0.0/16", node_type="master",
     proxy = (config.get("reverse-proxy") or {}).get("network_mode") == via
     dns = config.get("dns") or {}
     page = dns.get("web_port") or (8081 if proxy else 80)
-    taken = (proxy and port in (80, 443)) or (via == "vpn-server" and port == 51821 and server.get("wg_easy"))
+    taken = proxy and port in (80, 443)
     return via, port, taken or (dns.get("network_mode") == via and str(port) == str(page))
 
 
@@ -797,8 +797,8 @@ class StackSpec:
         self.at_home = bool(at_home)            # a master at home: its own connection is the home line
         self.docker_dir = docker_dir.rstrip("/")
         self.docker_subnet = docker_subnet or DEFAULT_SUBNET[node_type]
-        # two MTUs, not one: the tunnels' (gluetun, wg-easy's wg0 and the configs it
-        # issues) and the bridge's, which carries the tunnels' encrypted packets —
+        # two MTUs, not one: the tunnels' (gluetun, wg0 and the devices)
+        # and the bridge's, which carries the tunnels' encrypted packets —
         # padded to a multiple of 16, then 60 bytes bigger over IPv4, 80 over IPv6.
         # One value for both split every full-size tunnel packet in two on the
         # bridge. `mtu` is the old single setting, taken as the tunnels' MTU.
@@ -1561,8 +1561,8 @@ class Renderer:
 
     def admin_names(self, spec):
         """The names among service_names that are admin pages (`admin: true` in a module's
-        nginx block): the control page, Portainer, Pi-hole, the WireGuard page, the backup
-        server, the cache. Who on the VPN may open them is decided apart from the apps."""
+        nginx block): the control page, Portainer, Pi-hole, the backup server and
+        the cache. Who on the VPN may open them is decided apart from the apps."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         _upstreams, servers = self.nginx_blocks(spec, ordered, base)

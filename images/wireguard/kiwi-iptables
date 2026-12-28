@@ -1,0 +1,8 @@
+#!/bin/sh
+# Choose before wg-quick starts. A shell alias would leave other processes, including a later exec, on a different table.
+set -e
+if iptables-nft -S >/dev/null 2>&1; then backend=nft
+else iptables-legacy -S >/dev/null; backend=legacy; fi
+for cmd in iptables ip6tables; do
+    for suffix in '' -restore -save; do ln -sf "xtables-$backend-multi" "/usr/sbin/$cmd$suffix"; done
+done

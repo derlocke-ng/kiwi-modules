@@ -11,7 +11,7 @@ name: sbom
 
 on:
   workflow_run:
-    workflows: ["release", "tang image", "strfry image", "ejabberd image", "keepalived image"]
+    workflows: ["release", "tang image", "strfry image", "ejabberd image", "keepalived image", "wireguard image"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
