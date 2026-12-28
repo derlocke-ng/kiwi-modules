@@ -9646,7 +9646,7 @@ class TestOnion(unittest.TestCase):
         self.assertIn("proxy_redirect https://vault.sh3.home/ /;", site)
         self.assertNotIn("$remote_addr", site)                               # a stranger's circuit is nobody's address
         self.assertIn("listen 8043 default_server;", nginx)                  # another name on that port: nothing
-        self.assertIn("server_names_hash_bucket_size 128;", nginx)           # or nginx does not start: the name is 62 long
+        self.assertIn("server_names_hash_bucket_size 512;", nginx)           # or nginx does not start: the name is 62 long
         self.check_with_nginx(os.path.join(out, "kn-nginx", "nginx.conf"))
         self.assertNotIn("8043", yaml.safe_dump(_compose["services"]["kn-nginx"].get("ports", [])))   # not published
         plain = self.render("sh3-no-onion", json.loads(json.dumps(SH3)))
