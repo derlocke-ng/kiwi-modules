@@ -104,8 +104,8 @@ backup:
 
 validate:
   # what reaches iptables as it is written: one bad value kept the whole groups.rules from loading
-  - when: "mesh_ips | reject('ipv4') | list or mesh_ips | reject('whole', '[0-9.]+') | list"
-    error: "Each address in dns_records for the VPN server must be one IPv4 address."
+  - when: "mesh_ips | reject('dns_address') | list"
+    error: "Give one IPv4 or IPv6 address for each name in dns_records."
   - when: "(groups or {}) is not mapping or (groups or {}).keys() | reject('whole', '[A-Za-z0-9][A-Za-z0-9_.-]*') | list or (groups or {}).values() | reject('vpn_group') | list"
     error: "Each VPN group needs a name, an IPv4 subnet and, for reach, a list of names, ports or IPv4 ranges. Ports are 1 to 65535, with no zero in front."
   - when: "(isolated_subnet and isolated_subnet is not ipv4) or (isolated_allow or []) is not vpn_targets"
@@ -132,7 +132,7 @@ validate:
     error: "vpn-server.phones_subnet: this master's server_ip {{ server_ip }} is not in the VPN subnet {{ mesh_subnet }}, so it has no place in its range for phones"
   - when: "phones_subnet and phones_subnet == mesh_subnet"
     error: "vpn-server.phones_subnet is a range of its own, not the VPN subnet {{ mesh_subnet }}"
-  - when: "standalone and plain and not server_config_nonempty"
+  - when: "standalone_master and plain and not server_config_nonempty"
     error: "Set vpn-server.server_config to your wg0.conf file or turn on vpn-server.wg_easy."
 
 settings:

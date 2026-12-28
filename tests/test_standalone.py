@@ -63,6 +63,47 @@ class TestStandalone(unittest.TestCase):
         _, b = self.stack_of(MACHINES["min"], ready={"dns": (dns.module_settings["dns"], {})})
         self.assertFalse(b.no_resolved_stub)
 
+    def test_only_a_published_port_at_the_stub_turns_it_off(self):
+        data = dict(test_render.TestRender._mesh_gateway(self, two=False), target="ucore")
+        for address, off in (("192.168.1.5", False), ("127.0.0.1", False), ("127.0.0.53", True), ("127.0.0.54", True), ("0.0.0.0", True)):
+            with self.subTest(address=address):
+                data["node"]["dns"]["listen"] = address
+                _, b = self.stack_of(data)
+                ports = b.compose["services"]["kn-pihole"]["ports"]
+                for proto in ("tcp", "udp"):
+                    self.assertIn("%s:53:53/%s" % (address, proto), ports)
+                self.assertEqual(b.no_resolved_stub, off)
+        data["node"]["dns"]["network_mode"] = "vpn-client"
+        data["node"]["modules"] = ["vpn-client", "gateway", "dns"]
+        _, b = self.stack_of(data)
+        self.assertNotIn("ports", b.compose["services"]["kn-pihole"])
+        self.assertFalse(b.no_resolved_stub)
+
+    def test_a_pihole_kept_ready_is_not_asked_for_names(self):
+        dns, _ = self.stack_of(MACHINES["m1"])
+        _, running = self.stack_of(MACHINES["min"])
+        _, ready = self.stack_of(MACHINES["min"], ready={"dns": (dns.module_settings["dns"], {})})
+        self.assertIn("kn-pihole", ready.ready_services)
+        self.assertEqual(ready.dns_ip, "")
+        self.assertEqual(ready.compose["services"]["kn-nginx"].get("dns"), running.compose["services"]["kn-nginx"].get("dns"))
+
+    def test_an_extra_module_checks_its_own_standalone_setting(self):
+        folder = os.path.join(self.tmp, "extra")
+        os.makedirs(os.path.join(folder, "local"))
+        with open(os.path.join(folder, "local", "module.yaml"), "w") as f:
+            yaml.safe_dump({"settings": [{"key": "standalone", "type": "bool", "default": True}],
+                            "validate": [{"when": "standalone", "error": "Choose a network."}]}, f)
+        role, ms = profiles.discover()["node"], modules.discover(extra=[("extra", folder)])
+        for value in (False, True):
+            host = machine.Machine(self.node("local", standalone=value), self.tmp)
+            resolver.resolve_settings(role, host, ms)
+            spec = resolver.stack_spec(host, role)
+            if value:
+                with self.assertRaisesRegex(KiwiError, "Choose a network"):
+                    modules.Renderer(ms).render(spec)
+            else:
+                self.assertIn("local", modules.Renderer(ms).render(spec).modules)
+
     def test_pxe_beside_pihole_with_and_without_its_dhcp(self):
         data = self.node("netboot")
         node = data["node"]

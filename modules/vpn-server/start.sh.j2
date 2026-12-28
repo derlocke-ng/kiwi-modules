@@ -6,6 +6,7 @@
 {% set all_groups = {} %}
 {% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
+{% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
 {# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
 {% set machine_ips = {} %}
 {% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
@@ -468,10 +469,8 @@ iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o wg0 -j SNAT --to-source
 # share {{ e | replace('\n', ' ') | replace('\r', ' ') }}: no such name in this fleet, left out
 {% else %}
 {% for src in sources %}
-{% if '.' in host or not (machine or port) %}
-iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport 443 -j ACCEPT
-{% elif port %}
-iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ port | shquote }} -j ACCEPT
+{% if port or '.' in host or not machine %}
+iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -p tcp --dport {{ (port or '443') | shquote }} -j ACCEPT
 {% else %}
 iptables -A KIWI_FED -s {{ src | shquote }} -d {{ ip }} -j ACCEPT
 {% endif %}

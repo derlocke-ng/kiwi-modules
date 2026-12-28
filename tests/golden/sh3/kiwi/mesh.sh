@@ -170,8 +170,8 @@ if [ "${1:-}" = watch ]; then
     #   the other, and a container's every lookup took 3.4 s for as long as the master was away (22 Dec 2026)
     # And where the masters are:
     # - A tunnel that goes nowhere is connected within a second (systemd-networkd started again forgets where).
-    # - A master that is named is looked up every minute, and every five seconds while it does not answer. With another
-    #   address than before the tunnel goes there.
+    # - A master that is named is looked up every minute, and every five seconds while it does not answer. Only then
+    #   does the tunnel try the other addresses of its name.
     # - The first master away for three minutes: its tunnel goes to the next of its standby masters, and back once the
     #   master's machine has answered for ten minutes. A return that fails doubles the wait for the next one, up to
     #   a quarter of an hour, until the master has answered for that long.
@@ -273,7 +273,7 @@ N
     # A finding lies in its file of $looks until it is read; an empty file is none
     found() { local f=$looks/$1; [ -s "$f" ] || return 1; cat "$f"; : > "$f"; }          # NAME: what was found, once
     finds() { local f=$looks/$1; { printf '%s\n' "$2" > "$f.new"; } 2>/dev/null && mv -f "$f.new" "$f" || true; }      # NAME TEXT (the watch may have ended)
-    declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0)
+    declare -A known=([a]='' [b]='') looking=([a]='' [b]='') nowhere=([a]=0 [b]=0) tried=([a]='' [b]='')
     look_up() {     # LETTER: its master's name in the background; one at a time
         local host; host=$(place "$1"); host=${host%:*}
         if [ -z "$host" ] || numbered "$host"; then return 0; fi
@@ -283,6 +283,7 @@ N
     }
     follow() {      # LETTER: its tunnel goes where its master is
         local to host port now ip ips got
+        local -a choices
         command -v wg >/dev/null 2>&1 || return 0
         to=$(place "$1"); host=${to%:*}; port=${to##*:}; now=$(goes_to "$1")
         [ -n "$to" ] || return 0
@@ -302,12 +303,22 @@ N
         read -r to ips <<<"$got" || true
         [ "$to" = "$host" ] && [ -n "$ips" ] || return 0        # (looked up before the tunnel moved; no answer: as it was)
         ip=${now%:*}
-        # WireGuard follows a master that answers from another address than it was asked at (a NAT): that stays, while the
-        # name says what it said before
-        if [ -n "$ip" ] && [[ " $ips " == *" $ip "* ]]; then known[$1]=$ip; return 0; fi
-        if [ -n "$ip" ] && [ -n "${known[$1]}" ] && [[ " $ips " == *" ${known[$1]} "* ]] && [ "${miss[$1]}" -lt 5 ]; then return 0; fi
-        ip=${ips%% *}
-        if connect "$1" "$ip:$port"; then known[$1]=$ip; lan_left[$1]=''; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"; fi
+        if [ -n "$ip" ] && [ "${miss[$1]}" -lt 5 ]; then
+            if [[ " $ips " == *" $ip "* ]]; then known[$1]=$ip; return 0; fi
+            # WireGuard may follow an answer from another address (a NAT), or DNS give only some of the answers.
+            if [ -n "${known[$1]}" ] && [[ " $ips " == *" ${known[$1]} "* ]]; then return 0; fi
+            if [ -n "${MASTER[$1]}" ] && command -v ping >/dev/null && { [ "$1" != a ] || [ "$ip" != "$left" ]; }; then return 0; fi
+        fi
+        # A name may give its addresses in another order each time. Try each once, IPv4 first.
+        if [ -n "$ip" ] && [[ " ${tried[$1]} " != *" $ip "* ]]; then tried[$1]+=" $ip"; fi
+        read -r -a choices <<<"$ips"
+        for ip in "${choices[@]}"; do
+            [[ " ${tried[$1]} " != *" $ip "* ]] || continue
+            if connect "$1" "$ip:$port"; then
+                known[$1]=$ip; lan_left[$1]=''; echo "mesh: the master $host is at $ip${now:+, not at ${now%:*} any more}"
+                break
+            fi
+        done
     }
     # ---- a master at this site, at its LAN address -------------------------------------------------------------------
     # The file's lines `@master VPN-ADDRESS LAN-ADDRESS:PORT` (kiwi-server's near.py, masters_here): the control node names a master
@@ -459,7 +470,7 @@ N
         mkdir -p "${at%/*}" && echo "$1" > "$at.new" && mv -f "$at.new" "$at" || return 0
         # (another machine: it counts once it has answered three times, until then the VPN goes through the second master)
         left=$(goes_to a); left=${left%:*}
-        placed=$1; to=$(place a); known[a]=''; down=0; back=0; good[a]=0; lan_at[a]=''; lan_try[a]=''; lan_left[a]=''; shut_out
+        placed=$1; to=$(place a); known[a]=''; tried[a]=''; down=0; back=0; good[a]=0; lan_at[a]=''; lan_try[a]=''; lan_left[a]=''; shut_out
         if [ "${up[a]}" = 1 ]; then up[a]=0; since[a]=$EPOCHSECONDS; fi
         echo "mesh: the first master's tunnel goes to $to now"
         if numbered "${to%:*}"; then connect a "$to" || true; else looking[a]=''; look_up a; fi
@@ -910,7 +921,7 @@ N
                     if [ "$ok" = 1 ]; then lan_miss[$x]=0; else lan_miss[$x]=$(( ${lan_miss[$x]} + 1 )); fi
                     if [ "${lan_miss[$x]}" -ge 2 ]; then lan_back "$x" "did not answer twice at ${lan_at[$x]} in the LAN"; fi
                 fi
-                if [ "$ok" = 1 ]; then miss[$x]=0; good[$x]=$(( ${good[$x]} + 1 )); pinged+="${MASTER[$x]} "
+                if [ "$ok" = 1 ]; then miss[$x]=0; tried[$x]=''; good[$x]=$(( ${good[$x]} + 1 )); pinged+="${MASTER[$x]} "
                 else good[$x]=0; miss[$x]=$(( ${miss[$x]} + 1 )); fi
                 if [ "${up[$x]}" = 1 ] && [ "${miss[$x]}" -ge 2 ]; then up[$x]=0; since[$x]=$EPOCHSECONDS
                 elif [ "${up[$x]}" = 0 ] && [ "${good[$x]}" -ge 3 ]; then up[$x]=1; fi
@@ -1109,6 +1120,8 @@ if command -v wg >/dev/null 2>&1; then
         # (one at the LAN address of a master at this site stays there: the watch took it there, and takes it away when it is silent)
         if [ -n "$now" ] && grep -qxF "@master ${MASTER[$x]} $now" "$near" 2>/dev/null; then continue; fi
         if ! numbered "$host"; then
+            # The watch can tell whether the tunnel still answers. An apply alone cannot.
+            if [ -n "$now" ] && [ "${now##*:}" = "${to##*:}" ] && [ -n "${MASTER[$x]}" ] && command -v ping >/dev/null; then continue; fi
             host=$(answers_of "$host")
             if [ -n "$now" ] && [[ " $host " == *" ${now%:*} "* ]]; then host=${now%:*}; else host=${host%% *}; fi
         fi

@@ -144,6 +144,12 @@ mesh_routes() {     # the VPN subnet through a master's interface, the internet 
         # replies from the internet come in on the tunnel, where the machine's own table does not
         # send them: a strict reverse path filter may drop them, a loose one lets them in
         { echo 2 > "$IPV4_CONF/kiwi-mesh-$x/rp_filter"; } 2>/dev/null || true
+{% if mesh_subnets | length > 1 %}
+        # Only the second master translates its range for phones. The LAN's default can be the first master.
+        if [[ $x = b ]] && ! ip route show table 128 {{ mesh_subnets[1] | shquote }} | grep -qw kiwi-mesh-b; then
+            ip route replace table 128 {{ mesh_subnets[1] | shquote }} dev kiwi-mesh-b proto static && [[ -n $say ]] && echo "[kiwi-gw] the route to {{ mesh_subnets[1] }} through kiwi-mesh-b was gone: put back"
+        fi
+{% endif %}
     done
     # the VPN subnet: mesh.sh's watch keeps its route on the masters that answer. Put back here only when it has
     # none at all (the same routes mesh.sh gives systemd-networkd, Table=128)

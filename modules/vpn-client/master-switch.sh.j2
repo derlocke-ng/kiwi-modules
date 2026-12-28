@@ -8,6 +8,7 @@ set -u
 conf=${KIWI_SWITCH_CONF:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/wg0.conf}
 state=${KIWI_SWITCH_STATE:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/master-switch.state}
 ping_to={{ standby_ping | default('', true) | shquote }}
+named={{ '1' if endpoint_named else '0' }}
 # each: address:wireguard port:ssh port, the master first
 endpoints=({% for e in standby_endpoints %}{{ e | shquote }} {% endfor %})
 DOWN=6 BACK=20 EVERY=${KIWI_SWITCH_EVERY:-30}      # checks: 3 minutes down, 10 minutes back
@@ -34,22 +35,37 @@ current() {
     done
     echo 0
 }
-move_to() {     # INDEX
-    local to=${endpoints[$1]%:*}
-    # sed also succeeds when there was no Endpoint line. Keep the old state until the address is in the file.
-    if ! sed -i "s/^Endpoint *=.*/Endpoint = $to/" "$conf" || ! grep -Fxq "Endpoint = $to" "$conf"; then
-        say "could not set the tunnel's address to $to in $conf"
+set_endpoint() {    # ADDRESS:PORT
+    # sed also succeeds when there was no Endpoint line.
+    if ! sed -i "s/^Endpoint *=.*/Endpoint = $1/" "$conf" || ! grep -Fxq "Endpoint = $1" "$conf"; then
+        say "could not set the tunnel's address to $1 in $conf"
         return 1
     fi
-    echo "$1" > "$state"
-    say "the tunnel goes to $to now"
-    if [ -f "${conf%.conf}.resolved.conf" ]; then
-        # a master that is named: the VPN client reads the resolved config, which kiwi-stack writes from this one
-        # (an address as it is, a name resolved) and restarts the client with (kiwi-stack 0.9.48)
-        "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" endpoint || say "the address of $to could not be put where the VPN client reads it"
+    if [ "$named" = 1 ] || [ -f "${conf%.conf}.resolved.conf" ]; then
+        # A name goes only into the source file. kiwi-stack writes the address and restarts the client.
+        "${KIWI_STACK_BIN:-/usr/local/bin/kiwi-stack}" endpoint || { say "the address of $1 could not be put where the VPN client reads it"; return 1; }
     else
-        restart_client
+        restart_client || { say "could not restart the VPN client"; return 1; }
     fi
+}
+move_to() {     # INDEX
+    local to=${endpoints[$1]%:*} resolved=${conf%.conf}.resolved.conf saved
+    # kiwi-stack reads the new address from the file. Keep both files until the client has taken it.
+    saved=$(mktemp -d "$conf.XXXXXX") || return 1
+    if ! cp -p "$conf" "$saved/before" || { [ -f "$resolved" ] && ! cp -p "$resolved" "$saved/resolved"; }; then
+        say "could not keep the tunnel's old address"
+        rm -f "$saved/before" "$saved/resolved"; rmdir "$saved"
+        return 1
+    fi
+    if ! set_endpoint "$to"; then
+        mv -f "$saved/before" "$conf" || return 1
+        if [ -f "$saved/resolved" ]; then mv -f "$saved/resolved" "$resolved" || return 1; fi
+        rmdir "$saved"
+        return 1
+    fi
+    rm -f "$saved/before" "$saved/resolved"; rmdir "$saved"
+    echo "$1" > "$state" || return 1
+    say "the tunnel goes to $to now"
 }
 
 [ "${1:-}" = watch ] || { echo "usage: $0 watch" >&2; exit 2; }

@@ -340,6 +340,13 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
     if not vpn_ip and "vpn-server" in host.modules:
         vpn_ip = host.module_settings["vpn-server"].get("server_ip") or ""
     config, files = dict(host.module_settings), dict(host.module_files)
+    # A fleet can supply the master's address here, after the VPN client took over the mesh app's standby list.
+    master_ip = rs.get("master_ip") or master_ip or ""
+    client = config.get("vpn-client") or {}
+    if master_ip and client.get("standby_endpoints") and not client.get("standby_ping"):
+        given = (host.role_settings_raw or {}).get("vpn-client") or {}
+        if given.get("standby_endpoints") is None and given.get("standby_ping") is None:
+            config["vpn-client"] = dict(client, standby_ping=master_ip)
     for part, (settings, part_files) in (ready or {}).items():
         if part in host.modules:
             continue
@@ -356,7 +363,7 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
         module_config=config, files=files, ready=[p for p in (ready or {}) if p not in host.modules], moving=moving or (), leased=leased or (),
         dns_records=dns_records or [], lan_addresses=lan_addresses or {}, mesh_only=mesh_only or [],
         service_user=service_user(host),
-        master_ip=rs.get("master_ip") or master_ip or "", mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
+        master_ip=master_ip, mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
         domain=host.domain, runtime=rs.get("runtime") or "podman", ca_cert=ca_cert,
         auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets)
 
