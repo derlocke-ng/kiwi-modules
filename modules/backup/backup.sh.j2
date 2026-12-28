@@ -224,7 +224,7 @@ pihole_import() { # CONTAINER, with pihole.tar in $FROM      3: refused: it is o
         if [ -z "$1" ] && [ "$(cat $m 2>/dev/null)" != "$id" ]; then
             typed=$(pihole-FTL sqlite3 /etc/pihole/gravity.db "$2") || exit 1
             for k in dns.hosts dns.cnameRecords dhcp.hosts; do
-                ! env | grep -qi "^FTLCONF_$(echo "$k" | tr . _)=" || continue
+                ! env | grep -i "^FTLCONF_$(echo "$k" | tr . _)=" >/dev/null || continue
                 v=$(pihole-FTL --config "$k") || exit 1
                 [ "$v" = "[]" ] || typed=1
             done

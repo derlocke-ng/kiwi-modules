@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.244.0 — Pi-hole's own lists in the backup
+
+- **Pi-hole's own lists are in the backup** (backup 1.8, dns): blocklists, allowed and blocked names, groups and clients that somebody set in Pi-hole's own page come back with a restore. Kiwi's own entries are left out, they come from the settings. A restore that was cut off goes on where it was.
+- **Jabber** (xmpp 2.1.0): `history_days` deletes older messages for real, once a day, also ones not yet delivered. The default is now 0: nothing is deleted.
+- **Fail2ban** (1.0.4): a list of own jails that is empty is refused, and an IPv6 address is taken only as a whole.
+- The restore test no longer says now and then on a busy machine that an app is not restored from here. The same kind of search is repaired for Nextcloud's sign-in, the direct VPN connections at home, and Vaultwarden's people.
+
 ## 0.243.0 — Offsite copies delete only what a clean-up took
 
 - **Backup server 1.7.3**: at the offsite place only the files go that a clean-up here took, noted one by one (`pruning`, `forgot`, `pruned`: the control node does it from kiwi-server 2.449.0 on). When any other pack, index or snapshot is missing here, nothing is deleted there and the copy counts as failed until somebody looked. Before, only the loss of more than half was noticed. After a `restic forget` or `prune` by hand: `backup-offsite.sh fewer NAME`.
