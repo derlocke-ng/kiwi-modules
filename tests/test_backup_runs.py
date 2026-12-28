@@ -1741,7 +1741,7 @@ class PiholeLists(unittest.TestCase):
                                     '    if state("kn-pihole") != "running": sys.exit("no container is running")\n'
                                     '    os.environ.update(PATH=F + "/in-pihole:" + os.environ["PATH"], TMPDIR=F + "/in-tmp"); c = a[a.index("kn-pihole") + 1:]\n'
                                     '    open(F + "/exec-pid", "w").write(str(os.getpid()))\n'
-                                    '    if "-d" in a: log("exec -d" + " with the lock" * os.path.exists("/proc/self/fd/9"))\n'
+                                    '    if any("pihole -g" in x for x in a) and os.path.exists("/proc/self/fd/9"): log("exec with the lock")\n'
                                     '    os.execvp(c[0], [x.replace("/etc/pihole", F + "/etc-pihole") if n < 3 or x.startswith("/etc/") else x for n, x in enumerate(c)])\n' + a))
         for d in ("etc-pihole", "in-pihole", "in-tmp"):
             os.makedirs(os.path.join(self.fake, d))
@@ -1848,7 +1848,10 @@ class PiholeLists(unittest.TestCase):
             now = f.read()
         for stays in ("$the-password", 'totp_secret = "THEIRS"', '"10.8.0.1#5335"'):
             self.assertIn(stays, now)
-        self.assertEqual([x for x in self.log() if x.startswith(("pihole", "exec"))], ["pihole exported", "pihole took it", "exec -d", "pihole -g"])
+        until = time.time() + 20                # (the container fetches by itself: the restore does not wait for it)
+        while "pihole -g" not in self.log() and time.time() < until:
+            time.sleep(0.1)
+        self.assertEqual([x for x in self.log() if x.startswith(("pihole", "exec"))], ["pihole exported", "pihole took it", "pihole -g"])
         self.undisturbed()
         self.assertNotIn("systemctl start kiwi-stack.target", self.log())       # (nothing was stopped for it)
         self.assertEqual(self.waits(), [])
