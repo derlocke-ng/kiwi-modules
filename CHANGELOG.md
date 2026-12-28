@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.243.0 — Offsite copies delete only what a clean-up took
+
+- **Backup server 1.7.3**: at the offsite place only the files go that a clean-up here took, noted one by one (`pruning`, `forgot`, `pruned`: the control node does it from kiwi-server 2.449.0 on). When any other pack, index or snapshot is missing here, nothing is deleted there and the copy counts as failed until somebody looked. Before, only the loss of more than half was noticed. After a `restic forget` or `prune` by hand: `backup-offsite.sh fewer NAME`.
+- After a clean-up that was cut off, nothing is deleted at the offsite place until the next one has gone through. That is no failure. Network backups there that are newer than the newest one here stay.
+- The offsite copy works with Ubuntu 26.04's `sort`, which leaves an old file as it is when nothing comes in: there, files a clean-up had taken away were said to be lost.
+- **Backup 1.7.5**: a restore by name does not put this machine's older copy over an app whose move from another machine broke off. After a power cut at the end of a restore the app's services start again. A service that a person masked stays masked.
+- **Control 1.10.2**: the status page and the public registry pass on who asks, as every other page does.
+- **Reverse proxy**: a location of a module can name an address in `proxy:`.
+
 ## 0.242.0 — Accounts made as asked, Tor's check
 
 - **Accounts 1.10.2, public accounts 1.0.2**: a new account is made as it was asked for, or not at all: a disabled one is never enabled for a moment, and one that could not be finished is taken away again.
