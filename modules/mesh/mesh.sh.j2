@@ -580,11 +580,32 @@ $( [ -z "$x" ] || echo "add element inet kiwi_mesh_pc dns { $x }")" || return 0
         case $dns_said-$x in none-|*-"$DNS_AT") ;; *) echo "mesh: the DNS server here does not answer: a phone at home asks a master's" ;; esac
         dns_said=$x
     }
-    pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went at its start)
+    declare -A n_left=()            # the keys of PCs that were taken off, until the interface is seen without them
+    pcs_gone() {    # 1: one of them is a peer still, or that cannot be told. Taken off again
+        local x now
+        [ -n "${!n_left[*]}" ] || return 0
+        if [ -e "$sys/lo" ] && [ ! -e "$sys/$SITE" ]; then n_left=(); return 0; fi
+        now=$(wg show "$SITE" peers 2>/dev/null) || return 1
+        for x in "${!n_left[@]}"; do
+            if grep -qxF -- "$x" <<<"$now"; then wg set "$SITE" peer "$x" remove 2>/dev/null || true; fi
+        done
+        now=$(wg show "$SITE" peers 2>/dev/null) || return 1
+        for x in "${!n_left[@]}"; do grep -qxF -- "$x" <<<"$now" || unset "n_left[$x]"; done
+        [ -z "${!n_left[*]}" ]
+    }
+    pc_held=''                      # 1: a PC could not be taken off, so the rules it stands under are there still
+    pc_none() {     # (nothing to take away while there was no PC. What a watch before this one left went at its start.) The peers first:
+        # no PC is one without its group's rules, nor with an interface that did not go. All is tried again at the next slow look
         local x
-        [ -n "$pc_on" ] || return 0
-        pc_on=''; pc_said=none; dns_said=none; home_had=''
-        for x in "${!n_pc[@]}"; do gone "$x"; again=1; done     # (no PC is a peer without its rules: tried again at the next slow look)
+        [ -n "$pc_on" ] && [ -z "$stuck" ] || return 0
+        for x in "${!n_pc[@]}"; do gone "$x"; again=1; done
+        for x in "${!n_from[@]}"; do if [ -n "${n_from[$x]}" ]; then n_line[$x]="again ${n_line[$x]##* }"; again=1; fi; done    # (the gateway node's PCs too)
+        pc_said=none
+        if ! pcs_gone; then
+            [ -n "$pc_held" ] || echo "mesh: a PC at home could not be taken off $SITE: the rules for the PCs stay until it is"
+            pc_held=1; again=1; return 0
+        fi
+        pc_on=''; pc_held=''; dns_said=none; home_had=''
         pc_clean
     }
     pc_table() {    # the PCs' own table: which PCs there are (pcs: peers here; from: they come from the site's gateway node), and which were
@@ -592,6 +613,7 @@ $( [ -z "$x" ] || echo "add element inet kiwi_mesh_pc dns { $x }")" || return 0
         # that comes from the gateway node is here for three seconds after each packet: the way back through a master is right
         # wherever it is, and nobody tells this machine that it left. 1: it was not set, and there is no PC then
         local carry='' x
+        if [ -n "$pc_held" ]; then pc_none; [ -z "$pc_held" ] || return 1; fi
         [ -n "$pc_on" ] && nft list table inet kiwi_mesh_pc >/dev/null 2>&1 && return 0
         if [ -n "$CARRIES" ]; then carry="
     # What a PC sends on is passed on as it is: no connection is kept of it, so nothing translates it, and one that was opened elsewhere
@@ -733,6 +755,7 @@ N
         if [ -n "${n_pc[$1]:-}" ]; then
             nft "delete element inet kiwi_mesh_pc here { ${n_vpn[$1]} }" 2>/dev/null || true
             ip route del table "${WAY[pc]}" "${n_vpn[$1]}/32" 2>/dev/null || true
+            n_left[${n_pub[$1]}]=1
         else way "$1" master; fi
         wg set "$SITE" peer "${n_pub[$1]}" remove 2>/dev/null || true
         unset "n_line[$1]" "n_pub[$1]" "n_vpn[$1]" "n_miss[$1]" "n_direct[$1]" "n_pc[$1]" "n_rx[$1]" "n_heard[$1]" "n_from[$1]" "n_full[$1]" "n_lan[$1]"
@@ -790,7 +813,7 @@ N
             if [ -n "$pc" ]; then           # a PC at home: for its one address, and nobody looks for it
                 if pc_table && ip route replace table "${WAY[pc]}" "$vpn/32" dev "$SITE" proto static src "$own" 2>/dev/null \
                         && wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32" 2>/dev/null; then
-                    n_pc[$name]=1; n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn
+                    n_pc[$name]=1; n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn; unset "n_left[$pub]"
                 else
                     n_pc[$name]=1; n_pub[$name]=$pub; n_vpn[$name]=$vpn; gone "$name"; again=1
                     case " $unmade " in *" $name "*) ;; *) unmade+=" $name"; echo "mesh: $name could not be made a peer of $SITE: it reaches this machine through a master" ;; esac
@@ -801,11 +824,11 @@ N
             # address itself, and the one in the file is from its last report)
             # shellcheck disable=SC2046
             x=''; for ok in ${more//,/ }; do x+=",$ok/32"; done
-            if [ -n "$more" ] && ! pc_table; then x=''; more=''; fi
+            if [ -n "$more" ] && ! pc_table; then x=''; more=''; line="again $lan"; again=1; fi
             if wg set "$SITE" peer "$pub" preshared-key <(printf '%s\n' "$psk") allowed-ips "$vpn/32,$(check_of "$vpn")/128$x" \
                     $( [ "$same" = "$lan" ] || echo "endpoint $lan" ) 2>/dev/null; then
                 if [ -z "$same" ]; then n_miss[$name]=0; n_direct[$name]=0; fi
-                n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn; n_from[$name]=$more
+                n_line[$name]=$line; n_pub[$name]=$pub; n_vpn[$name]=$vpn; n_from[$name]=$more; unset "n_left[$pub]"
                 for ok in ${more//,/ }; do ip route replace table "${WAY[pc]}" "$ok/32" dev "$SITE" proto static src "$own" 2>/dev/null || true; done
             else
                 if [ -n "$same" ]; then gone "$name"; fi
@@ -855,8 +878,9 @@ N
             if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum)
             [ -z "$again$stuck" ] || near_sum=''
             pcs_count=1; if [ -e "$near" ] && (( EPOCHSECONDS - $(stat -c %Y "$near" 2>/dev/null || echo 0) > PC_LIFE )); then pcs_count=0; fi
-            if [ -n "$pc_on" ] && ! pc_table; then pcs_count=0; fi
-            if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
+            pcs_gone || true
+            if [ -n "$pc_on" ] && [ -z "$stuck" ] && ! pc_table; then pcs_count=0; fi
+            if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}${!n_left[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
             pc_quiet; dns_here; lan_ends
         fi

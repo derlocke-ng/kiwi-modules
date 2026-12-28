@@ -456,7 +456,10 @@ at p wg set vpn-a peer "${P[g]}" allowed-ips "$ips,${lan%.*}.0/24"
 at t python3 "$W/udp.py" out - - "$lan"; at p python3 "$W/udp.py" out vpn-a "${VPN[p]}" "$lan" "${lan%.*}.255" "${VPN[g]}"; sleep 1; ends g udp.py; wait $U 2>/dev/null
 is "$(tr '\n' ' ' < "$W/udp.seen")" "-:$lan " "UDP to the node's LAN address, its broadcast and its VPN address: the television's alone arrives"
 echo "== 6b the gateway node's watch is killed, and its interface does not go"
-printf '#!/bin/bash\n[ "$*" != "link delete kiwi-mesh-site" ] || [ ! -e "%s/stays" ] || exit 2\nexec %s "$@"\n' "$W" "$(command -v ip)" > "$W/bin/ip"; chmod 0755 "$W/bin/ip"
+printf '#!/bin/bash\n[ "$*" != "link delete kiwi-mesh-site" ] || [ ! -e "%s/stays" ] || exit 2\n[ ! -e "%s/norule" ] || case $* in "rule add "*) exit 2 ;; esac\nexec %s "$@"\n' "$W" "$W" "$(command -v ip)" > "$W/bin/ip"
+printf '#!/bin/bash\n[ ! -e "%s/keeps" ] || case $* in *" remove") exit 1 ;; esac\nexec %s "$@"\n' "$W" "$(command -v wg)" > "$W/bin/wg"
+printf '#!/bin/bash\n[ "$*" = "-f -" ] || exec %s "$@"\nx=$(cat); [ ! -e "%s/nosets" ] || case $x in *"flush set inet kiwi_mesh_pc pcs"*) exit 1 ;; esac\nexec %s -f - <<<"$x"\n' \
+    "$(command -v nft)" "$W" "$(command -v nft)" > "$W/bin/nft"; chmod 0755 "$W/bin/ip" "$W/bin/wg" "$W/bin/nft"
 stopped() {     # what its unit does once the watch ended, however it ended
     local c; while read -r c; do run g bash -c "$c" < /dev/null > /dev/null 2>&1; done < <(sed -n 's/^ExecStopPost=-//p' "$W/g/out/host-units/kn-mesh-watch.service" | sed 's/\$\$/$/g')
 }
@@ -467,6 +470,25 @@ is "$(at g wg show kiwi-mesh-site peers | grep -c .)" 0 "nobody is a peer on it 
 rm "$W/stays"; stopped; is "$(yes at g ip link show kiwi-mesh-site): $(stands)" "no: 0 0 0" "it goes, and its rules after it"
 run g bash "$W/g/out/kiwi/mesh.sh" watch >> "$W/g/watch.log" 2>&1 &
 under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the watch starts anew: the PC through the node again after, s"
+is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "with its group's rules"
+echo "== 6c the PCs' sets do not load, and nobody can be taken off the interface; then it does not go, and the PCs' table is away"
+pcs_on() { at g wg show kiwi-mesh-site peers | grep -cxF -e "${P[p]}" -e "${P[w]}"; }
+all_off() { [ "$(pcs_on) $(stands)" = "0 0 0 0" ]; }
+: > "$W/nosets"; : > "$W/keeps"; peers g "$(line g p full 10.8.0.7)" "$(line g w split)" "$(rules g)"        # (one PC more: other sets)
+under "$(until_ok 20 grep -q 'could not be taken off kiwi-mesh-site' "$W/g/watch.log")" 15 "a PC is said to stay after, s"
+is "$(pcs_on): $(stands)" "2: 1 1 3" "the PCs are peers still, and the rules for them are there"
+is "$(word p 10.8.0.7 8001)" refused "what the PC's group may not open stays closed"
+sleep 13; is "$(pcs_on): $(stands)" "2: 1 1 3" "and after another slow look"
+rm "$W/keeps"; under "$(until_ok 30 all_off)" 15 "they can be taken off: the PCs go, and the rules after them, s"
+rm "$W/nosets"; under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the sets load: the PC through the node again after, s"
+is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000) $(pcs_on)" "refusedsame 2" "with its group's rules"
+: > "$W/stays"; mv "$W/g/peers" "$W/g/peers.off"; under "$(until_ok 20 grep -q 'no peer on it any more' "$W/g/watch.log")" 5 "the interface does not go, s"; sleep 1
+at g nft delete table inet kiwi_mesh_pc; : > "$W/norule"; sleep 13
+is "$(yes at g ip link show kiwi-mesh-site): $(stands)" "yes: 1 0 3" "somebody took the PCs' table away, and it cannot be made: the groups' chain and the ways stay with the interface"
+rm "$W/stays" "$W/norule"; under "$(until_ok 30 all_off)" 15 "it goes, and its rules after it, s"
+mv "$W/g/peers.off" "$W/g/peers"; under "$(until_ok 60 echo_of p 10.8.0.1)" 40 "the PC through the node again after, s"
+# (WireGuard on a PC that was taken off meanwhile notices after 15 s of its own packets that its session is gone)
+under "$(until_ok 60 echo_of w 10.8.0.1)" 40 "and the one in the wide group after, s"
 is "$(word p 10.8.0.7 8001)$(word p 10.8.0.7 8000)" refusedsame "with its group's rules"
 echo "== 7 a phone: a fresh tunnel at every change, at home with the gateway node as its one peer"
 for n in g h; do peers $n "$(line $n p full $( [ $n = h ] || echo 10.8.0.7 ))" "$(line $n m full $( [ $n = h ] || echo 10.8.0.7 ))" "$(line $n w split)" "$(rules $n)"; done

@@ -5011,7 +5011,8 @@ class TestTheSiteAndTheVpnClient(unittest.TestCase):
         more = ["8443/tcp:172.128.0.251:8443", "9000:172.128.0.251"]
         seen = {}
         for name, base, where, vc, off in (("own", SH3_CLIENT, "node", {}, False), ("beside", beside, "node", paid, False), ("custom", beside, "node", other, False),
-                                           ("off", SH3_CLIENT, "node", paid, True), ("exit", MACHINES["gate"], "master", {}, False)):
+                                           ("off", SH3_CLIENT, "node", paid, True), ("only", SH3_CLIENT, "node", paid, False),
+                                           ("exit", MACHINES["gate"], "master", {}, False)):
             m = json.loads(json.dumps(base))
             m[where]["vpn-client"] = dict(m[where].get("vpn-client") or {}, extra_dnat_rules=more, **vc)
             if off:
@@ -5025,7 +5026,25 @@ class TestTheSiteAndTheVpnClient(unittest.TestCase):
             self.assertEqual(os.path.exists(os.path.join(out, "kiwi/mesh.sh")), name in ("beside", "custom"), name)
             seen[name] = opened
         self.assertEqual(seen, {"own": {"80", "443", "22", "8443", "9000"}, "beside": set(),
-                                "custom": set(), "off": set(), "exit": {"8443", "9000"}})
+                                "custom": set(), "off": set(), "only": {"8443", "9000"}, "exit": {"8443", "9000"}})
+
+    def test_a_tunnel_that_is_not_the_networks_own_gets_nothing_of_the_machine(self):
+        """A node whose only VPN is a provider's, by its name or by an .ovpn, and a master's exit: SSH, the web server, the apps' own
+        ports and vpn_ports face the network's VPN alone, and nobody of it comes in there. A forward written by hand stays
+        (the review of 28 Dec 2026)."""
+        with open(os.path.join(self.tmp, "secrets", "paid.ovpn"), "w") as f:
+            f.write("client\nremote vpn.example.org 1194\n<ca>\nx\n</ca>\n")
+        paid = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key", "wireguard_addresses": "10.66.1.2/32"}
+        node = dict(SH3_CLIENT, node=dict(SH3_CLIENT["node"], modules=["vpn-client", "reverse-proxy", "cloud", "vault", "git"], git={"admin_password": "golden-git-pass", "ssh_port": 2222}))
+        led = {}
+        for name, base, where, vc in (("n-own", node, "node", {}), ("n-paid", node, "node", paid),
+                                      ("n-ovpn", node, "node", {"vpn_type": "openvpn", "openvpn_config": "secrets/paid.ovpn"}), ("n-exit", MACHINES["gate"], "master", {})):
+            m = json.loads(json.dumps(base))
+            m[where]["vpn-client"] = dict(m[where].get("vpn-client") or {}, vpn_ports=["8080/tcp"], extra_dnat_rules=["2224/tcp:172.128.0.251:22"], **vc)
+            rules = read(self.render(name, m), ("km" if where == "master" else "kn") + "-vpn-client/post-rules.txt")
+            led[name] = sorted(re.findall(r"(?m)^iptables -t nat -A PREROUTING .*--dport (\S+) -j DNAT", rules), key=int)
+            self.assertIn("iptables -A FORWARD -i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)       # (for the one by hand)
+        self.assertEqual(led, {"n-own": ["22", "80", "443", "2222", "2224", "8080"], "n-paid": ["2224"], "n-ovpn": ["2224"], "n-exit": ["2224"]})
 
     def mesh_out(self, name="meshy", **mesh):
         return self.render(name, TestRender._mesh_node(self, name, **mesh))
@@ -5193,6 +5212,95 @@ class TestTheSiteAndTheVpnClient(unittest.TestCase):
         self.assertIn(off, parts[1])
         self.assertLess(parts[1].index(off), parts[1].index(hook))
         self.assertIn(peer, parts[3])
+
+    PSK, HOOK = "P" * 43 + "=", "iptables -w 5 -t mangle -F KIWI_HOME"
+    SITE = {"nft": 'echo "nft $*" >> "$T/log"; case "$*" in "-f -") x=$(cat); [ ! -e "$T/nosets" ] || case $x in *"flush set inet kiwi_mesh_pc from"*) exit 1 ;; esac; '
+                   'echo "$x" >> "$T/tables" ;; "list table inet kiwi_mesh_pc") grep -q "table inet kiwi_mesh_pc" "$T/tables" 2>/dev/null ;; '
+                   '"delete table inet kiwi_mesh_pc") rm -f "$T/tables" ;; esac',
+            # the interface's peers as the kernel has them; sticky: none can be taken off, mute: wg says nothing
+            "wg": 'echo "wg $*" >> "$T/log"; touch "$T/peers"; case "$*" in "show kiwi-mesh-site peers") [ ! -e "$T/mute" ] && cat "$T/peers" ;; '
+                  '"set kiwi-mesh-site peer "*" remove") [ ! -e "$T/sticky" ] || exit 1; grep -vxF -- "$4" "$T/peers" > "$T/p"; mv "$T/p" "$T/peers" ;; '
+                  '"set kiwi-mesh-site peer "*) grep -qxF -- "$4" "$T/peers" || echo "$4" >> "$T/peers" ;; esac',
+            "ip": 'echo "ip $*" >> "$T/log"\ncase "$*" in "link show kiwi-mesh-site") [ -e "$T/site" ] ;; '
+                  '"link add kiwi-mesh-site"*) : > "$T/site"; : > "$T/sys/kiwi-mesh-site" ;; '
+                  '"link delete kiwi-mesh-site") [ ! -e "$T/stays" ] || exit 2; rm -f "$T/site" "$T/sys/kiwi-mesh-site" "$T/peers" ;; '
+                  '"rule add"*) [ ! -e "$T/norule" ] ;; "rule del"*) exit 2 ;; *"addr show dev"*) echo "7: ${@: -1} inet 10.8.0.7/32" ;; esac',
+            "iptables": 'echo "iptables $*" >> "$T/log"; case "$*" in *" -C "*) [ -e "$T/hooked" ] ;; *" -I "*) : > "$T/hooked" ;; *" -D "*) rm -f "$T/hooked" ;; esac',
+            "iptables-restore": 'cat > /dev/null'}
+
+    def site_looks(self, name, n, near, at, gateway=True):
+        """n looks of a node's watch at its site, with `near` as the file of its neighbours. at: {look: a script after it}. The log look by look, what it said."""
+        node = self._mesh_node(name)
+        if gateway:
+            node["node"]["modules"] = ["mesh", "gateway"]
+        out, t = self.render(name, node), os.path.join(self.tmp, name + "-run")
+        os.makedirs(t)
+        for ip in ("10.8.0.1", "10.8.0.2"):
+            with open(os.path.join(t, "plan." + ip), "w") as f:
+                f.write("here\n")
+        for look, text in at.items():
+            with open(os.path.join(t, "at.%d" % look), "w") as f:
+                f.write("#!/bin/bash\n%s\n" % text)
+            os.chmod(os.path.join(t, "at.%d" % look), 0o755)
+        with open(os.path.join(t, "near"), "w") as f:
+            f.write(near)
+        did, said = self._watch(out, t, n, self.SITE)
+        return [x.splitlines() for x in "\n".join(did).split("look\n")], said
+
+    def test_a_pc_that_stays_a_peer_keeps_its_groups_rules(self):
+        """The PCs' sets do not load, so the PCs go, but one cannot be taken off kiwi-mesh-site, which stays for another
+        neighbour: the rules of its group stay as long as it is a peer, or as long as nobody can tell (the review of 28 Dec 2026)."""
+        key, mate = "K" * 43 + "=", "M" * 43 + "="
+        near = "mate %s %s 10.8.0.9 192.168.1.9:51823\ndesk %s %s 10.8.6.2 - full -\n-A -d 10.8.0.1 -j RETURN\n" % (mate, self.PSK, key, self.PSK)
+        for how in ("sticky", "mute"):
+            parts, said = self.site_looks("held-" + how, 6, near, {
+                1: ': > "$T/nosets"; : > "$T/%s"; echo "pad %s %s 10.8.6.3 - split -" >> "$T/near"' % (how, "L" * 43 + "=", self.PSK),
+                3: 'rm -f "$T/%s"' % how, 4: 'rm -f "$T/nosets"'})
+            peer = "wg set kiwi-mesh-site peer %s preshared-key /dev/fd/63 allowed-ips 10.8.6.2/32" % key
+            off = "wg set kiwi-mesh-site peer %s remove" % key
+            self.assertIn(peer, parts[0], said)
+            self.assertIn(off, parts[1])
+            for part in parts[1:3]:
+                self.assertNotIn(self.HOOK, part, how)
+                self.assertNotIn("nft delete table inet kiwi_mesh_pc", part, how)
+                self.assertNotIn(peer, part)
+                self.assertNotIn("ip link delete kiwi-mesh-site", part)         # (its other neighbour is there)
+            self.assertEqual(said.count("a PC at home could not be taken off kiwi-mesh-site"), 1)
+            # seen to be gone: the rules go, and the PC comes back with them once the sets load
+            self.assertIn(self.HOOK, parts[3], how)
+            self.assertNotIn(peer, parts[3])
+            if how == "sticky":
+                self.assertLess(parts[3].index(off), parts[3].index(self.HOOK))
+            self.assertIn(peer, parts[4], how)
+
+    def test_the_pcs_rules_stay_with_an_interface_that_stays_whatever_fails(self):
+        """kiwi-mesh-site cannot be deleted, somebody took the PCs' table away, and it cannot be made again: nothing of the PCs'
+        rules goes before the interface does (the review of 28 Dec 2026)."""
+        near = "desk %s %s 10.8.6.2 - full -\n-A -d 10.8.0.1 -j RETURN\n" % ("K" * 43 + "=", self.PSK)
+        parts, said = self.site_looks("stays", 7, near, {2: 'rm -f "$T/near"; : > "$T/stays"', 3: 'rm -f "$T/tables"; : > "$T/norule"',
+                                                         5: 'rm -f "$T/stays"'})
+        self.assertIn("could not be taken away", said)
+        for part in parts[2:5]:
+            self.assertIn("ip link delete kiwi-mesh-site", part)
+            self.assertNotIn(self.HOOK, part)
+            self.assertNotIn("nft delete table inet kiwi_mesh_pc", part)
+        self.assertLess(parts[5].index("ip link delete kiwi-mesh-site"), parts[5].index(self.HOOK))
+
+    def test_a_node_that_takes_pcs_from_its_gateway_node_tries_again(self):
+        """No gateway itself: the way back to the PCs could not be set. It is tried again at every slow look, not when the file
+        changes the next time (the review of 28 Dec 2026)."""
+        key = "G" * 43 + "="
+        near = "gate %s %s 10.8.0.9 192.168.1.9:51823 10.8.6.2\n" % (key, self.PSK)
+        peer = "wg set kiwi-mesh-site peer %s preshared-key /dev/fd/63 allowed-ips 10.8.0.9/32,%s/128" % (key, "fd00:6b69:7769::a08:9")
+        parts, said = self.site_looks("taker", 8, near, {2: ': > "$T/nosets"; sed -i "s/$/,10.8.6.3/" "$T/near"', 4: 'rm -f "$T/nosets"'}, gateway=False)
+        mine = lambda part: [x.split(peer.split("/32,")[0], 1)[1] for x in part if x.startswith(peer.split(" allowed-ips")[0])]      # noqa: E731
+        self.assertTrue(mine(parts[0])[0].count("10.8.6.2/32"), parts[0])
+        self.assertIn("nft delete table inet kiwi_mesh_pc", parts[2])           # the sets did not load
+        self.assertIn("nft delete table inet kiwi_mesh_pc", parts[3])           # nor at the next look
+        self.assertTrue(any("10.8.6.2/32,10.8.6.3/32" in x for x in mine(parts[4])), parts[4])
+        self.assertIn("ip route replace table 153 10.8.6.3/32 dev kiwi-mesh-site proto static src 10.8.0.7", parts[4])
+        self.assertNotIn("nft delete table inet kiwi_mesh_pc", parts[4])
+        self.assertEqual([mine(x) for x in parts[5:7]], [[], []])               # and then it is still
 
     def test_a_nodes_ports_on_the_vpn_are_ipv4_only(self):
         """The VPN is IPv4: its services and SSH are not reached at a link-local IPv6 address of a direct connection."""
@@ -6736,9 +6844,6 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "git"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
         n["node"]["git"] = {"git_hostname": "git.example.org", "admin_password": "golden-git-pass"}
-        n["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
-                                   "wireguard_addresses": "10.66.1.2/32"}
-        n["vpn_ip"] = "10.8.0.25"
         n["node"].setdefault("reverse-proxy", {}).update(public=True, via="10.8.0.1")
         out = self.render("alias", n)
         with open(os.path.join(out, "kn-nginx", "nginx.conf")) as f:
@@ -6958,9 +7063,6 @@ esac
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
         n["node"]["xmpp"] = {"xmpp_domain": "chat.example.org", "separate": True, "admin_password": "golden-xmpp",
                              "invites": True, "requests": True, "registration": True}
-        n["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
-                                   "wireguard_addresses": "10.66.1.2/32"}
-        n["vpn_ip"] = "10.8.0.25"
         n["node"].setdefault("reverse-proxy", {}).update(public=True, via="10.8.0.1",
                                                          access={"admin": ["10.9.5.0/24"]})    # a group without the admin pages
         out = self.render("xmpp-join", n)
@@ -7048,9 +7150,6 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "git", "vault", "fail2ban"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
         n["node"]["git"] = {"git_hostname": "git.example.org", "admin_password": "golden-git-pass"}
-        n["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
-                                   "wireguard_addresses": "10.66.1.2/32"}
-        n["vpn_ip"] = "10.8.0.25"
         n["node"].setdefault("reverse-proxy", {}).update(public=True, via="10.8.0.1")
         out = self.render("f2b-node", n)
         f2b = os.path.join(out, "kn-fail2ban", "config", "fail2ban")
@@ -7417,9 +7516,6 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "xmpp"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
         n["node"]["xmpp"] = {"xmpp_domain": "chat.example.org", "admin_password": "golden-xmpp"}
-        n["node"]["vpn-client"] = {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
-                                   "wireguard_addresses": "10.66.1.2/32"}
-        n["vpn_ip"] = "10.8.0.25"
         rp = n["node"].setdefault("reverse-proxy", {})
         rp.update(public=True)
         # nobody hands on to it: said, not rendered
