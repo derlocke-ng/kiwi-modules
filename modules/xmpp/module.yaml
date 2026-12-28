@@ -282,7 +282,7 @@ settings:
     default: 365
   - key: onion
     type: object
-    advanced: true
+    group: Advanced
     label: Onion addresses
     help: "Filled in by kiwi-server when the onion app publishes this service (onion.services: jabber, or xmpp for the separate public one): service -> its .onion address. Apps then reach it at that address, and people without a way to check a certificate can have accounts @<address>.onion."
     default: {}

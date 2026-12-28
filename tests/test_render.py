@@ -151,6 +151,39 @@ class TestRender(unittest.TestCase):
                                    moving=moving, leased=leased)
         return m, modules.Renderer(ms).render(spec)
 
+    def test_downloader_lists_only_the_pages_it_runs(self):
+        data = json.loads(json.dumps(MACHINES["m1"]))
+        settings = data["node"]["downloader"]
+        settings["jd_hostname"] = "load.example.org"
+        _, on = self.stack_of(data)
+        settings["jdownloader"] = False
+        _, off = self.stack_of(data)
+        self.assertIn("Transmission: https://dl.m1.home", off.urls)
+        jd = "JDownloader: https://load.example.org"
+        self.assertIn(jd, on.urls)
+        self.assertEqual(off.urls, [url for url in on.urls if url != jd])
+
+    def test_vip_needs_an_address(self):
+        for vip in ({}, {"address": "", "router_id": 70}):
+            with self.subTest(vip=vip), self.assertRaisesRegex(KiwiError, "vip.address is required"):
+                self.stack_of(dict(SH3, node={"modules": ["vip"], "vip": vip}))
+
+    def test_tang_needs_a_ring_for_its_vpn_rule(self):
+        for vpn in ("vpn-client", "mesh"):
+            with self.subTest(vpn=vpn), self.assertRaisesRegex(KiwiError, "tang.rings is required"):
+                self.stack_of(dict(SH3, node={"modules": [vpn, "tang"], "tang": {"rings": {}}}))
+        _, b = self.stack_of(dict(SH3, node={"modules": ["tang"], "vpn_ip": "10.8.0.25", "tang": {"rings": {}}}))
+        self.assertFalse(b.services)
+
+    def test_sftp_warns_when_it_shares_the_ssh_port(self):
+        for ssh, port, vpn, warns in ((22, 22, False, True), (2222, 2222, False, True), (2222, 22, False, False),
+                                      (2222, 22, True, True), (22, 2224, True, False)):
+            with self.subTest(ssh=ssh, port=port, vpn=vpn):
+                node = {"modules": ["vpn-client", "sftp"] if vpn else ["sftp"], "sftp": {"sftp_port": port}, "vpn_ip": "10.8.0.25"}
+                m, b = self.stack_of(dict(SH3, admin={"ssh_port": ssh}, node=node))
+                self.assertEqual(b.compose["services"]["kn-sftp"]["ports"], ["%d:22" % port])
+                self.assertEqual(any("sftp_port" in w and str(port) in w for w in m.warnings), warns)
+
     def test_a_part_with_a_standby_runs_by_its_permission(self):
         """kiwi-server's permissions (docs/design/authority.md, step 2): a part of this machine that
         has a standby is everything it was (site, backup, units), but nothing starts it except its
@@ -9349,6 +9382,13 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual([h.role_settings["daily_vpn_restart"] for h in (provider, mine, master)], ["07:00"] * 3)
 
 class TestHelp(unittest.TestCase):
+    def test_the_games_catalog_and_xmpp_onion_addresses_are_advanced(self):
+        ms = modules.discover()
+        for name, key in (("games", "catalog"), ("xmpp", "onion")):
+            with self.subTest(module=name):
+                settings = ms.get(name).as_dict()["settings"]
+                self.assertEqual(next(s["group"] for s in settings if s["key"] == key), "Advanced")
+
     def test_every_setting_says_what_it_is_for(self):
         """The app shows a setting's help beside it: a setting without one is a field nobody can
         fill in with confidence."""
@@ -9712,6 +9752,40 @@ class TestLanGroups(unittest.TestCase):
         doc = {"services": {"x": {"ports": ["127.0.0.1:8080:80", {"target": 80, "published": 8081}]}}}
         modules.Renderer.bind_ports("x", "192.168.20.5", doc)
         self.assertEqual(doc["services"]["x"]["ports"], ["127.0.0.1:8080:80", {"target": 80, "published": 8081, "host_ip": "192.168.20.5"}])
+
+    def test_ai_networks_are_not_a_bind_address(self):
+        ms = modules.discover()
+        renderer = modules.Renderer(ms)
+        spec = modules.StackSpec("node", "lab.home", ["ai"])
+        bundle = modules.Bundle()
+        # AI publishes no port today. Give it one so a list used as its address shows up.
+        with mock.patch.object(ms.get("ai"), "template", return_value='services: {ai: {image: x, ports: ["8080:80"]}}'):
+            renderer.render_compose(spec, spec.modules, renderer.base_context(spec, spec.modules), bundle)
+        self.assertEqual(bundle.compose["services"]["ai"]["ports"], ["8080:80"])
+
+    def test_quadlet_publishes_ports_written_as_maps(self):
+        doc = {"services": {"web": {"image": "x", "ports": [
+            {"target": 80, "published": "8080"}, {"target": 53, "published": 8053, "protocol": "udp", "host_ip": "127.0.0.1"},
+            {"target": 443}, "127.0.0.1:8000:80", {"host_ip": "::1", "published": 8443, "target": 443}]}}}
+        modules.Renderer.bind_ports("web", "192.168.20.5", doc)
+        unit = quadlet.from_compose(doc)["web.container"]
+        self.assertEqual([line for line in unit.splitlines() if line.startswith("PublishPort=")],
+                         ["PublishPort=192.168.20.5:8080:80", "PublishPort=127.0.0.1:8053:53/udp",
+                          "PublishPort=192.168.20.5::443", "PublishPort=127.0.0.1:8000:80", "PublishPort=[::1]:8443:443"])
+        modules.Renderer.check_ports(doc["services"])
+
+    def test_quadlet_keeps_exposed_ports_without_publishing_them(self):
+        unit = quadlet.from_compose({"services": {"app": {"image": "x", "expose": [80, "50-59/udp"]}}})["app.container"]
+        self.assertEqual([line for line in unit.splitlines() if line.startswith(("ExposeHostPort=", "PublishPort="))],
+                         ["ExposeHostPort=80", "ExposeHostPort=50-59/udp"])
+
+    def test_port_maps_and_short_ports_share_the_same_check(self):
+        services = {"a": {"ports": [{"target": 53, "published": "8053", "host_ip": "127.0.0.1", "protocol": "udp"}, {"target": 8053}]},
+                    "b": {"ports": ["8053:53", "192.168.20.5:8053:53/udp"]}}
+        modules.Renderer.check_ports(services)
+        services["b"]["ports"].append("8053:53/udp")
+        with self.assertRaisesRegex(KiwiError, "host port 8053/udp is published by both a and b"):
+            modules.Renderer.check_ports(services)
 
     def test_a_machines_vlans_reach_kiwi_stack(self):
         m = json.loads(json.dumps(SH3))

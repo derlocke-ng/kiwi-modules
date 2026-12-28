@@ -23,7 +23,7 @@ firewall:
   scope: vpn-client
   rules:
     # the mesh reaches the rings too, for a master's relay: on to the host's published ports
-    - "{% if node_type != 'master' %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ rings.values() | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
+    - "{% if node_type != 'master' and rings %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ rings.values() | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
 
 templates:
   compose: docker-compose.yml.j2
@@ -37,6 +37,8 @@ backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tang"]
 
 validate:
+  - when: "not rings and node_type != 'master' and (has_mesh or has_vpn_client)"
+    error: "tang.rings is required to open a Tang port on the VPN"
   - when: "stopped | reject('in', rings) | list"
     error: "tang.stopped: only rings this machine serves (tang.rings)"
 

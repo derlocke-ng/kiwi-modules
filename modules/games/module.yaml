@@ -102,7 +102,7 @@ settings:
   - key: catalog
     type: object
     label: Catalog
-    advanced: true
+    group: Advanced
     help: |
       The games this app knows, YAML: game -> {title, image, ports, data, files, env, command}. Add your own here.
       ports: the ports it listens on, like 25565/tcp; the first is the one players type. data: folders it keeps its worlds in (name -> path in the container), backed up with the server paused.
