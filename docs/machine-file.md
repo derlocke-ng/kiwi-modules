@@ -77,7 +77,7 @@ module and the setting's name. This has three consequences.
 - A render is repeatable: the same machine file and the same seed give the
   same passwords every time.
 - A backup of the seed is a backup of every generated password.
-- Without a seed you have to give every secret yourself.
+- Without a seed, give the secrets for the parts you turn on.
 
 kiwi-server derives the same values from the same seed. A machine that was
 first set up from a fleet keeps its passwords when you later render it from a

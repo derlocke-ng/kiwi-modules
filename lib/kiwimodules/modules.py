@@ -26,6 +26,7 @@ import zlib
 import yaml
 
 from . import quadlet, util
+from .machine import Secrets
 from .schema import load_logins, load_settings
 from .util import KiwiError
 
@@ -969,6 +970,7 @@ class Renderer:
             m, _, k = key.partition("/")
             if m == name:
                 ctx[k + "_present"] = True
+                ctx[k + "_nonempty"] = bool(data)    # wg-quick needs more than an empty file
         for k, expr in mod.derived.items():
             ctx[k] = self.render_text(expr, ctx, "modules/%s/module.yaml derived.%s" % (name, k)).strip()
         return ctx
@@ -1699,6 +1701,8 @@ class Renderer:
             ctx = self.module_context(spec, ordered, base, name)
             if name == "backup":
                 ctx["backup_sources"] = self.backup_sources(spec, own, base, bundle)
+            # kiwi-server checks a stack before it makes the master's wg0.conf or fills in the LAN address for PXE.
+            ctx["standalone"] = isinstance(spec.secrets, Secrets)
             for c in mod.checks:
                 try:
                     hit = _expression(self.env, c["when"])(**ctx)
@@ -1810,6 +1814,7 @@ class Renderer:
         bundle.dirs = sorted(dirs, key=lambda p: (os.path.isabs(p), p))
         bundle.prefix = prefix
         bundle.modules = own
+        bundle.no_resolved_stub = any(self.ms.get(m).host.get("disable_resolved_stub") for m in own)
         bundle.ready = ready
         bundle.vpn_dependents = list(getattr(bundle, "vpn_dependents", []))
         bundle.mesh_via = base["mesh_via"]

@@ -10,6 +10,7 @@ import os
 import re
 
 from . import modules as modmod
+from .machine import Secrets
 from .schema import coerce, is_empty
 from . import util
 from .util import KiwiError, deep_merge
@@ -23,6 +24,21 @@ def _htpasswd_sha(secret):
 
 def _resolve_block(settings, block, host, where, files, file_prefix):
     values = {}
+    # A fleet needs the link key even before its first linked network. With a seed, keep the same values too:
+    # a backup can hold a Talk password even while Talk is off. Only a machine without a seed has to supply them.
+    manual = isinstance(host.secrets, Secrets) and not host.secrets.has_seed()
+    if manual:
+        # A switch (the games catalog, for one) can come after the secret it decides.
+        settings = sorted(settings, key=lambda s: bool(s.needed_when))
+
+    def needed(s, item=None):
+        if not manual or not s.needed_when:
+            return True
+        try:
+            return modmod._expression(modmod._jinja(), s.needed_when)(**dict(values, item=item))
+        except modmod.jinja2.TemplateError as e:
+            raise KiwiError("%s.%s needed_when: %s" % (where, s.key, e))
+
     for s in settings:
         if s.targets and host.target not in s.targets:
             values[s.key] = coerce(s, s.default, where)
@@ -35,7 +51,7 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
             kept = host.secrets.pins().get("%s/%s/%s" % (host.hostname, file_prefix.rstrip("/") or "role", s.key))
             if kept:
                 v = coerce(s, kept, where)
-        if is_empty(v) and getattr(s, "generate", False):
+        if is_empty(v) and getattr(s, "generate", False) and needed(s):
             # hostname, module, key — never the fleet's host key or the role name, so a
             # renamed role (node-cloud -> node) or a standalone render keeps the same secrets
             v = host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key)
@@ -46,7 +62,7 @@ def _resolve_block(settings, block, host, where, files, file_prefix):
             # one generated secret per entry of `generate_each` (a game server's password, backlog 45,
             # 18 Dec 2026): hostname, module, key, entry — kiwi-server derives the same to show it
             v = {n: host.secrets.derive_secret(host.hostname, file_prefix.rstrip("/") or "role", s.key, n, length=16)
-                 for n in values.get(s.generate_each) or []}
+                 for n in values.get(s.generate_each) or [] if needed(s, n)}
         if is_empty(v) and getattr(s, "fallback_file", ""):
             cand = s.fallback_file.format(hostname=host.hostname, name=host.name)
             if os.path.isfile(host.secrets.resolve_path(cand)):

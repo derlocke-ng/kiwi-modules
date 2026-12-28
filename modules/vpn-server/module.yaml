@@ -124,6 +124,8 @@ validate:
     error: "vpn-server.phones_subnet: this master's server_ip {{ server_ip }} is not in the VPN subnet {{ mesh_subnet }}, so it has no place in its range for phones"
   - when: "phones_subnet and phones_subnet == mesh_subnet"
     error: "vpn-server.phones_subnet is a range of its own, not the VPN subnet {{ mesh_subnet }}"
+  - when: "standalone and plain and not server_config_nonempty"
+    error: "Set vpn-server.server_config to your wg0.conf file or turn on vpn-server.wg_easy."
 
 settings:
   - key: wg_easy
@@ -145,6 +147,7 @@ settings:
   - key: wg_password
     type: secret
     generate: true
+    needed_when: wg_easy
     rotate: restart
     label: wg-easy admin password
     help: "The admin page listens on 127.0.0.1:51821 of the master only. Empty: generated from the network's seed."
@@ -247,6 +250,7 @@ settings:
     default: 51822
   - key: federation_secret
     type: secret
+    needed_when: federation
     group: Generated
     label: Link secret
     help: "The link's private key derives from it. Empty: generated from the network's seed."

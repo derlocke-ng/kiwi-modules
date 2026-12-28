@@ -41,6 +41,8 @@ validate:
   # network boot, this app runs no DHCP of its own (port 67 is the relay's)
   - when: "'dhcp-relay' in modules and not ('dns' in modules and (module_config.get('dns') or {}).get('dhcp_enabled'))"
     error: "netboot and dhcp-relay both answer DHCP on port 67: turn on Pi-hole's DHCP server (dns.dhcp_enabled), whose answers then start the network boot"
+  - when: "standalone and 'dns' in modules and (module_config.get('dns') or {}).get('dhcp_enabled') and not address"
+    error: "No one answers PXE requests. Set netboot.address to this machine's LAN address."
 
 settings:
   - key: interface
