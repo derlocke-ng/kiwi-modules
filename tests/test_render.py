@@ -8288,6 +8288,14 @@ exec 3>&1
         with self.assertRaisesRegex(AssertionError, "1 != 0"):
             self.render("xmpp-days-bad", self.xmpp_master(history_days=-1))
 
+    def test_jabber_keeps_every_message_until_a_number_is_set(self):
+        """Nothing is deleted on a network that only updates."""
+        out = self.render("xmpp-days-unset", self.xmpp_master(xmpp_domain="chat.example.org", separate=True))
+        with open(os.path.join(out, "docker-compose.yml")) as f:
+            text = f.read()
+        self.assertGreater(text.count("KIWI_HISTORY_DAYS="), 0)
+        self.assertEqual(text.count("KIWI_HISTORY_DAYS="), text.count("KIWI_HISTORY_DAYS=0"))
+
     def xmpp_master(self, **xmpp):
         m = json.loads(json.dumps(MACHINES["hub1"]))
         m["master"]["modules"] = list(m["master"]["modules"]) + ["xmpp"]
