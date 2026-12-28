@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# kiwi-server: a look into a backup that this server keeps (Open files… on the control page). One restic command on the
+# repository of one machine in the Data directory. It restores nothing, and the only thing it writes there is restic's lock.
+#
+#   backup-open.sh snapshots    the machine's backups, as restic's JSON
+#   backup-open.sh ls           what is right in one folder of a backup: a JSON record a line
+#   backup-open.sh tree         the same down to the last file
+#   backup-open.sh file         one file
+#   backup-open.sh zip          one folder as a ZIP, its names from that folder on
+#
+# Standard input: the machine's full name, the backup's full ID and the path in it, each ended by a NUL byte (the last two empty
+# for snapshots), then a line with the repository's password. That line is not read here: it goes on to restic as it is, and is
+# in no argument, no environment, no file and no log.
+# Exit: restic's own status, or 64 not a valid request, 66 the disk of the Data directory is not mounted, 67 restic's image is not
+# here, 10 no such repository (restic's own number for it), 124 the time was up.
+set -uo pipefail
+export LC_ALL=C                         # (a character is a byte: the limits below count bytes)
+data={{ data_path }}; data=${data%/}
+rt={{ runtime }}
+image={{ restic_image }}
+name={{ container_prefix }}-backup-open-$$
+{% raw %}
+no() { echo "backup-open: $2" >&2; exit "$1"; }
+
+# The next field into REPLY. read takes a pipe byte by byte when it looks for a NUL: what follows stays for restic
+field() { # LIMIT
+    IFS= read -r -d '' -n $(($1 + 1)) || no 64 "the request is not whole"
+    (( ${#REPLY} <= $1 )) || no 64 "the request is too long"
+}
+
+# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (the backup app's own
+# check, backup.sh): what lies in the bare folder then is not the backups
+unmounted() { # PATH
+    local dev at opts path real
+    path=$(readlink -m -- "$1")
+    while read -r dev at _ opts _; do
+        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
+        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
+        real=$(readlink -m -- "$at")
+        [[ $path/ == "$real"/* ]] || continue
+        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
+    done < <(grep -v '^[[:space:]]*#' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
+    return 1
+}
+
+case ${1:-} in snapshots|ls|tree|file|zip) ;; *) no 64 "snapshots, ls, tree, file or zip" ;; esac
+[[ $# -eq 1 ]] || no 64 "the request comes on standard input"
+field 253; host=$REPLY
+field 64; id=$REPLY
+field 4096; path=$REPLY
+part='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
+[[ $host =~ ^$part(\.$part)*$ ]] || no 64 "not a machine's full name"
+if [[ $1 == snapshots ]]; then
+    [[ -z $id$path ]] || no 64 "snapshots takes the machine only"
+else
+    [[ $id =~ ^[0-9a-f]{64}$ ]] || no 64 "not a backup's full ID"
+    [[ $path == /?* && $path != */ && $path != *//* && $path/ != */./* && $path/ != */../* && $path != *[[:cntrl:]]* ]] || no 64 "not a path in a backup"
+fi
+
+if gone=$(unmounted "$data"); then no 66 "the disk of $gone is not mounted"; fi
+real=$(readlink -e -- "$data") || no 10 "no Data directory here"
+repo=${real%/}/$host
+[[ -d $repo && ! -L $repo && -d $repo/locks && ! -L $repo/locks ]] || no 10 "no repository of $host here"
+"$rt" image inspect "$image" >/dev/null 2>&1 || no 67 "$image is not here"
+
+case $1 in
+    snapshots) limit=170; ask=(snapshots --json --host "$host") ;;
+    ls) limit=170; ask=(ls --json -- "$id" "$path") ;;
+    tree) limit=170; ask=(ls --json --recursive -- "$id" "$path") ;;
+    file) limit=20h; ask=(dump -- "$id" "$path") ;;
+    zip) limit=20h; ask=(dump --archive zip -- "$id:$path" /) ;;
+esac
+# (a kernel without the memory controller, some boards': no limit, or the container would not start)
+most=(); [[ " $(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null) " != *" memory "* ]] || most=(--memory 2g)
+
+# However this ends, the container ends too: with time for restic to take its lock away, which would hold up the next prune. Who
+# asked can be gone (the connection broke): the next byte written ends it, and `timeout` where nothing is written any more
+# shellcheck disable=SC2317
+over() { { "$rt" stop -t 10 "$name"; "$rt" rm -f "$name"; } >/dev/null 2>&1 </dev/null; }
+trap over EXIT
+trap 'exit 143' TERM INT HUP
+trap 'exit 141' PIPE
+timeout -k 30 "$limit" "$rt" run --rm -i --name "$name" --pull=never --network none --log-driver none --security-opt label=disable \
+    "${most[@]}" -v "$repo:/repo:ro" -v "$repo/locks:/repo/locks" "$image" -r /repo --no-cache --retry-lock 15s "${ask[@]}"
+{% endraw %}
