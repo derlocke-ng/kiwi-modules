@@ -26,7 +26,7 @@ import zlib
 import yaml
 
 from . import quadlet, util
-from .machine import Secrets
+from .machine import Secrets, name_records
 from .schema import load_logins, load_settings
 from .util import KiwiError
 
@@ -200,13 +200,13 @@ def _vpn_names(records, domain):
         names[name] = names[name.split(".")[0]] = ip
 
     def lookup(host, port):
-        full = host if host.endswith("." + domain) else host + "." + domain
+        full = host if not domain or host.endswith("." + domain) else host + "." + domain
         ip = machines.get(full) or machines.get(host)
         if ip:
             return ip, True
         ip = pages.get(full) or pages.get(host)
         # A page with a name of its own (control.home) can also be given as control.papaya. A port needs a real record.
-        if not ip and not port and "." in full[:-(len(domain) + 1)]:
+        if not ip and not port and "." in (full[:-(len(domain) + 1)] if domain else full):
             ip = machines.get(full.partition(".")[2])
         return ip, False
 
@@ -217,6 +217,17 @@ def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
     return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach"))
             and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+def _bad_brackets(links):
+    # start.sh gives bracketed endpoints straight to WireGuard, without a name lookup in the background.
+    for name, link in links.items():
+        endpoint = str(link.get("endpoint", "")) if isinstance(link, dict) else ""
+        if "[" in endpoint or "]" in endpoint:
+            m = re.fullmatch(r"\[([^]]+)\](?::[A-Za-z0-9._-]+)?", endpoint)
+            if not m or not _address(m[1], 6):
+                return name
+    return ""
 
 
 def _vpn_links(links, own):
@@ -282,21 +293,29 @@ def _socks_port(value):
     return jinja2.filters.do_int(port, default=9050)
 
 
-def _vpn_socks(config, server_ip):
-    """Tor's port and whether a page already answers there on the master's VPN address."""
+def _vpn_socks(config, server_ip, mesh_subnet="10.8.0.0/16", node_type="master", at_home=False, vpn_ip=""):
+    """Tor's network, its port on the VPN and whether a page already answers there."""
     tor = config.get("tor") or {}
-    if tor.get("network_mode") != "vpn-server":
-        return 0, False
+    client = "vpn-client" in config
+    if (node_type != "master" or at_home) and not client and not tor.get("without_vpn"):
+        return "none", 0, False
+    via = tor.get("network_mode") or ("vpn-client" if node_type != "master" and client else "")
+    if not via:
+        return via, 0, False
+    server = config.get("vpn-server") or {}
     bind = str(tor.get("socks_bind", ""))
     port = _socks_port(bind)
-    address = (bind.split() or [""])[0].rpartition(":")[0]
-    if address not in ("", "*", "0.0.0.0", server_ip):
-        return port, False
-    proxy = (config.get("reverse-proxy") or {}).get("network_mode") == "vpn-server"
+    address = bind.split()[0].rpartition(":")[0] if bind.strip() else (vpn_ip if via == "vpn-server" else "")
+    addresses = parallel(server_ip, [mesh_subnet, server.get("phones_subnet")]) if via == "vpn-server" else []
+    if via == "vpn-client" and node_type != "master":
+        addresses = [vpn_ip]
+    if address not in ("", "*", "0.0.0.0", "[::]") and address not in addresses:
+        return via, 0, False
+    proxy = (config.get("reverse-proxy") or {}).get("network_mode") == via
     dns = config.get("dns") or {}
     page = dns.get("web_port") or (8081 if proxy else 80)
-    taken = (proxy and port in (80, 443)) or (port == 51821 and (config.get("vpn-server") or {}).get("wg_easy"))
-    return port, taken or (dns.get("network_mode") == "vpn-server" and str(port) == str(page))
+    taken = (proxy and port in (80, 443)) or (via == "vpn-server" and port == 51821 and server.get("wg_easy"))
+    return via, port, taken or (dns.get("network_mode") == via and str(port) == str(page))
 
 
 def _jinja():
@@ -319,6 +338,7 @@ def _jinja():
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
+    env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
     env.filters["vpn_socks"] = _vpn_socks
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
@@ -798,12 +818,8 @@ class StackSpec:
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
         self.files = dict(files or {})        # "module/key" -> bytes (embedded file settings)
-        self.vpn_records = list(dns_records or [])
-        self.dns_records = []       # DNS itself only needs the address and name
-        for record in self.vpn_records:
-            if len(record) != 2 and not (len(record) == 3 and record[2] in ("machine", "page")):
-                raise KiwiError("In dns_records give an address and a name, optionally followed by machine or page.")
-            self.dns_records.append((record[0], record[1]))
+        self.vpn_records = name_records(dns_records)
+        self.dns_records = [(r[0], r[1]) for r in self.vpn_records]       # DNS itself only needs the address and name
         self.lan_addresses = dict(lan_addresses or {})  # mesh address: LAN address, of the nodes on this one's LAN
         # names that keep their mesh address on a LAN too: the service answers there only (Jabber's
         # ports on a node are at its VPN address, not at its address at home)
@@ -1026,6 +1042,11 @@ class Renderer:
         }
         for n in ordered:
             ctx["has_" + n.replace("-", "_")] = True
+        # A part kept ready has settings and a container, but no listener here.
+        running = {n: spec.module_config.get(n, {}) for n in ordered if n not in spec.ready}
+        ctx["running"] = running
+        ctx["tor_via"], ctx["socks"], ctx["tor_taken"] = _vpn_socks(running, running.get("vpn-server", {}).get("server_ip", "10.8.0.1"),
+                                                                   spec.mesh_subnet, spec.node_type, spec.at_home, spec.vpn_ip)
         ctx.update(_lower_keys(spec.variables))
         return ctx
 

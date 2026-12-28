@@ -28,7 +28,8 @@ role: master
 seed: $w/seed
 dns_records: [[10.8.0.1, gate.home], [10.8.0.25, control.c.home], [10.8.0.5, x.home]]
 master:
-  modules: [vpn-server, dns, reverse-proxy]
+  modules: [vpn-server, dns, reverse-proxy, tor]
+  tor: { network_mode: vpn-server, socks_bind: "$([ "$mesh" = on ] && echo 10.8.0.1:8081 || echo 127.0.0.1:8000)" }
   dns: { network_mode: vpn-server }
   reverse-proxy: { network_mode: vpn-server }
   docker_dir: $w/out
@@ -50,6 +51,10 @@ Y
     ( cd "$w" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$src/lib" KIWI_MODULES_HOME="$src/modules" python3 -m kiwimodules render m.yaml -o out >/dev/null ) \
         || { echo "FAIL  the master does not render"; bad=1; return; }
     cp "$w"/out/km-vpn-server/{start.sh,groups.rules} "$w/wg/"
+    # Pi-hole keeps 8081. A listener on loopback gives the groups no port on the VPN address.
+    want=0; [ "$mesh" = on ] || want=127.0.0.1:8000
+    got=$(awk '$1 == "SOCKSPort" {print $2}' "$w/out/km-tor/etc/torrc")
+    [ "$got" = "$want" ] || { echo "FAIL  Tor listens at $got, expected $want"; bad=1; }
     echo "== admin_from_mesh $mesh"
     # the master in a namespace of its own; wg0 is a cable here (the rules know it by its name), eth0 leads nowhere
     ip netns add master; ip netns add clients; ip -n master link set lo up; ip -n clients link set lo up

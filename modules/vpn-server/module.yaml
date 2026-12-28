@@ -114,6 +114,8 @@ validate:
     error: "isolated_subnet already uses the group name isolated. Choose another name for your group."
   - when: "federation and federation is not mapping"
     error: "federation.yaml: the linked networks are a mapping of name to partner, not a list"
+  - when: "(federation or {}) | bad_brackets"
+    error: "For linked network {{ federation | bad_brackets }}, only an IPv6 address goes in square brackets in endpoint."
   # a partner's values come from its card, from someone else: each holds its own characters and nothing
   # more (start.sh quotes them all the same, and Pi-hole's lines take the name ending and the address)
   - when: "(federation or {}).keys() | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | map(attribute='endpoint') | reject('whole', '[][A-Za-z0-9.:_-]+') | list or (federation or {}).values() | map(attribute='public_key') | reject('whole', '[A-Za-z0-9+/=_-]+') | list or (federation or {}).values() | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (federation or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list"

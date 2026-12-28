@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN alone, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
+- **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN's addresses, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
 
 ## 0.239.0 — Linked networks, VPN groups and the mesh cover exactly what they name
 

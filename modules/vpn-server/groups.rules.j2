@@ -12,10 +12,11 @@
 {% set mesh_ips = mesh_ips | select('ipv4') | list %}
 {% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
-{% set socks, taken = module_config | vpn_socks(server_ip) %}
-{% set tor_port = socks | string if has_tor and socks and not taken else '' %}
-{% set dns_cfg = module_config.get('dns') or {} %}
-{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
+{% set running = running | default(module_config) %}
+{% if tor_via is not defined %}{% set tor_via, socks, tor_taken = running | vpn_socks(server_ip, mesh_subnet) %}{% endif %}
+{% set tor_port = socks | string if has_tor and tor_via == 'vpn-server' and socks and not tor_taken else '' %}
+{% set dns_cfg = running.get('dns') or {} %}
+{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (running.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 {# the control node by its page's name: it may be answered from every group, also from one that reaches nothing (a machine's one-time
    way onto the VPN for its first apply: the control node comes to it over SSH). Only answers: nothing can be opened to it by this #}
 {% set control_ips = [] %}

@@ -126,7 +126,7 @@ class AccessRules(unittest.TestCase):
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.0.7 -p tcp", rules)
         tcp = lines(rules, "-A KIWI_GROUPS_IN -s 10.8.1.0/24 -p tcp")
         self.assertEqual([x.split("--dport ")[1] for x in tcp],
-                         [f"{p} -j DROP" for p in (51821, 80, 443)] + [f"{p} -j ACCEPT" for p in (53, 9050, 8181)])
+                         [f"{p} -j DROP" for p in (51821, 80, 443)] + [f"{p} -j ACCEPT" for p in (53, 8181)])   # localhost:auto has no VPN port
         self.assertEqual(lines(rules, "-A KIWI_GROUPS_IN -s 10.8.2.0/24"),
                          [f"-A KIWI_GROUPS_IN -s 10.8.2.0/24 -p tcp --dport {p} -j DROP"
                           for p in (51821, 80, 443, 8181)])

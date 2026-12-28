@@ -11,6 +11,11 @@
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
 {% set vpn_in = ['wg0'] + (['wg-masters'] if other_master else []) %}
+# Even a start without links ends the previous lookups. A worker holds this lock only to give WireGuard a number,
+# never while it asks for a name. Once the new start has the lock no old answer can change the new wg-fed.
+fed_loop="$$ $(cat /proc/uptime)"
+( flock 9 && echo "$fed_loop" > /run/kiwi-fed.loop ) 9>>/run/kiwi-fed.loop || exit 1
+log=/dev/null; if ( : >> /proc/1/fd/1 ) 2>/dev/null; then log=/proc/1/fd/1; fi
 # iptables-nft where the image has it: on an nf_tables host (Debian 13, Fedora) the
 # legacy xtables calls fail inside the container with "Permission denied" on every
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
@@ -85,7 +90,7 @@ iptables -t nat -A POSTROUTING -j KIWI_GROUPS_NAT
       [ "$now" = "$have" ] && continue
       if load_groups; then have=$now; echo "vpn-server: the groups' rules are the ones of now"
       elif [ "$now" != "$said" ]; then said=$now; echo "vpn-server: the new groups.rules do not load: the rules from before stay"; fi
-  done ) > /proc/1/fd/1 2>&1 &
+  done ) </dev/null >> "$log" 2>&1 &
 echo $! > /run/kiwi-groups.pid
 
 {% if home_key %}
@@ -107,7 +112,7 @@ iptables -I INPUT 1 -i {{ i }} -s {{ mesh_subnet }} -p tcp --dport {{ p }} ! --s
 # (one count for each source, however it comes)
 iptables -I INPUT 1 -i {{ i }} -s {{ mesh_subnet }} -p tcp --dport {{ p }} --syn {{ how }}-m hashlimit --hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT
 {% endfor %}
-( until bash /etc/wireguard/home.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
+( until bash /etc/wireguard/home.sh; do sleep 5; done ) </dev/null >> "$log" 2>&1 &
 
 {% endif %}
 # the nodes this master hands visitors on to ask its port 80 for the addresses the network's own
@@ -124,8 +129,9 @@ iptables -A INPUT -i {{ i }} -p tcp --dport 51821 -j DROP
 iptables -A INPUT -i {{ i }} -p tcp --dport 80 -j DROP
 iptables -A INPUT -i {{ i }} -p tcp --dport 443 -j DROP
 {% endfor %}
-{% set dns_cfg = module_config.get('dns') or {} %}
-{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string %}
+{% set running = running | default(module_config) %}
+{% set dns_cfg = running.get('dns') or {} %}
+{% set pihole_port = (dns_cfg.get('web_port') or (8081 if (running.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string %}
 {% if has_dns and dns_cfg.get('network_mode') == 'vpn-server' and pihole_port not in ['80', '443', '51821'] %}
 # Pi-hole's own page
 {% for i in vpn_in %}
@@ -302,8 +308,7 @@ relay_gate() {
 }
 relay_gate
 # (it writes to the container's log where it can; where it cannot, the gate is kept up to date all the same)
-log=/dev/null; if ( : >> /proc/1/fd/1 ) 2>/dev/null; then log=/proc/1/fd/1; fi
-( while sleep 30; do relay_gate; done ) >> "$log" 2>&1 &
+( while sleep 30; do relay_gate; done ) </dev/null >> "$log" 2>&1 &
 echo $! > /run/kiwi-relay.pid
 
 {% endif %}
@@ -490,22 +495,51 @@ iptables -t nat -A POSTROUTING -s {{ src | shquote }} -o eth0 -j MASQUERADE
 {% endfor %}
 iptables -A KIWI_FED -j DROP
 {% if named_links %}
-# Only now ask for the names. WireGuard chooses the address (IPv4 or IPv6). One slow name holds up no other link.
-fed_loop="$$ $(cat /proc/uptime)"; echo "$fed_loop" > /run/kiwi-fed.loop
-fed_log=/proc/1/fd/1
-if ! ( : >> "$fed_log" ) 2>/dev/null; then fed_log=/dev/stderr; fi
+# Only now ask for the names. One slow name holds up no other link.
+current_link() { [ "$(cat /run/kiwi-fed.loop 2>/dev/null)" = "$fed_loop" ]; }
+link_address() {
+    if command -v getent >/dev/null 2>&1; then
+        answer=$("$@" getent ahosts "$name") || return
+        printf '%s\n' "$answer" | awk 'NR == 1 {print $1}'
+    else        # busybox lists the name server first
+        answer=$("$@" nslookup "$name") || return
+        printf '%s\n' "$answer" | awk '/^Name:/ {f = 1} f && /^Address/ {for (i = 2; i <= NF; i++) if ($i ~ /[.:]./ && $i ~ /^[0-9a-fA-F.:]+$/) {print $i; exit}}'
+    fi
+}
 dial_link() {       # KEY HOST:PORT
-    name=${2%:*}
-    try_link() { WG_ENDPOINT_RESOLUTION_RETRIES=0 timeout 5 wg set wg-fed peer "$1" endpoint "$2" 2>/dev/null; }
-    try_link "$@" && return
-    echo "vpn-server: $name does not answer. Trying again every minute."
-    # A new start may give the same partner another name.
-    while sleep 60 && [ "$(cat /run/kiwi-fed.loop)" = "$fed_loop" ]; do
-        if try_link "$@"; then echo "vpn-server: $name answers now."; return; fi
+    key=$1 name=${2%:*} port=${2##*:} said= tried=
+    set --
+    if command -v timeout >/dev/null 2>&1; then set -- timeout 5; fi
+    while current_link; do
+        # A successful wg set says nothing about the partner. As in masters.sh a session lasts about three minutes.
+        shook=$(wg show wg-fed latest-handshakes | awk -v key="$key" '$1 == key {print $2}')
+        now=$(date +%s)
+        if [ "${shook:-0}" -gt 0 ] && [ "$shook" -le "$now" ] && [ "$((now - shook))" -lt 185 ]; then
+            tried=
+            if [ -n "$said" ]; then echo "vpn-server: $name answers now."; said=; fi
+        else
+            address=$(link_address "$@" 2>/dev/null)
+            case $address in
+                *[!0-9a-fA-F.:]*) address='' ;;
+                *:*) address="[$address]" ;;
+                *.*.*.*) ;;
+                *) address='' ;;
+            esac
+            if [ -n "$address" ]; then
+                ( flock 9 && current_link && WG_ENDPOINT_RESOLUTION_RETRIES=0 wg set wg-fed peer "$key" endpoint "$address:$port" ) 9>>/run/kiwi-fed.loop || address=''
+            fi
+            current_link || return
+            if [ -z "$said" ] && { [ -z "$address" ] || [ -n "$tried" ]; }; then
+                echo "vpn-server: $name does not answer. Trying again every minute."
+                said=1
+            fi
+            tried=1
+        fi
+        sleep 60 || return
     done
 }
 {% for key, ep in named_links %}
-dial_link {{ key | shquote }} {{ ep | shquote }} >> "$fed_log" 2>&1 &
+( dial_link {{ key | shquote }} {{ ep | shquote }} ) </dev/null >> "$log" 2>&1 &
 {% endfor %}
 {% endif %}
 {% for pname, p in federation.items() if p.exit %}
@@ -628,7 +662,7 @@ ip rule add pref 81 fwmark $wg0_mark table 204
 ip route replace {{ mesh_subnet }} dev wg0 table 204
 # (no link where this kernel refused its chain: the VPN goes on without)
 if iptables -C KIWI_MASTERS -o wg-masters ! -i wg0 -j DROP 2>/dev/null && iptables -C FORWARD -o wg-masters -j KIWI_MASTERS && iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then
-    ( until bash /etc/wireguard/masters.sh; do sleep 5; done ) > /proc/1/fd/1 2>&1 &
+    ( until bash /etc/wireguard/masters.sh; do sleep 5; done ) </dev/null >> "$log" 2>&1 &
 else
     echo "vpn-server: no link to {{ other_master.name }}: its firewall rules did not load"
 fi
