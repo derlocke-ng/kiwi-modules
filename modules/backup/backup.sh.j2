@@ -585,15 +585,20 @@ keep_down() { # MODULE
     elif [[ -e $f ]]; then mapfile -t ours < "$f" || return 1; ours+=("${list[@]}"); fi
     for s in "${list[@]}"; do
         [[ " ${ours[*]} " != *" $s "* ]] || continue
-        masked "$s" || ours+=("$s")
+        # (one until the next start of the machine only, masked-runtime, is none that would hold it down after a power cut)
+        [[ $(systemctl is-enabled "$s.service" 2>/dev/null) == masked ]] || ours+=("$s")
     done
     set_down "$pending" "$1" "${ours[@]}" || return 1
 {% endif %}
     # each written beside its place first: a second try on a full disk keeps the mark of the first
+    # Not written: what the first try said of its machine stays too (a second name for the same file takes no room)
+    rm -f "$from.was"; [[ ! -e $from ]] || ln "$from" "$from.was" || return 1
     if ! { [[ $REPO_HOST == "$HOST" ]] || set_down "$from" "$1" "$REPO_HOST"; } || ! set_down "$f" "$1" "${list[@]}"; then
+        if [[ -e $from.was ]]; then mv -f "$from.was" "$from"; else rm -f "$from"; fi
         [[ -n $again ]] || rm -f "$DIR/not-back/.$1.unmask"
         return 1
     fi
+    rm -f "$from.was"
     [[ $REPO_HOST != "$HOST" ]] || rm -f "$from" || return 1
     # the mark's name in its folder on the disk before the first file is put back (set_down syncs only the file)
     if ! sync "$DIR/not-back" "$DIR"; then [[ -n $again ]] || let_up "$1"; return 1; fi
@@ -609,7 +614,7 @@ set_down() { # FILE MODULE LINE...: in one step, or not at all
     { printf '%s\n' "${@:3}" > "$new" && [[ -s $new ]] && sync "$new" && mv -fT "$new" "$1"; } 2>/dev/null || { rm -f "$new" 2>/dev/null; return 1; }
 }
 
-moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && head -n 1 "$DIR/not-back/.$1.from"; } # MODULE
+moving_from() { [[ -e $DIR/not-back/$1 && -s $DIR/not-back/.$1.from ]] && { head -n 1 "$DIR/not-back/.$1.from" 2>/dev/null || echo "another machine (which one cannot be read)"; }; } # MODULE
 
 again() { # MODULE: how its restore is done again. Never the command for an app that was moving here: it takes the older copy
     local from
@@ -649,18 +654,22 @@ unmask() { # MODULE SERVICE...
     rm -f "$DIR/not-back/.$1.unmask" && sync "$DIR/not-back"
 }
 
-masked() { case $(systemctl is-enabled "$1.service" 2>/dev/null) in masked|masked-runtime) return 0 ;; esac; return 1; } # SERVICE
+masked() { [[ $(systemctl is-enabled "$1.service" 2>/dev/null) == masked* ]]; } # SERVICE
 
-# The power went after the mark was gone and before the last unmask: the app's data is back, and nobody could start it
+# The power went after the mark was gone and before the last unmask: the app's data is back, and nobody could start it. Its list
+# goes once every one of them was asked to start: until then the next check tries again
 unmask_left() {
-    local f m s units=()
+    local f m s bad units=()
     for f in "$DIR"/not-back/.*.unmask; do
         [[ -f $f ]] || continue
-        m=${f##*/.}; m=${m%.unmask}
+        m=${f##*/.}; m=${m%.unmask} bad=''
         [[ ! -e $DIR/not-back/$m ]] || continue
         mapfile -t units < "$f" || continue
-        unmask "$m" "${units[@]}" || continue
-        for s in "${units[@]}"; do [[ -z $s ]] || systemctl start --no-block "$s.service" >/dev/null 2>&1 || true; done
+        for s in "${units[@]}"; do
+            [[ -z $s ]] || { systemctl unmask "$s.service" && { masked "$s" || systemctl start --no-block "$s.service"; }; } >/dev/null 2>&1 || bad=1
+        done
+        if [[ -n $bad ]]; then echo "backup: $m: could not start it after its restore, which the power cut short: tried again" >&2; continue; fi
+        rm -f "$f" && sync "$DIR/not-back"
         echo "backup: $m: started again (the power went at the end of its restore)"
     done
 }

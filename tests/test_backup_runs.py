@@ -56,7 +56,7 @@ if me == "systemctl":
     for u in units:
         n = u[:-8] if u.endswith(".service") else u
         masked = os.path.exists(F + "/masked-" + n)
-        if verb == "is-enabled": print("masked" if masked else "generated"); sys.exit(masked)
+        if verb == "is-enabled": print("masked" if masked else "masked-runtime" if fails("runtime", n) else "generated"); sys.exit(masked)
         if verb == "unmask" and fails("kill-unmask"): os.kill(os.getppid(), 9); sys.exit(1)
         if verb == "stop" and not fails("stop", n): state(n, "stopped")
         if verb == "start" and u.endswith(".target"):
@@ -809,6 +809,51 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         self.assertFalse([p for p in masks if os.path.exists(p)])
         self.assertEqual(self.up("paperless"), {"running"})
+
+    def test_a_mask_until_the_next_start_is_none_that_holds_a_half_restore_down(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        unit = self.parts["SERVICES", "paperless"][0]
+        self.wrong("runtime " + unit, "restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertTrue(os.path.exists(os.path.join(self.fake, "masked-" + unit)))
+        self.wrong("runtime " + unit)
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "masked-" + unit)))
+
+    def test_a_start_that_failed_after_the_power_cut_is_tried_again(self):
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.wrong("kill-unmask")
+        self.assertEqual(self.run_it("restore", "paperless"), -9, self.said)
+        self.boot()
+        self.wrong("start %s.service" % self.parts["SERVICES", "paperless"][0])
+        self.service()
+        self.assertTrue(self.mark("not-back/.paperless.unmask"))
+        self.assertIn("stopped", self.up("paperless"))
+        self.wrong()
+        self.service()
+        self.assertEqual((self.up("paperless"), self.mark("not-back/.paperless.unmask")), ({"running"}, False))
+
+    def test_a_try_from_another_machine_that_never_began_leaves_the_first_as_it_was(self):
+        """Its machine's name stayed: the restore that had begun was refused as one of an app that moves here."""
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.other("m1.home", "newer")
+        self.wrong("restore paperless,bulk")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        with open(self.fake + "/bin/sync") as f:
+            real = f.read()
+        with open(self.fake + "/bin/sync", "w") as f:           # the disk is full at the second of the two notes
+            f.write(real.split("\n")[0] + '\ncase $* in *.paperless.new) echo x >> "$FAKE/notes"; [ "$(grep -c . "$FAKE/notes")" != 3 ] || exit 1 ;; esac\n'
+                    + "\n".join(real.split("\n")[1:]))
+        self.wrong()
+        self.assertEqual(self.run_it("restore", "--from", "m1.home", "paperless", stdin=self.ENV), 1, self.said)
+        self.assertFalse(self.mark("not-back/.paperless.from"), self.said)
+        with open(self.fake + "/bin/sync", "w") as f:
+            f.write(real)
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "monday")
 
     def test_a_named_restore_leaves_an_interrupted_move_to_its_source(self):
         self.machine().put("older")
