@@ -33,7 +33,7 @@ seed: secrets/seed
 | `timezone` | `UTC` | The time zone for the containers. |
 | `admin` | `{ user: core }` | The user the services run as, unless the profile sets another. |
 | `role` | required | The profile: `master`, `node` or `bare`. |
-| `dns_records` | none | The network's names as pairs of address and name, for the DNS module. |
+| `dns_records` | none | The network's names. When a machine and its pages share an address, give the kind too, as in `[10.8.0.25, sh3.home, machine]` and `[10.8.0.25, paste.home, page]`. With just address and name, put the machine first at each address. In `reach` and `share` a name that means both a machine and a page means the machine. |
 | `lan_addresses` | none | For nodes on this machine's own LAN: the mesh address and the LAN address of each, so that traffic between them stays on the LAN. |
 | `master_ip` | none | The master's address in the mesh. Nodes use it as the upstream for DNS and as the route into the mesh. |
 | `ca_cert` | none | The certificate of the network's own certificate authority. The containers trust it. |

@@ -4,6 +4,7 @@ Use the renderer's template contexts so a single switch can be varied without
 changing the other modules. Where possible also install the rendered rules in
 a fresh network namespace. Never run a whole host startup script.
 """
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -125,7 +126,7 @@ class AccessRules(unittest.TestCase):
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.0.7 -p tcp", rules)
         tcp = lines(rules, "-A KIWI_GROUPS_IN -s 10.8.1.0/24 -p tcp")
         self.assertEqual([x.split("--dport ")[1] for x in tcp],
-                         [f"{p} -j DROP" for p in (51821, 80, 443)] + [f"{p} -j ACCEPT" for p in (53, 9050, 8181)])
+                         [f"{p} -j DROP" for p in (51821, 80, 443)] + [f"{p} -j ACCEPT" for p in (53, 8181)])   # localhost:auto has no VPN port
         self.assertEqual(lines(rules, "-A KIWI_GROUPS_IN -s 10.8.2.0/24"),
                          [f"-A KIWI_GROUPS_IN -s 10.8.2.0/24 -p tcp --dport {p} -j DROP"
                           for p in (51821, 80, 443, 8181)])
@@ -268,6 +269,29 @@ class AccessRules(unittest.TestCase):
         isolated = self.start(federation={"away": dict(partner, internet=False, exit=["isolated"])},
                               isolated_subnet="10.8.7.0/24")
         self.assertIn(f"-i wg0 -s 10.8.7.0/24 -o eth0 ! -d {STACK} -j DROP", isolated)
+
+    def test_the_link_jumps_and_shares_come_before_the_last_drop(self):
+        partner = dict(endpoint="away.example.org", public_key="KEY", mesh="10.10.0.0/16", dns="10.10.0.1")
+        flags = (False, True)
+        for translated, second, client, easy, internet, share, leave in product(flags, flags, flags, flags, flags, ([], ["box:22"]), (False, True, ["family"])):
+            with self.subTest(translated=translated, second=second, client=client, easy=easy, internet=internet, share=share, leave=leave):
+                seen = {"mesh": "10.210.0.0/16", "link": "10.8.255.254"} if translated else {}
+                other = dict(name="two", address="10.8.0.2") if second else None
+                link = dict(partner, share=share, seen_as=seen, exit=leave, internet=internet)
+                start = self.start(federation={"away": link}, translated=translated, other_master=other,
+                                   groups={"family": group(5)}, has_vpn_client=client, wg_easy=easy)
+                commands = lines(start, "iptables ")
+                jump = commands.index("iptables -I FORWARD 1 -i wg-fed -j KIWI_FED")
+                self.assertLess(jump, commands.index("iptables -I INPUT 5 -i wg-fed -j DROP"))
+                self.assertLess(jump, commands.index("iptables -A KIWI_FED -j DROP"))
+                if other:
+                    self.assertLess(jump, commands.index("iptables -A KIWI_MASTERS ! -d " + MESH + " -j DROP"))
+                fed = lines(start, "iptables -A KIWI_FED ")
+                self.assertEqual(fed[-1], "iptables -A KIWI_FED -j DROP")
+                self.assertEqual(fed.count(fed[-1]), 1)
+                self.assertEqual(f"iptables -A KIWI_FED -s 10.10.0.0/16 -d {NODE} -p tcp --dport 22 -j ACCEPT" in fed[:-1], bool(share))
+                self.assertEqual("iptables -A KIWI_FED -s 10.10.0.1 -j KIWI_FED_OUT" in fed[:-1], internet)
+        self.assertNotIn("-j KIWI_FED", self.start())
 
     def test_link_name_resolution(self):
         # A page may live on a different node than the suffix suggests.

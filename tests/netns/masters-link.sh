@@ -321,6 +321,8 @@ is "$(at a ip route show dev wg-masters | wc -l)$(at b ip route show dev wg-mast
 is "$(word pa 10.8.0.6 8000)" same "closed at both: y is reached as before"
 for n in ha hb; do at $n iptables-nft -t mangle -F PREROUTING; done
 under "$(until_ok 60 get pa 10.8.0.5 8000)" 45 "open again: x is reached after, s"
+# (the first master started anew in 7: a phone that only sends its keepalive shakes hands again after up to two minutes)
+under "$(until_ok 60 get pl 10.8.0.5 8000)" 45 "a phone at the first master alone reaches x again after, s"
 echo "== 8 the second master's key is rotated"
 new=$(wg genkey); old=${P[b]}
 renew() { cp "$W/a/out/km-vpn-server/masters.conf" "$W/a/wg/masters.conf.new" && mv "$W/a/wg/masters.conf.new" "$W/a/wg/masters.conf"; }

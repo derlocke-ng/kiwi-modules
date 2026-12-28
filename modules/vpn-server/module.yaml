@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.17.1
+  version: 1.18.0
   description: "WireGuard — the entry point for every device, desktop and node; its default route points at the VPN client for the multihop. Plain WireGuard, its peers from the network's data, or wg-easy (wg_easy on)"
   category: core
   node_types: [master]
@@ -114,12 +114,14 @@ validate:
     error: "isolated_subnet already uses the group name isolated. Choose another name for your group."
   - when: "federation and federation is not mapping"
     error: "federation.yaml: the linked networks are a mapping of name to partner, not a list"
+  - when: "(federation or {}) | bad_brackets"
+    error: "For linked network {{ federation | bad_brackets }}, only an IPv6 address goes in square brackets in endpoint."
   # a partner's values come from its card, from someone else: each holds its own characters and nothing
   # more (start.sh quotes them all the same, and Pi-hole's lines take the name ending and the address)
   - when: "(federation or {}).keys() | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | map(attribute='endpoint') | reject('whole', '[][A-Za-z0-9.:_-]+') | list or (federation or {}).values() | map(attribute='public_key') | reject('whole', '[A-Za-z0-9+/=_-]+') | list or (federation or {}).values() | map(attribute='mesh') | reject('whole', '[0-9A-Fa-f.:/]+') | list or (federation or {}).values() | selectattr('domain') | map(attribute='domain') | reject('whole', '[A-Za-z0-9._-]+') | list or (federation or {}).values() | selectattr('dns') | map(attribute='dns') | reject('whole', '[][0-9A-Fa-f.:]+') | list"
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "(federation or {}) is not mapping or (federation or {}) is not vpn_links(mesh_subnet)"
-    error: "Each linked network needs its own key and IPv4 VPN subnet. Two cannot have the same subnet, nor seen_as at the same one. A translated range must have the same size and be clear of the other ranges. Check from, as, seen_as, share, exit and internet. A port goes with a short name like papaya:22."
+    error: "Each linked network needs its own key and IPv4 VPN subnet. Two cannot have the same subnet, nor seen_as at the same one. A translated range must have the same size and be clear of the other ranges. Check from, as, seen_as, share, exit and internet. In share, put the port after the name, address or range, as in papaya:22."
   - when: "(federation or {}).values() | selectattr('seen_as') | rejectattr('domain') | list or (federation or {}).values() | selectattr('seen_as') | rejectattr('dns') | rejectattr('seen_as.dns') | list"
     error: "With seen_as, give the linked network's domain and its DNS address in dns or seen_as.dns."
   - when: "(federation or {}).values() | selectattr('exit') | list | length > 1"
@@ -249,7 +251,7 @@ settings:
   - key: federation
     type: object
     label: Linked networks
-    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit)."
+    help: "Other networks this one is linked to, from federation.yaml next to the fleet file (kiwi-server federate): per linked network endpoint, public_key, mesh, domain, dns, and what it may reach here (share: nodes, node:port or service.node; from: its groups' subnets or addresses, empty: its whole VPN; as: the VPN address here its connections come from; exit: true makes that linked network this network's exit to the Internet, over the link, and a list of groups (exit: [family, phones]) makes it the exit of those groups only, the others leaving by this master's own exit; internet: true lets that linked network use this master as its exit). In share a page, IPv4 address or range opens TCP port 443 only. Give a port to open just that port, as in cloud.papaya:8443 or 10.8.0.0/24:22."
     default: {}
   - key: federation_port
     type: int

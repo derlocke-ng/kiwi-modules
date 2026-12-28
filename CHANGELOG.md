@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN's addresses, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
+- **VPN server**: a linked network given by name is looked up while the VPN already runs, and again every minute until it answers, so a name that does not resolve holds up neither the VPN nor another link. In `endpoint` only an IPv6 address goes in square brackets.
+- **Access rules**: a name in `dns_records` says whether it is a machine or a page, so a group that may reach a page does not reach the machine of the same name.
+- **Tor**: SOCKS is off, and said so, where a page already uses its port on the VPN.
+- **Two masters**: a phone that sends its keepalive to both in the same second is reached through the first master again after the link between them starts anew.
+
 ## 0.239.0 — Linked networks, VPN groups and the mesh cover exactly what they name
 
 - Hardening of a master's VPN rules: what a group may reach and what a linked network is shared cover exactly what they name; a refusal stands before every local grant; groups, isolated subnets and links are checked before anything is rendered
