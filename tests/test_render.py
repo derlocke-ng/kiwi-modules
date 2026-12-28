@@ -168,12 +168,13 @@ class TestRender(unittest.TestCase):
             with self.subTest(vip=vip), self.assertRaisesRegex(KiwiError, "vip.address is required"):
                 self.stack_of(dict(SH3, node={"modules": ["vip"], "vip": vip}))
 
-    def test_tang_needs_a_ring_for_its_vpn_rule(self):
+    def test_tang_without_a_ring_opens_nothing_on_the_vpn(self):
+        # (its rule had no port behind --dports: the VPN client's rules did not load)
         for vpn in ("vpn-client", "mesh"):
-            with self.subTest(vpn=vpn), self.assertRaisesRegex(KiwiError, "tang.rings is required"):
-                self.stack_of(dict(SH3, node={"modules": [vpn, "tang"], "tang": {"rings": {}}}))
-        _, b = self.stack_of(dict(SH3, node={"modules": ["tang"], "vpn_ip": "10.8.0.25", "tang": {"rings": {}}}))
-        self.assertFalse(b.services)
+            with self.subTest(vpn=vpn):
+                _, b = self.stack_of(dict(SH3, node={"modules": [vpn, "tang"], "vpn_ip": "10.8.0.25", "tang": {"rings": {}}}))
+                self.assertFalse([n for n in b.services if "tang" in n])
+                self.assertNotRegex("\n".join(str(f) for f in vars(b).values()), r"--dports +-j")
 
     def test_sftp_warns_when_it_shares_the_ssh_port(self):
         for ssh, port, vpn, warns in ((22, 22, False, True), (2222, 2222, False, True), (2222, 22, False, False),

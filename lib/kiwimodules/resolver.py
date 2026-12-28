@@ -262,8 +262,8 @@ def resolve_settings(role, host, modset=None):
             port = host.module_settings["sftp"]["sftp_port"]
             vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
             # SSH over the VPN still takes port 22 when sshd on the machine has moved.
-            if str(port) == str(host.admin.get("ssh_port") or 22) or (port == 22 and not no_vpn and vpn.get("mesh_ssh")):
-                _warn(host, "sftp.sftp_port is %d, which SSH also uses. Choose another SFTP port." % port)
+            if str(port) == str(host.admin.get("ssh_port") or 22) or (str(port) == "22" and not no_vpn and vpn.get("mesh_ssh")):
+                _warn(host, "sftp.sftp_port is %s, which SSH also uses. Choose another SFTP port." % port)
         _one_end_per_key(host, module_files, where)
         _mesh_address_from_wireguard(host, module_files, where)
         _no_daily_restart_on_own_master(host, raw, module_files)

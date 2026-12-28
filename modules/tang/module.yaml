@@ -37,8 +37,6 @@ backup:
   paths: ["${DOCKERDIR}/{{ container_prefix }}-tang"]
 
 validate:
-  - when: "not rings and node_type != 'master' and (has_mesh or has_vpn_client)"
-    error: "tang.rings is required to open a Tang port on the VPN"
   - when: "stopped | reject('in', rings) | list"
     error: "tang.stopped: only rings this machine serves (tang.rings)"
 
