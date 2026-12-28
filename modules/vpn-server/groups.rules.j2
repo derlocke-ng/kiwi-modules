@@ -7,6 +7,9 @@
 {% set all_groups = {} %}
 {% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
+{# The name server has both kinds of address. These rules are for IPv4 only. #}
+{% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
+{% set mesh_ips = mesh_ips | select('ipv4') | list %}
 {# the machines among them: kiwi-server gives an address's own machine first, then its pages #}
 {% set machine_ips = {} %}
 {% for ip, name in dns_records if ip not in machine_ips.values() %}{% set _ = machine_ips.update({name: ip}) %}{% endfor %}
@@ -22,8 +25,7 @@
 {% for ip, name in dns_records %}{% set _ = named_ips.update({name: ip, name.split('.')[0]: ip}) %}{% endfor %}
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
 {% set tor_cfg = module_config.get('tor') or {} %}
-{% set tor_port = ((tor_cfg.get('socks_bind') or '9050') | string).rpartition(':')[2] if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
-{% set tor_port = '9050' if tor_port and not tor_port.isdigit() else tor_port %}
+{% set tor_port = (tor_cfg.get('socks_bind') | socks_port or '') | string if has_tor and tor_cfg.get('network_mode') == 'vpn-server' else '' %}
 {% set dns_cfg = module_config.get('dns') or {} %}
 {% set pihole_port = (dns_cfg.get('web_port') or (8081 if (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 {# the control node by its page's name: it may be answered from every group, also from one that reaches nothing (a machine's one-time
@@ -37,11 +39,16 @@
 {% for pname, p in (federation or {}).items() %}
 {% if (p.seen_as or {}).get('mesh') %}
 {% set mark = 300 + loop.index %}
-{% set ours = p.mesh | also_ours(mesh_subnet, federation.values() | map(attribute='mesh')) %}
+{% set ours = p.mesh | link_ranges(federation, mesh_subnet) %}
 {% for g in all_groups.values() %}
 {% set reach = g.get('reach', ['all']) or [] %}
 {% for net in ours %}
 -A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} {{ '-m connmark ! --mark ' ~ mark ~ ' ' if pname in reach or 'all' in reach else '' }}-j DROP
+{% if pname in reach or 'all' in reach %}
+{# The marked connection goes to the partner. A refusal of a local machine at the same address does not apply. Group by group:
+   the first that has a device decides, for a group inside another as well #}
+-A KIWI_GROUPS_FWD -s {{ g.subnet }} -o wg-fed -d {{ net }} -m connmark --mark {{ mark }} -j ACCEPT
+{% endif %}
 {% endfor %}
 {% endfor %}
 {% endif %}
@@ -103,6 +110,14 @@
 {% endfor %}
 -A KIWI_GROUPS_IN -s {{ subnet }} -j DROP
 {% endif %}
+{# A link named by the group is neither a local peer nor the Internet. Inside our own range only packets
+   going over the link count. The marks of translated links were checked above. #}
+{% for pname, p in (federation or {}).items() if pname in reach %}
+{% set via = '-o wg-fed ' if p.mesh | link_ranges(federation, mesh_subnet) else '' %}
+{% for net in p.mesh | link_ranges(federation) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} {{ via }}-d {{ net }} -j ACCEPT
+{% endfor %}
+{% endfor %}
 {% if not peers %}
 -A KIWI_GROUPS_FWD -p icmp --icmp-type echo-request -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
 -A KIWI_GROUPS_FWD -p icmp --icmp-type echo-reply -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
@@ -159,8 +174,10 @@
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ mesh_subnet }} -j DROP
 {% endif %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
-{% for pname, p in (federation or {}).items() if p.mesh %}
--A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ p.mesh | string | replace('\n', ' ') | replace('\r', ' ') }} -j {{ 'ACCEPT' if pname in reach else 'DROP' }}
+{% for pname, p in (federation or {}).items() if pname not in reach %}
+{% for net in p.mesh | link_ranges(federation) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ net }} -j DROP
+{% endfor %}
 {% endfor %}
 {% endif %}
 {% if not internet %}

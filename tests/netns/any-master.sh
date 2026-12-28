@@ -169,7 +169,10 @@ under "$(until_goes 203.0.113.11 20)" 14 "the master's line got another address:
 wait $got
 is "$(cut -d' ' -f1 "$W/got")" same "a connection to the master goes on"; under "$(cut -d' ' -f3 "$W/got")" 20 "its longest silence, s"
 at a ip addr add 203.0.113.12/24 dev inet; echo "203.0.113.12 vpn.example.org" > "$W/names"
-under "$(until_goes 203.0.113.12 70)" 63 "both answer, the name says the new one: the tunnel goes there after, s"
+sleep 65
+is "$(goes) $(answers)" "203.0.113.11:51820 yes" "both answer, the tunnel stays where it works"
+at a ip addr del 203.0.113.11/24 dev inet
+under "$(until_goes 203.0.113.12 20)" 14 "only the new address answers: the tunnel goes there after, s"
 : > "$W/names"; sleep 3
 is "$(goes) $(answers)" "203.0.113.12:51820 yes" "the name has no answer: the tunnel stays"
 echo "203.0.113.12 vpn.example.org" > "$W/names"
