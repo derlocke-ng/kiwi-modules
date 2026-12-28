@@ -452,7 +452,7 @@ N
         [ -n "$ip" ] || return 1
         ip=${ip#\[}; ip=${ip%\]}           # ([2001:db8::1]: /dev/tcp takes the address without its brackets)
         # shellcheck disable=SC2016
-        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "${ip//[\[\]]/}" "$2" 2>/dev/null | grep -q '^SSH-'
+        timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/$2" && head -c 4 <&3' _ "$ip" "$2" 2>/dev/null | grep -q '^SSH-'
     }
     move_to() {     # INDEX in ENDS
         local to

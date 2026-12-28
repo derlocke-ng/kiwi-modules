@@ -3500,6 +3500,12 @@ trap 'test_clean' EXIT
                                  module_config={"vpn-client": dict(MACHINES["gate"]["master"]["vpn-client"], vpn_ports=["2222/tcp"])})
         self.assertEqual(modules.Renderer(modules.discover()).vpn_open(spec), [])
 
+    def test_what_is_open_on_the_vpn_is_told_before_its_tunnel_is_there(self):
+        for on in ("mesh", "vpn-client"):       # (a machine not enrolled yet: kiwi-server's page asks all the same)
+            spec = modules.StackSpec(node_type="node", hostname="min.home", modules=[on], without=(on,), mesh_subnet="10.8.0.0/16",
+                                     module_config={on: {"vpn_ports": ["2222/tcp"], "vpn_provider": "custom", "vpn_type": "wireguard"}})
+            modules.Renderer(modules.discover()).vpn_open(spec)
+
     def test_what_is_open_on_the_vpn_is_told_without_a_render(self):
         """Renderer.vpn_open, for kiwi-server's page of a machine: the ways in of the rendered table, and the same for both apps."""
         from kiwimodules import modules as modmod, profiles
@@ -10810,6 +10816,19 @@ class TestGroupRepairs(unittest.TestCase):
             data["master"]["tor"] = {"network_mode": "vpn-server", "socks_bind": "10.8.0.1:" + port}
             return self.files("socks" + port, data)[0]["groups.rules"]
         self.assertEqual(rules("09050"), rules("9050"))
+        self.assertNotRegex(rules("0"), r"--dports? (0|\S*,0|0,\S*)( |$)")         # (0: off, no rule for it)
+
+    def test_a_translated_link_needs_a_domain_and_a_name_server(self):
+        seen = {"mesh": "10.208.0.0/16", "link": "10.8.255.254", "domain": "x.home"}
+        for i, (dns, more) in enumerate(((None, {}), ("", {}))):
+            p = dict(self.PARTNER, seen_as=dict(seen, **more), dns=dns)
+            self.assertTrue(self.refused("nodns%d" % i, self.gate(federation={"there": p}))[0], p)
+        for i, name in enumerate(("", None)):
+            p = dict(self.PARTNER, seen_as=dict(seen, dns="10.208.0.1"), domain=name)
+            self.assertTrue(self.refused("nodomain%d" % i, self.gate(federation={"there": p}))[0], p)
+        p = dict(self.PARTNER, seen_as=dict(seen, dns="10.208.0.1")); p.pop("dns", None)
+        out = self.files("seen-dns", self.gate(federation={"there": p}))[1]
+        self.assertIn('"upstream": "10.208.0.1"', read(out, "km-vpn-server/fed-dns/fed-dns.json"))
 
     def test_isolated_is_a_group_name_until_isolated_subnet_is_set(self):
         groups = {"isolated": {"subnet": "10.8.6.0/24", "reach": [], "peers": False}}
@@ -11013,7 +11032,7 @@ PY
                                                           "devices": {"subnet": "10.8.3.0/24", "reach": ["all"]}}))
         rules = [x for x in f["groups.rules"].splitlines() if x.startswith("-A ")]
         self.assertIn("CONNMARK --set-mark 302", f["start.sh"])         # the second partner's mark, in start.sh
-        first_accept = next(i for i, x in enumerate(rules) if x.endswith("-j ACCEPT"))
+        first_accept = next(i for i, x in enumerate(rules) if x.endswith("-j ACCEPT") and "-o wg-fed" not in x)      # (of a machine here)
         drops = {x: i for i, x in enumerate(rules) if "-o wg-fed" in x and x.endswith("-j DROP")}
         self.assertEqual(sorted(drops), sorted([
             "-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o wg-fed -d 10.8.0.0/16 -j DROP",                             # not named: nothing of it

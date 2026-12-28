@@ -18,7 +18,6 @@ import base64
 import ipaddress
 import hashlib
 import hmac
-import itertools
 import os
 import re
 import shlex
@@ -1608,9 +1607,10 @@ class Renderer:
         """What of this machine the VPN reaches (vpn_ways), for whoever shows it: kiwi-server's page of the machine."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        for name in ordered:
-            if name in ("vpn-server", "vpn-client", "mesh"):
-                self.check_module(spec, ordered, base, name)
+        # Only what these ways are made from: a node's tunnel may not be here yet (it is not enrolled).
+        for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule")):
+            if name in ordered:
+                self.check_module(spec, ordered, base, name, about=about)
         base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, ordered, base)
         return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, base)]
 
@@ -1636,11 +1636,12 @@ class Renderer:
         return out
 
     # ---- the bundle --------------------------------------------------------------------
-    def check_module(self, spec, ordered, base, name):
-        checks = self.ms.get(name).checks
+    def check_module(self, spec, ordered, base, name, about=""):
+        checks = [c for c in self.ms.get(name).checks if about in c["when"]]
         if not checks:
             return
-        ctx = self.module_context(spec, ordered, base, name)
+        # kiwi-server checks a stack before it makes the master's wg0.conf.
+        ctx = dict(self.module_context(spec, ordered, base, name), standalone=isinstance(spec.secrets, Secrets))
         for c in checks:
             try:
                 hit = _expression(self.env, c["when"])(**ctx)
@@ -1734,15 +1735,6 @@ class Renderer:
             ctx = self.module_context(spec, ordered, base, name)
             if name == "backup":
                 ctx["backup_sources"] = self.backup_sources(spec, own, base, bundle)
-            # kiwi-server checks a stack before it makes the master's wg0.conf or fills in the LAN address for PXE.
-            ctx["standalone"] = isinstance(spec.secrets, Secrets)
-            for c in mod.checks:
-                try:
-                    hit = _expression(self.env, c["when"])(**ctx)
-                except jinja2.TemplateError as e:
-                    raise KiwiError("modules/%s/module.yaml validate: %s: %s" % (name, c["when"], e))
-                if hit:
-                    raise KiwiError("%s: %s: %s" % (spec.hostname, name, self.render_text(c["error"], ctx, name)))
             # config templates (everything but compose)
             for key, fname, out, fctx in self.output_files(mod, ctx):
                 text = self.render_text(mod.template(key), fctx, "modules/%s/%s" % (name, fname))
@@ -1847,7 +1839,8 @@ class Renderer:
         bundle.dirs = sorted(dirs, key=lambda p: (os.path.isabs(p), p))
         bundle.prefix = prefix
         bundle.modules = own
-        bundle.no_resolved_stub = any(self.ms.get(m).host.get("disable_resolved_stub") for m in own)
+        bundle.no_resolved_stub = any(self.ms.get(m).host.get("disable_resolved_stub")        # (a master's answers inside its VPN server)
+                                      and (spec.module_config.get(m) or {}).get("network_mode") != "vpn-server" for m in own)
         bundle.ready = ready
         bundle.vpn_dependents = list(getattr(bundle, "vpn_dependents", []))
         bundle.mesh_via = base["mesh_via"]

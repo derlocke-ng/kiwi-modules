@@ -314,6 +314,18 @@ class AccessRules(unittest.TestCase):
                     "\n".join(lines(start, "iptables -t mangle -A $hook")) + "\ndone\n" +
                     "\n".join(lines(start, ("iptables -t mangle -A PREROUTING", "iptables -t mangle -A OUTPUT"))))
 
+    def test_a_group_inside_another_keeps_its_translated_link(self):
+        """The group listed first decides for its devices, also when the one around it reaches nothing."""
+        p = {"endpoint": "198.51.100.9", "public_key": "KEY", "mesh": MESH, "domain": "away", "dns": "10.8.0.1",
+             "seen_as": dict(mesh="10.208.0.0/16", link="10.8.255.254"), "as": "10.8.255.1"}
+        rules = self.groups(federation={"away": p}, groups={
+            "kids": dict(subnet="10.8.6.128/25", reach=["away"]), "friends": dict(subnet="10.8.6.0/24", reach=[])}).splitlines()
+        mine = [r for r in rules if "-o wg-fed" in r and "10.8.6." in r and MESH in r]
+        self.assertEqual(mine[:3], [
+            f"-A KIWI_GROUPS_FWD -s 10.8.6.128/25 -o wg-fed -d {MESH} -m connmark ! --mark 301 -j DROP",
+            f"-A KIWI_GROUPS_FWD -s 10.8.6.128/25 -o wg-fed -d {MESH} -m connmark --mark 301 -j ACCEPT",
+            f"-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o wg-fed -d {MESH} -j DROP"])
+
     def test_inter_master_chain(self):
         start = self.start(other_master=dict(address="10.8.0.2"), phones_subnet="10.9.0.0/16")
         chain = "iptables -A KIWI_MASTERS "

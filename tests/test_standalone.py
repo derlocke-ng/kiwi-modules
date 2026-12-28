@@ -56,24 +56,22 @@ class TestStandalone(unittest.TestCase):
             _, b = self.stack_of(data)
             self.assertEqual(b.files["km-vpn-server/wg0.conf"], (read(self.tmp, path).encode(), 0o600))
 
-    def test_only_running_apps_ask_to_turn_off_the_stub(self):
-        for name, flag in (("m1", 1), ("gate", 1), ("min", 0)):
+    def test_only_a_pihole_on_the_machines_own_port_turns_off_the_stub(self):
+        for name, flag in (("m1", 1), ("gate", 0), ("min", 0)):       # (a master's Pi-hole answers inside its VPN server)
             self.assertIn("KS_STACK_NO_RESOLVED_STUB=%d" % flag, read(self.render(name, MACHINES[name]), "stack.sh").splitlines())
         dns, _ = self.stack_of(MACHINES["m1"])
         _, b = self.stack_of(MACHINES["min"], ready={"dns": (dns.module_settings["dns"], {})})
         self.assertFalse(b.no_resolved_stub)
 
-    def test_pxe_needs_an_address_only_with_pihole_dhcp(self):
+    def test_pxe_beside_pihole_with_and_without_its_dhcp(self):
         data = self.node("netboot")
         node = data["node"]
         node.update(modules=["dns", "netboot"], dns={"pihole_password": "given", "dhcp_enabled": True})
-        self.assertIn("PXE", self.check_fails(data, "netboot.address"))
         node["dns"]["dhcp_enabled"] = False
         _, b = self.stack_of(data)
         self.assertNotIn("NETBOOT_DHCP", b.compose["services"]["kn-netboot"]["environment"])
         node["dns"]["dhcp_enabled"] = True
         node["modules"].append("dhcp-relay")
-        self.assertIn("PXE", self.check_fails(data, "netboot.address"))
         node["netboot"]["address"] = "10.81.0.10/24"
         _, b = self.stack_of(data)
         self.assertIn("http://10.81.0.10:8067/boot.ipxe", " ".join(b.compose["services"]["kn-pihole"]["environment"]))

@@ -120,7 +120,7 @@ validate:
     error: "federation.yaml: a partner's name, endpoint, public_key, mesh, domain or dns holds a character that is not its own (an address or a name, and nothing behind it)"
   - when: "(federation or {}) is not mapping or (federation or {}) is not vpn_links(mesh_subnet)"
     error: "Each linked network needs its own key and IPv4 VPN subnet. Two cannot have the same subnet, nor seen_as at the same one. A translated range must have the same size and be clear of the other ranges. Check from, as, seen_as, share, exit and internet. A port goes with a short name like papaya:22."
-  - when: "(federation or {}).values() | selectattr('seen_as') | rejectattr('domain', 'defined') | list or (federation or {}).values() | selectattr('seen_as') | rejectattr('dns', 'defined') | rejectattr('seen_as.dns') | list"
+  - when: "(federation or {}).values() | selectattr('seen_as') | rejectattr('domain') | list or (federation or {}).values() | selectattr('seen_as') | rejectattr('dns') | rejectattr('seen_as.dns') | list"
     error: "With seen_as, give the linked network's domain and its DNS address in dns or seen_as.dns."
   - when: "(federation or {}).values() | selectattr('exit') | list | length > 1"
     error: "Only one linked network can be the exit. Check exit in federation.yaml."

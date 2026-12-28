@@ -181,7 +181,7 @@ def another_vpn(client, hostname):
             or bool(client.get("wireguard_private_key")) or bool(conf and conf.split("/")[-1] != "%s.conf" % hostname))
 
 
-def vpn_app(ms, wanted, raw, node_type, hostname, master_ip):
+def vpn_app(ms, wanted, raw, node_type, hostname, master_ip=""):
     """What takes a node whose list `wanted` has the mesh app onto the VPN: (the list, the apps for which the VPN client is in
     the mesh app's place, the settings `raw`). A machine whose VPN client somebody set up or named keeps it, and one with an
     app that runs in the client's network or goes out through it: one WireGuard key has one end."""
