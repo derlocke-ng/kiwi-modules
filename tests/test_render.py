@@ -3449,7 +3449,9 @@ trap 'test_clean' EXIT
                 "ping": 'p=$T/plan.${@: -1}; [ -f "$p" ] || exit 1; n=$(grep -c "^look" "$T/log" 2>/dev/null); m=$(wc -l < "$p"); '
                         'n=$((${n:-0} + 1)); [ "$(sed -n "$(( n < m ? n : m ))p" "$p")" = here ]',
                 "networkctl": "exit 0", "nft": "exit 0",
-                "sleep": 'echo look >> "$T/log"; n=$(grep -c "^look" "$T/log"); [ -x "$T/at.$n" ] && "$T/at.$n"; '
+                # (LOOK: a look's seconds, where something that runs beside the watch has to get its turn on a busy computer)
+                "sleep": '[ -z "${LOOK:-}" ] || PATH=${PATH#*:} command sleep "$LOOK"; '
+                         'echo look >> "$T/log"; n=$(grep -c "^look" "$T/log"); [ -x "$T/at.$n" ] && "$T/at.$n"; '
                          '[ "$n" -lt "$LOOKS" ] || kill $PPID'}
         stubs = dict(base, **stubs)
         gone, path = {k for k, v in stubs.items() if v is None}, os.environ["PATH"]
@@ -4298,7 +4300,7 @@ machine_answers master 22
         out, t, put = self._lan_run("addresses")
         stubs = {"wg": self.WG_PEER, "ping": self.PING_AT,
                  "getent": 'printf "%s STREAM master\\n" 2001:db8::1 2001:db8::2 192.0.2.1 192.0.2.1 192.0.2.2'}
-        env = dict(PUB=self._peer(out), KIWI_MESH_RESOLVER="getent ahosts", KIWI_MESH_EVERY="100", KIWI_MESH_TURN="1")
+        env = dict(PUB=self._peer(out), KIWI_MESH_RESOLVER="getent ahosts", KIWI_MESH_EVERY="100", KIWI_MESH_TURN="1", LOOK=".05")
         # A working tunnel stays even if DNS no longer lists its address, also on an apply.
         for current in ("[2001:db8::9]:51820\n", "[2001:db8::1]:51820\n"):
             put("ends.kiwi-mesh-a", current)
@@ -4322,8 +4324,10 @@ machine_answers master 22
         self.assertEqual(moves[:5], ["192.0.2.1:51820", "192.0.2.2:51820", "[2001:db8::1]:51820", "192.0.2.1:51820", "192.0.2.2:51820"], said)
         # Each has fifteen seconds for its answer.
         put("ends.kiwi-mesh-a", "[2001:db8::2]:51820\n")
-        did, said = self._watch(out, t, 24, stubs, have="a", **dict(env, KIWI_MESH_TURN="15"))
-        self.assertEqual(self._moves(did), ["192.0.2.1:51820", "192.0.2.2:51820"], said)
+        did, said = self._watch(out, t, 36, stubs, have="a", **dict(env, KIWI_MESH_TURN="15"))
+        self.assertEqual(self._moves(did)[:2], ["192.0.2.1:51820", "192.0.2.2:51820"], said)
+        first, second = [i for i, x in enumerate(did) if x.startswith("wg set kiwi-mesh-a")][:2]
+        self.assertIn(did[first:second].count("look"), (15, 16), said)
 
     def test_without_ping_no_lan_address_is_tried(self):
         """Without ping the watch cannot tell an answer at the LAN address (its stand-in sends and hears nothing): the master is
