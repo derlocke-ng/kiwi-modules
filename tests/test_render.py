@@ -3120,7 +3120,8 @@ trap 'test_clean' EXIT
         # a line break, a space or a leading dash in the address or the user: refused (the script and its env file are lines),
         # and so is a size in units no provider sells
         for bad in ({"offsite_url": "https://dav.example.org/kiwi\necho INJECTED"}, {"offsite_url": "sftp://-oProxyCommand=x/kiwi"},
-                    {"offsite_user": "me\nRCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE="}, {"offsite_user": "a b"}, {"offsite_size": "500M"}):
+                    {"offsite_user": "me\nRCLONE_CONFIG_DAV_KNOWN_HOSTS_FILE="}, {"offsite_user": "a b"}, {"offsite_size": "500M"},
+                    {"clients": ["sh3.home", ".old"]}):       # (the nightly copy leaves out what starts with a dot)
             node["backup-server"] = dict({"clients": ["sh3.home"], "offsite_url": "sftp://box.example.org:23/kiwi", "offsite_user": "me",
                                           "offsite_password": "p"}, **bad)
             with contextlib.redirect_stderr(io.StringIO()):
@@ -11250,6 +11251,7 @@ class TestGroupRepairs(unittest.TestCase):
             f, out = self.files("tor%d" % i, data)
             listener = next(line.split() for line in read(out, "km-tor/etc/torrc").splitlines() if line.startswith("SOCKSPort "))
             self.assertEqual(listener[1:], ["10.8.0.1:9150", option.strip()])
+            self.assertIn("</dev/tcp/10.8.0.1/9150'", read(out, "docker-compose.yml"))
             tcp = "\n".join(line.replace("KIWI_GROUPS_IN", "KIWI_GROUPS_FWD") for line in f["groups.rules"].splitlines()
                             if line.startswith("-A KIWI_GROUPS_IN ") and "-p udp" not in line)
             self.assertTrue(self.forwarded(tcp, "10.8.6.7", "10.8.0.1", port=9150))
@@ -11257,6 +11259,23 @@ class TestGroupRepairs(unittest.TestCase):
             self.assertFalse(self.forwarded(tcp, "10.8.7.7", "10.8.0.1", port=9150))
             data["master"]["tor"]["socks_bind"] = "10.8.0.1:65536" + option
             self.assertTrue(self.refused("tor-bad%d" % i, data)[0])
+
+    def test_tors_check_asks_where_socks_is(self):
+        """It always asked port 9050: with another one Tor was "unhealthy" for good, and an update of it went back each time."""
+        for i, (bind, mode, asks) in enumerate((("", "vpn-server", "10.8.0.1/9050"), ("0.0.0.0:9150", "vpn-server", "127.0.0.1/9150"),
+                                                ("[::]:9151", "vpn-server", "127.0.0.1/9151"), ("0.0.0.0:9152", "", "127.0.0.1/9152"),
+                                                ("", "", "127.0.0.1/9050"), ("0", "vpn-server", None), ("10.8.0.1:auto", "vpn-server", None))):
+            data = self.gate(groups={})
+            data["master"]["tor"] = {"network_mode": mode, "socks_bind": bind, "without_vpn": True}
+            _files, out = self.files("torcheck%d" % i, data)
+            tor = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-tor"]
+            with self.subTest(bind=bind, mode=mode):
+                if asks:
+                    self.assertIn("</dev/tcp/%s'" % asks, tor["healthcheck"]["test"][1])
+                else:
+                    self.assertEqual(tor["healthcheck"]["test"], ["CMD", "pidof", "tor"])
+                if not mode:
+                    self.assertEqual(tor["ports"], ["127.0.0.1:9050:%s/tcp" % asks.split("/")[1]])
 
     def test_a_translated_link_needs_a_domain_and_a_name_server(self):
         seen = {"mesh": "10.208.0.0/16", "link": "10.8.255.254", "domain": "x.home"}
