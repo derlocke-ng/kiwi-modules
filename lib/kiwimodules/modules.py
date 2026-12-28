@@ -115,11 +115,121 @@ _ENV = None
 _COMPILED, _EXPRESSIONS = {}, {}
 
 
+def _host(value):
+    """An IPv4 address or a host name: nothing a command could take for an option or a pattern."""
+    label = r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    if not isinstance(value, str) or not re.fullmatch(r"%s(\.%s)*" % (label, label), value):
+        return False
+    return not re.fullmatch(r"[0-9.]+", value) or _address(value, 4)
+
+
+def _address(value, version):
+    try:
+        return ipaddress.ip_address(value).version == version
+    except ValueError:
+        return False
+
+
+def _dnat_rule(rule):
+    """port[-port][/protocol]:IPv4 address[:port], as post-rules.txt gives it to iptables."""
+    m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
+    return bool(m and _address(m[3], 4) and 0 < int(m[1]) <= int(m[2] or m[1]) < 65536 and 0 < int(m[4] or m[1]) < 65536)
+
+
+def _standby_endpoint(value):
+    """address:WireGuard port:SSH port. kiwi-server writes an IPv6 address in brackets (util.bracketed); the VPN client's
+    list and the mesh app's alike."""
+    m = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[^:]+):([0-9]{1,5}):([0-9]{1,5})", str(value))
+    if not m or not (0 < int(m[2]) < 65536 and 0 < int(m[3]) < 65536):
+        return False
+    return _address(m[1][1:-1], 6) if m[1].startswith("[") else _host(m[1])
+
+
 def _holding(net, address):
     try:
         return ipaddress.ip_address(str(address)) in ipaddress.ip_network(str(net).strip(), strict=False)
     except ValueError:
         return False
+
+
+def _ipv4(value, bits=False):
+    """An IPv4 address or range as every command here takes it: a prefix length, never a mask (10.8.6.0/0.0.0.255) nor one
+    with a zero in front (ip reads /08 as octal), and a range without host bits (10.10.0.1/16 is no route). bits: host bits allowed (a partner's mesh as its card gives it; the
+    routes to it are made from its network address)."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/(0|[1-9][0-9]?))?", value):
+        return False
+    try:
+        return ipaddress.ip_network(value, strict=not bits).version == 4
+    except ValueError:
+        return False
+
+
+def _vpn_targets(entries):
+    """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
+    a bad address or port would keep the whole file from loading."""
+    if not isinstance(entries, list):
+        return False
+    for value in entries:
+        if _ipv4(value):
+            continue
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[1-9][0-9]{0,4})?", value):    # (iptables reads 022 as octal)
+            return False
+        host, _, port = value.partition(":")
+        if (port and int(port) > 65535) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+            return False
+    return True
+
+
+def _vpn_group(group):
+    # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
+    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach") or [])
+            and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+def _vpn_links(links):
+    meshes, aliases = set(), set()
+    for p in links.values():
+        if not isinstance(p, dict) or not _ipv4(p.get("mesh"), bits=True) or not _vpn_targets(p.get("share") or []):
+            return False
+        leave = p.get("exit")          # (written empty: off, as a group's switches)
+        if leave is not None and not isinstance(leave, bool) and not (isinstance(leave, list) and all(isinstance(g, str) for g in leave)):
+            return False
+        if p.get("internet") is not None and not isinstance(p["internet"], bool):
+            return False
+        mesh = ipaddress.ip_network(p["mesh"], strict=False)
+        # wg-fed gives a range to one peer only: a second at the same real range takes it from the first (one inside
+        # another's is the longer prefix's, and is fine)
+        if mesh in meshes:
+            return False
+        meshes.add(mesh)
+        sources, seen = p.get("from") or [], p.get("seen_as") or {}
+        if not isinstance(sources, list) or not isinstance(seen, dict):
+            return False
+        if any(not _ipv4(x) or not ipaddress.ip_network(x, strict=False).subnet_of(mesh) for x in sources):
+            return False
+        if seen.get("mesh") and (not _ipv4(seen["mesh"], bits=True) or not seen.get("link")):
+            return False
+        # (two partners seen at one range: only one of them would ever be asked)
+        alias = ipaddress.ip_network(seen["mesh"], strict=False) if seen.get("mesh") else None
+        if alias in aliases:
+            return False
+        aliases |= {alias} - {None}
+        if any(x and (not _ipv4(x) or "/" in x) for x in (p.get("dns"), p.get("as"), seen.get("link"), seen.get("dns"))):
+            return False
+    return True
+
+
+def also_ours(mesh, own, links):
+    """The addresses of a linked network's real range that are this VPN's own as well, as ranges: only there a group's grant of
+    a machine here would hold for a machine there. Without the ranges of other linked networks inside it (links: all of them):
+    on the link those are the longer prefix's, and a group reaches them as its reach says."""
+    mesh, own = ipaddress.ip_network(str(mesh), strict=False), ipaddress.ip_network(str(own), strict=False)
+    parts = [mesh if mesh.subnet_of(own) else own] if mesh.overlaps(own) else []
+    for link in links:
+        other = ipaddress.ip_network(str(link), strict=False)
+        if other != mesh and other.subnet_of(mesh):
+            parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
+    return [str(p) for p in sorted(parts)]
 
 
 def _jinja():
@@ -132,18 +242,24 @@ def _jinja():
     if _ENV is not None:
         return _ENV
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    # what a VPN client's forwards and a list of masters take: settings that reach iptables and WireGuard (vpn-client, mesh)
+    env.tests.update(host=_host, dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     env.filters["wg_key"] = wg_key
     env.filters["parallel"] = parallel
     env.filters["boot_address"] = boot_address
     env.filters["boot_range"] = boot_range
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
+    env.filters["also_ours"] = also_ours
+    env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None
     # the whole value and nothing behind it (`match` with a pattern ending in $ lets a line break at the end through)
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    # what a VPN server's rules take: settings that reach iptables (vpn-server)
+    env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
     _ENV = env
     return env
 
@@ -1005,9 +1121,10 @@ class Renderer:
                 doc = util.yaml_load(rendered) or {}
             except yaml.YAMLError as e:
                 raise KiwiError("modules/%s: rendered compose is not valid YAML: %s" % (name, e))
-            listen = str(ctx.get("listen") or "").strip()
-            if listen:
-                self.bind_ports(name, listen, doc)
+            # An app can have a listen setting of its own, like ai's list of networks.
+            listen = ctx.get("listen")
+            if isinstance(listen, str) and listen.strip():
+                self.bind_ports(name, listen.strip(), doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
                     raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
@@ -1198,10 +1315,12 @@ class Renderer:
         `up`, not at render — so it is an error here, naming both."""
         seen = []   # (proto, lo, hi, bind, service)
         for svc, body in services.items():
-            for p in (body or {}).get("ports") or []:
-                p = str(p)
+            for port in (body or {}).get("ports") or []:
+                p = quadlet.publish_port(port)
+                if isinstance(port, dict) and not port.get("published"):
+                    continue    # the runtime picks a free host port
                 proto = p.rsplit("/", 1)[1] if "/" in p else "tcp"
-                parts = p.rsplit("/", 1)[0].split(":")
+                parts = p.rsplit("/", 1)[0].rsplit(":", 2)
                 host_port = parts[-2] if len(parts) >= 2 else parts[0]
                 bind = parts[0] if len(parts) == 3 else "0.0.0.0"
                 lo, hi = _port_range(host_port)

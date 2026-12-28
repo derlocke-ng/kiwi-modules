@@ -479,9 +479,8 @@ def put(mac, stream, out=sys.stderr):
             except OSError as e:
                 raise SystemExit("netboot: %s could not be fetched: %s" % (f["url"], e))
         place_loader(piece)
-        old = os.path.join(machines_dir(), mac)
-        shutil.rmtree(old, ignore_errors=True)
-        os.replace(new, old)
+        clear(mac)
+        os.replace(new, piece_dir(mac))
         done = True
     finally:
         shutil.rmtree(new, ignore_errors=True)
@@ -492,13 +491,45 @@ def put(mac, stream, out=sys.stderr):
     print("%s (%s) waits for its reinstall" % (piece.get("name") or mac, mac), file=out, flush=True)
 
 
+def clear(mac):
+    """Its folder goes: out of the way in one step first, then file by file. In place, a request that came between the note of
+    what went and piece.json was the first one again, and got the machine's own file a second time."""
+    mac = norm_mac(mac)
+    if not os.path.isdir(piece_dir(mac)):
+        return
+    # (a name nobody has, not a folder made for it: with the disk full it goes as well)
+    aside = os.path.join(machines_dir(), ".%s.gone.%s" % (mac, os.urandom(6).hex()))
+    try:
+        os.rename(piece_dir(mac), aside)
+    except FileNotFoundError:       # (somebody else was first)
+        return
+    shutil.rmtree(aside, ignore_errors=True)
+
+
+def tidy(now):
+    """What waits no more (`now`: the MACs that do) goes with its secrets, and what a removal that was cut off left."""
+    for m in os.listdir(machines_dir()):
+        if MAC.match(m) and m not in now:
+            drop(m, "expired")
+        elif ".gone." in m:
+            shutil.rmtree(os.path.join(machines_dir(), m), ignore_errors=True)
+
+
 def drop(mac, why="dropped", detail=""):
     mac = norm_mac(mac)
     piece = read_piece(mac, now=0) or {}
     # said first, then gone: whoever sees it no longer waiting finds why (CI, 13 Dec 2026: the test read the events in
     # the moment between the two, twice in a day)
-    event(why, mac, piece.get("name", ""), detail, piece.get("id", ""))
-    shutil.rmtree(piece_dir(mac), ignore_errors=True)
+    what = (why, mac, piece.get("name", ""), detail, piece.get("id", ""))
+    try:
+        event(*what)
+    except OSError:         # (the memory is full: its folder, with its secrets, goes all the same, and makes room for the note)
+        clear(mac)
+        try:
+            event(*what)
+        except OSError as e:
+            say("%s (%s) waits no more (%s), which could not be noted: %s" % (what[2] or mac, mac, why, e))
+    clear(mac)
     tell_server()
 
 
@@ -758,9 +789,7 @@ def serve(interface="", port=8067, https_port=8443, dhcp="proxy", hosts_dir=""):
     proc, macs = None, None
     while not stop:
         now = {m: p.get("loader") or "" for m, p in waiting().items()}
-        for m in os.listdir(machines_dir()):        # past their time: their secrets go
-            if MAC.match(m) and m not in now:
-                drop(m, "expired")
+        tidy(now)
         if dhcp != "proxy" and now != macs and hosts_dir:
             os.makedirs(hosts_dir, exist_ok=True)
             p, tmp = os.path.join(hosts_dir, "kiwi-netboot"), os.path.join(hosts_dir, ".kiwi-netboot.new")
