@@ -9,6 +9,7 @@
 # every 2 s, an address that nobody gives any more kept for 12 s) and asks this drill's files whether wg0 can be read (nowg) and
 # whether iptables takes a load (norestore).
 set -u
+[ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,10p' "$0"; exit 2; }
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/tang-gate.XXXXXX)
 bad=0

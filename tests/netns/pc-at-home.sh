@@ -41,7 +41,9 @@ ends() {    # NAMESPACE WORDS [SIGNAL]: the programs there with these words in t
     local p; for p in $(ip netns pids "$1"); do case $(tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null) in *"$2"*) kill "-${3:-TERM}" "$p" 2>/dev/null ;; esac; done
 }
 # the VPN server's image has busybox; without one here, a stand-in for `busybox nc -lk -p PORT -s ADDRESS -e COMMAND...`
-if [[ $(busybox nc --help 2>&1) == *'-e PROG'* ]]; then echo "nc: busybox"
+# Debian's has -e too but takes -ll to listen again and has no -s.
+help=$(busybox nc --help 2>&1)
+if [[ $help == *'-e PROG'* && $help == *'-k'* && $help == *'-s '* ]]; then echo "nc: busybox"
 else mkdir -p "$W/bin"; PATH=$W/bin:$PATH; cat > "$W/bin/busybox" <<'P'
 #!/usr/bin/env python3
 import socket, subprocess, sys

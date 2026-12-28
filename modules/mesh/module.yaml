@@ -37,6 +37,8 @@ outputs:
 validate:
   - when: "(standby_endpoints or []) | reject('standby_endpoint') | list"
     error: "standby_endpoints takes address:WireGuard port:SSH port. Ports are 1 to 65535."
+  - when: "mesh_b and mesh_b is not ipv4"
+    error: "mesh_b must be an IPv4 range like 10.9.0.0/16."
   - when: "not config_a_present"
     error: "mesh needs its WireGuard config: `kiwi-server enroll <host>` fetches it from the master into secrets/<hostname>.conf"
   - when: "(site_port | int) < 1024 or (site_port | int) > 65535"
