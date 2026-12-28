@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.240.0 — Plain WireGuard only, ports for the VPN, safer restores
 
+- **Backups (backup 1.7.4, backup-server 1.7.1)**: a machine without a backup history of its own makes its first backup only once every backup server answers. A server that is silent no longer counts as an empty one.
+- **Restore**: a restore cut off by a power cut leaves no app unmarked on half of its data. Restore all leaves an app alone whose data here is newer than its last backup; restoring it by name works as before.
+- **Offsite copy**: a repository fetched from the copy counts only once it is complete on the disk, and a prune holds only for the repository it pruned.
+- **Restore test**: a backup server that did not answer half way is written down, and the service fails when its result cannot be written.
 - **VPN server (vpn-server 1.19.0)** runs plain WireGuard in our own image. The web page and its login are gone. Set `vpn-server.server_config` to your `wg0.conf` file or put it in `secrets/wg-easy/<name>.conf`.
 - **Mesh (mesh 0.10.4, vpn-client 1.2.2)** opens `vpn_ports` in firewalld for the VPN's addresses, so a program on the machine answers there too. Taking a port off the list removes only the rules Kiwi added.
 - **VPN server**: a linked network given by name is looked up while the VPN already runs, and again every minute until it answers, so a name that does not resolve holds up neither the VPN nor another link. In `endpoint` only an IPv6 address goes in square brackets.
