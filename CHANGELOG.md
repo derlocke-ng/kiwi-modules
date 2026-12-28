@@ -6,6 +6,7 @@
 - **VPN server**: a linked network given by name is looked up while the VPN already runs, and again every minute until it answers, so a name that does not resolve holds up neither the VPN nor another link. In `endpoint` only an IPv6 address goes in square brackets.
 - **Access rules**: a name in `dns_records` says whether it is a machine or a page, so a group that may reach a page does not reach the machine of the same name.
 - **Tor**: SOCKS is off, and said so, where a page already uses its port on the VPN.
+- **Two masters**: a phone that sends its keepalive to both in the same second is reached through the first master again after the link between them starts anew.
 
 ## 0.239.0 — Linked networks, VPN groups and the mesh cover exactly what they name
 
