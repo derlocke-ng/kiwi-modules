@@ -105,9 +105,9 @@ backup:
 validate:
   # what reaches iptables as it is written: one bad value kept the whole groups.rules from loading
   - when: "(groups or {}) is not mapping or (groups or {}).keys() | reject('whole', '[A-Za-z0-9][A-Za-z0-9_.-]*') | list or (groups or {}).values() | reject('vpn_group') | list"
-    error: "Each VPN group needs a name, an IPv4 subnet and, for reach, a list of names, ports or IPv4 ranges. Ports are 1 to 65535."
+    error: "Each VPN group needs a name, an IPv4 subnet and, for reach, a list of names, ports or IPv4 ranges. Ports are 1 to 65535, with no zero in front."
   - when: "(isolated_subnet and isolated_subnet is not ipv4) or (isolated_allow or []) is not vpn_targets"
-    error: "Check isolated_subnet and isolated_allow. Use IPv4 addresses or ranges and ports from 1 to 65535."
+    error: "Check isolated_subnet and isolated_allow. Use IPv4 addresses or ranges and ports from 1 to 65535, with no zero in front."
   - when: "federation and federation is not mapping"
     error: "federation.yaml: the linked networks are a mapping of name to partner, not a list"
   # a partner's values come from its card, from someone else: each holds its own characters and nothing
@@ -262,7 +262,7 @@ settings:
     label: Groups
     help: |
       Access rules: what each group may reach, by the VPN subnet wg-easy gives its devices. YAML: name -> {subnet, reach, peers, internet, admin}.
-      reach: what on the VPN the group may reach — all (default), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, or one of its ports (NAME:5222).
+      reach: what on the VPN the group may reach — all (default), nodes (every node), apps (the services of every app on every node and nothing else of them), a node by its name, one service of a node (cloud.papaya: its web address only), one port of a node (papaya:22), addresses or subnets. Of this master itself every group reaches the names (DNS) and ping, the Tor SOCKS port when it may use the internet, XMPP here with apps or nodes, and the admin services with admin; the rest of it only with all, its name, one of its ports (NAME:5222) or a page of it (wiki.home: its web address only, never an admin service).
       peers: may members reach other devices (default true). internet: may they leave through the exit (default true). admin: may they open the admin services (default false): the master's wg.<hostname> and pihole.<hostname>, and on every node the control page, Portainer, Pi-hole, the backup server and the cache. Without it a node refuses the group those services, whatever else it reaches there, unless one is named in reach.
       Devices outside every group reach everything, admin services as admin_from_mesh says.
     default:

@@ -70,6 +70,10 @@
 {% elif not rport and rs is holding(server_ip) %}{% set mine.whole = true %}
 {% endif %}
 {% endfor %}
+{# ... or pages of it (wiki.home): their web address, as a node's. The web server here refuses the group its other names and the
+   admin pages (reverse-proxy, own_access); with no web server here there is no page, and 80 can be Pi-hole's own #}
+{% set web = ['80', '443'] if has_reverse_proxy and (module_config.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server'
+             and reach | own_pages(dns_records, server_ip, hostname, domain) else [] %}
 
 # group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
@@ -78,7 +82,7 @@
 {# open with the switch, and Pi-hole's also as a port that the reach names (NAME:8081). By name for a group with all of this
    master too: start.sh closes them behind this chain when admin_from_mesh is off, for the clients outside every group #}
 {% for port in pages %}
-{% if not admin and (port not in mine.ports or port in ['51821', '80', '443']) %}
+{% if not admin and port not in web and (port not in mine.ports or port in ['51821', '80', '443']) %}
 -A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j DROP
 {% elif mine.whole %}
 -A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT
@@ -90,9 +94,9 @@
 {% endif %}
 {% if not mine.whole %}
 {# what of this master the group has: Tor is a way to the Internet; Jabber here is one of the apps (a group
-   with every app or every node used it before); the admin pages with the switch; the ports its reach names #}
+   with every app or every node used it before); the admin pages with the switch; the pages and ports its reach names #}
 {% set open = ([tor_port] if tor_port and internet else []) + (['5222', '5223'] if has_xmpp and ('apps' in reach or 'nodes' in reach) else [])
-              + (pages if admin else []) + mine.ports %}
+              + (pages if admin else []) + web + mine.ports %}
 # this master itself, at each of its own addresses: answers, the names (DNS) and ping{{ (', and ' ~ (open | unique | join(', '))) if open else '' }}
 -A KIWI_GROUPS_IN -s {{ subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 -A KIWI_GROUPS_IN -s {{ subnet }} -p udp --dport 53 -j ACCEPT

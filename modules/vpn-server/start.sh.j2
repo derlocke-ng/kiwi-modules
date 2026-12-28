@@ -27,7 +27,8 @@
 # table, the nft ones work — found on the first master (kiwi-server, problem 42)
 if command -v iptables-nft >/dev/null 2>&1; then iptables() { command iptables-nft "$@"; }; fi
 restore() {
-    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush; else iptables-restore --noflush; fi
+    # (the legacy one waits for the lock of another that writes, 5 s at most: without, the load failed and the Tang gate stayed closed)
+    if command -v iptables-nft-restore >/dev/null 2>&1; then iptables-nft-restore --noflush; else iptables-restore -w 5 --noflush; fi
 }
 {% if wg_easy %}
 # a peer that was cut off (kiwi-server device cut: somebody leaves) stands in wg-easy's wg0.conf until it is removed, and

@@ -142,10 +142,10 @@ def _vpn_targets(entries):
     for value in entries:
         if _ipv4(value):
             continue
-        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[0-9]{1,5})?", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(:[1-9][0-9]{0,4})?", value):    # (iptables reads 022 as octal)
             return False
         host, _, port = value.partition(":")
-        if (port and not 0 < int(port) < 65536) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
+        if (port and int(port) > 65535) or (host.count(".") == 3 and re.fullmatch("[0-9.]+", host)):
             return False
     return True
 
@@ -202,6 +202,50 @@ def also_ours(mesh, own, links):
     return [str(p) for p in sorted(parts)]
 
 
+def own_pages(reach, records, ip, hostname, domain):
+    """The pages of this master (ip, hostname) that a group's reach names without a port, each as (its full names, its word or
+    ''): wiki, wiki.home, wiki.gate, git.example.org, found as groups.rules finds a node's. What the group has of them is 80 and
+    443 (groups.rules), and there these sites alone (own_access)."""
+    machines, named, words, out = {}, {}, {}, []
+    for a, name in records:
+        if a not in machines.values():      # (an address's own machine comes first, then its pages)
+            machines[name] = a
+        named[name] = words[name.split(".")[0]] = a
+    for r in (str(x) for x in (reach if isinstance(reach, list) else [])):
+        full = r if r.endswith("." + domain) else r + "." + domain
+        word, _, of = full.partition(".")
+        plain = of == domain
+        if ":" in r or r in ("all", "nodes", "apps") or _ipv4(r) or full == hostname or \
+                (plain and word in {n.split(".")[0] for n in machines}):
+            continue
+        known = named.get(full) or named.get(r)
+        if (known or (words.get(word) if plain else machines.get(of))) == ip:
+            out.append(((full, r), "" if known and plain else word if plain or of == hostname else ""))
+    return out
+
+
+def own_access(access, vpn, servers, records, ip, hostname, domain):
+    """reverse-proxy's `access` on a master, as kiwi-server gives a node's: a group without the admin switch whose reach names
+    pages here (own_pages) is refused every other site, and an admin page whatever its reach names. vpn: the VPN server's settings."""
+    groups = [g for g in (vpn.get("groups") or {}).values() if isinstance(g, dict)] if isinstance(vpn.get("groups"), dict) else []
+    if vpn.get("isolated_subnet"):
+        groups.append({"subnet": vpn["isolated_subnet"], "reach": vpn.get("isolated_allow") or []})
+    pages = {str(g.get("subnet")): own_pages(g.get("reach"), records, ip, hostname, domain) for g in groups if not g.get("admin")}
+    pages = {net: has for net, has in pages.items() if has}
+    if not pages:
+        return access
+    sites, names = {}, {}
+    for s in servers:                       # (a site's second name goes by its first one's rule)
+        sites.setdefault(s.get("same_as") or s["server_name"], []).append(s)
+    was = access or {}
+    for site, blocks in sites.items():
+        both = [s["server_name"] for s in blocks]
+        names[site] = sorted({net for net, has in pages.items() if any(s.get("admin") for s in blocks) or not any(
+            n in full or (word and n.split(".")[0] == word) for full, word in has for n in both)}
+            | set((was.get("names") or {}).get(site, was.get("others") or [])))
+    return dict(was, names=dict(was.get("names") or {}, **names), others=sorted(set(pages) | set(was.get("others") or [])))
+
+
 def _jinja():
     """The one environment every render uses: its settings never change, so its compiled
     templates can be kept (_COMPILED)."""
@@ -219,6 +263,7 @@ def _jinja():
     env.filters["names_address"] = names_address
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["also_ours"] = also_ours
+    env.filters.update(own_pages=own_pages, own_access=own_access)
     env.filters["network"] = lambda value: str(ipaddress.ip_network(str(value), strict=False))
     # `x is match(pattern)`: for a module's validate: rules on names
     env.tests["match"] = lambda value, pattern: re.match(pattern, str(value)) is not None

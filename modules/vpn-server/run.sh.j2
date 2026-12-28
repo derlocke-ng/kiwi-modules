@@ -110,8 +110,8 @@ while :; do
   now=$(look) || continue
   if [ "$now" = "$have" ]; then next; drop; continue; fi
   # with a change, never the file that still has a cut peer, nor one that did not come out whole (an empty one would take
-  # every peer off): wg0 keeps the peers it has then
-  if from=$(to_load) && stripped=$(wg-quick strip "$from") && [[ $stripped == *"PrivateKey = "* ]] \
+  # every peer off; the key is there however it is spaced, as wg reads it): wg0 keeps the peers it has then
+  if from=$(to_load) && stripped=$(wg-quick strip "$from") && grep -qE '^[[:blank:]]*PrivateKey[[:blank:]]*=[[:blank:]]*[^[:blank:]]' <<< "$stripped" \
      && wg syncconf wg0 <(printf '%s\n' "$stripped"); then
     drop
     have=$now

@@ -3002,7 +3002,7 @@ trap 'test_clean' EXIT
         self.assertEqual(read(out, "km-vpn-server/wg0.conf"), conf)
         run = read(out, "km-vpn-server/run.sh")
         self.assertIn('wg-quick up "$from"', run)
-        self.assertIn('if from=$(to_load) && stripped=$(wg-quick strip "$from") && [[ $stripped == *"PrivateKey = "* ]] \\\n'
+        self.assertIn('if from=$(to_load) && stripped=$(wg-quick strip "$from") && grep -qE \'^[[:blank:]]*PrivateKey[[:blank:]]*=[[:blank:]]*[^[:blank:]]\' <<< "$stripped" \\\n'
                       '     && wg syncconf wg0 <(printf \'%s\\n\' "$stripped"); then', run)
         compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
         self.assertEqual((compose["entrypoint"], compose["command"]), ("/bin/bash", ["/etc/wireguard/run.sh"]))
@@ -10335,6 +10335,84 @@ class TestGroupRepairs(unittest.TestCase):
         self.assertNotIn("-s 10.10.0.0/16 -d 10.8.0.25 -j ACCEPT", start)
         self.assertNotIn("# share ", start)
 
+    def test_a_page_of_this_master_is_its_web_address_and_no_admin_page(self):
+        """A group that names a page of the master gets 80 and 443 there, and the web server gives it that page alone: what a
+        page of a node is. The admin pages stay closed without the switch, named or not (the reviews of 28 Dec 2026)."""
+        records = RECORDS[2:] + [["10.8.0.1", n] for n in ("hub1.home", "hub.hub1.home", "relay.hub1.home", "wg.hub1.home")]
+        data = json.loads(json.dumps(MACHINES["hub1"]))
+        data["dns_records"] = records
+        page = lambda n, reach, **g: ("k%d" % n, dict({"subnet": "10.8.%d.0/24" % n, "reach": reach}, **g))      # noqa: E731
+        data["master"]["vpn-server"].update(isolated_subnet="10.8.12.0/24", isolated_allow=["relay.hub1"], groups=dict((
+            page(1, ["hub.hub1"]), page(2, ["hub"]), page(3, ["hub.hub1.home", "relay.hub1", "cloud.sh3"]), page(4, ["wg.hub1"]),
+            page(5, ["nodes", "apps"]), page(6, ["all"]), page(7, ["hub1", "hub.hub1"]), page(8, ["hub.hub1"], admin=True),
+            page(9, ["hub1:443", "hub.hub1:22"]), page(10, ["cloud", "cloud.sh3"]))))
+        f, out = self.files("own-page", data)
+        nginx = read(out, "km-nginx/nginx.conf")
+        site = {b.split(";", 1)[0]: b.split("\n    server {", 1)[0] for b in nginx.split("\n        server_name ")[1:]}
+        reaches = {}
+        for n in list(range(1, 11)) + [12]:
+            said = [re.sub(r".*--dport (\d+) -j (\w+)$", r"\1 \2", x) for x in f["groups.rules"].splitlines()
+                    if x.startswith("-A KIWI_GROUPS_IN -s 10.8.%d.0/24 -p tcp " % n)]
+            web = {p: next((x.split()[1] for x in said if x.split()[0] == p), None) for p in ("80", "443", "51821", "8081")}
+            self.assertEqual({web["51821"], web["8081"]}, {"ACCEPT" if n == 8 else "DROP"}, n)
+            self.assertEqual(web["80"], web["443"], n)
+            reaches[n] = [web["443"]] + [w for w in ("hub", "relay", "wg") if "deny 10.8.%d.0/24;" % n not in site[w + ".hub1.home"]]
+        every = ["hub", "relay", "wg"]          # (no line of its own: closed at the port, or the admin switch)
+        self.assertEqual(reaches, {1: ["ACCEPT", "hub"], 2: ["ACCEPT", "hub"], 3: ["ACCEPT", "hub", "relay"], 4: ["ACCEPT"], 7: ["ACCEPT", "hub"],
+                                   12: ["ACCEPT", "relay"], 8: ["ACCEPT"] + every, **{n: ["DROP"] + every for n in (5, 6, 9, 10)}})
+        # what the group had on main besides: not all of the master
+        self.assertIn("-A KIWI_GROUPS_IN -s 10.8.1.0/24 -j DROP", f["groups.rules"])
+        self.assertNotIn("-A KIWI_GROUPS_IN -s 10.8.7.0/24 -j DROP", f["groups.rules"])
+        # with no web server at the VPN address there is no page: 80 could be Pi-hole's own
+        data["master"]["reverse-proxy"]["network_mode"] = ""
+        f, out = self.files("own-page-apart", data)
+        self.assertEqual({x.split()[3] for x in f["groups.rules"].splitlines() if x.startswith("-A KIWI_GROUPS_IN") and x.endswith("--dport 80 -j ACCEPT")},
+                         {"10.8.8.0/24"})
+        self.assertNotIn("deny 10.8.1.0/24;", read(out, "km-nginx/nginx.conf"))
+
+    def test_a_page_of_this_master_is_found_as_a_nodes_page_is(self):
+        records = RECORDS + [["10.8.0.1", "wiki.home"], ["10.8.0.1", "git.example.org"], ["10.8.0.25", "paste.home"], ["10.8.0.1", "min.gate.home"]]
+        at = lambda *reach: modules.own_pages(list(reach), records, "10.8.0.1", "gate.home", "home")        # noqa: E731
+        self.assertEqual(at("wiki"), [(("wiki.home", "wiki"), "")])
+        self.assertEqual(at("wiki.home"), [(("wiki.home", "wiki.home"), "")])
+        self.assertEqual(at("wiki.gate"), [(("wiki.gate.home", "wiki.gate"), "wiki")])          # by its machine
+        self.assertEqual(at("git.example.org"), [(("git.example.org.home", "git.example.org"), "")])
+        self.assertEqual(at("pihole.gate.home"), [(("pihole.gate.home", "pihole.gate.home"), "pihole")])
+        self.assertEqual(at("gate", "gate.home", "all", "nodes", "apps", "wiki:22", "10.8.0.1", "paste", "paste.gate2", "nowhere",
+                            "min", "min.home", "cloud.sh3", "wiki.sh3", "sh3"), [])     # (min is a machine, never the page min.gate)
+        # a second name of the site goes with the first, an admin page never; what kiwi-server says stays
+        sites = [{"server_name": "wiki.example.org"}, {"server_name": "wiki.gate.home", "same_as": "wiki.example.org"},
+                 {"server_name": "wg.gate.home", "admin": True}]
+        vpn = {"groups": {"kids": {"subnet": "10.8.6.0/24", "reach": ["wiki.gate", "wg.gate"]}, "old": {"subnet": "10.8.7.0/24", "reach": None}}}
+        self.assertEqual(modules.own_access({"admin": ["10.8.6.0/24"], "others": ["10.8.9.0/24"]}, vpn, sites, records, "10.8.0.1", "gate.home", "home"),
+                         {"admin": ["10.8.6.0/24"], "others": ["10.8.6.0/24", "10.8.9.0/24"],
+                          "names": {"wiki.example.org": ["10.8.9.0/24"], "wg.gate.home": ["10.8.6.0/24", "10.8.9.0/24"]}})
+        for odd in ({}, {"groups": []}, {"groups": {"kids": None}}, {"groups": {"kids": {"reach": "wiki"}}}):     # (its sentence says so later)
+            self.assertEqual(modules.own_access({"admin": []}, odd, sites, records, "10.8.0.1", "gate.home", "home"), {"admin": []})
+
+    def test_a_port_with_a_zero_in_front_is_refused(self):
+        """iptables reads it as octal: sh3:022 opened port 18 (the review of 28 Dec 2026)."""
+        for i, port in enumerate(("022", "080", "0", "00022", "65536")):
+            for n, vs in enumerate(({"groups": {"kids": {"subnet": "10.8.6.0/24", "reach": ["sh3:" + port]}}},
+                                    {"federation": {"there": dict(self.PARTNER, share=["sh3:" + port])}},
+                                    {"isolated_subnet": "10.8.6.0/24", "isolated_allow": ["sh3:" + port]})):
+                self.assertTrue(self.refused("zero%d%d" % (i, n), self.gate(**vs))[0], (port, vs))
+        for port in ("1", "22", "65535"):
+            self.assertIn("--dport %s -j ACCEPT" % port, self.files("port" + port, self.gate(groups={"kids": {"subnet": "10.8.6.0/24", "reach": ["sh3:" + port]}}))[0]["groups.rules"])
+
+    def test_a_load_waits_for_the_lock_of_another_that_writes(self):
+        """The legacy iptables has one lock for everybody: a load that met the groups' rules' one failed, and the Tang gate stayed
+        closed for 30 s. The nft one has no lock and takes no such option in every version."""
+        start = self.files("lock", self.gate())[0]["start.sh"]
+        body = re.search(r"(?ms)^restore\(\) \{.*?^\}$", start).group(0)
+        for name, want in (("iptables-restore", "-w 5 --noflush"), ("iptables-nft-restore", "--noflush")):
+            d = tempfile.mkdtemp(dir=self.tmp)
+            with open(os.path.join(d, name), "w") as f:
+                f.write("#!/bin/sh\necho \"$@\"\n")
+            os.chmod(os.path.join(d, name), 0o755)
+            r = subprocess.run(["/bin/sh", "-c", body + "\nrestore"], capture_output=True, text=True, env={"PATH": d})
+            self.assertEqual(r.stdout.strip(), want, r.stderr)
+
     def gate_run(self, steps, begin="limit=''; if", before=""):
         """The Tang servers' gate of a rendered start.sh with a kernel of files: chain (what KIWI_RELAY lets through), uptime,
         wg0 (wg's answer; not there: it cannot be read), NAME (its addresses), refuse (every load is refused). begin: where in
@@ -10510,6 +10588,14 @@ class TestGroupRepairs(unittest.TestCase):
             r = subprocess.run(["bash", "-uc", "conf=%s/conf; cut=%s/cut; ready=%s/ready\n%s%s" % (d, d, d, fake, fns) +
                                 cond + "\n echo LOADED\nelse\n echo KEPT\nfi"], capture_output=True, text=True)
             self.assertEqual(r.stdout.splitlines(), (["wg syncconf"] if want == "LOADED" else []) + [want], (strip, r.stderr))
+        # however the key is spaced, as wg reads it; none, or one in a remark, is no whole file
+        for line, want in (("PrivateKey=P=", "LOADED"), ("PrivateKey  =\tP=", "LOADED"), ("  PrivateKey =P=", "LOADED"), ("PrivateKey =", "KEPT"),
+                           ("# PrivateKey = P=", "KEPT")):
+            with open(os.path.join(d, "conf"), "w") as f:
+                f.write("[Interface]\n%s\nListenPort = 51820\n\n# pc (11-aa)\n[Peer]\nPublicKey = PC=\n" % line)
+            r = subprocess.run(["bash", "-uc", "conf=%s/conf; cut=%s/cut; ready=%s/ready\n%s%s" % (d, d, d, 'wg() { :; }\nwg-quick() { cat "$2"; }\n', fns) +
+                                cond + "\n echo LOADED\nelse\n echo KEPT\nfi"], capture_output=True, text=True)
+            self.assertEqual(r.stdout.split(), [want], (line, r.stderr))
 
     def test_wg_easy_takes_off_a_cut_peer_by_its_id_as_written(self):
         start = read(self.render("cut-id", self.gate()), "km-vpn-server/start.sh")
