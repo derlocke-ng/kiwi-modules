@@ -36,6 +36,7 @@
 # when it is whole, and the nightly copy waits while one comes back (the same lock).
 set -u
 export LC_ALL=C                         # (one order for sort and comm)
+# (`sort > FILE`, never `sort -o FILE`: Ubuntu 26.04's sort leaves an old FILE as it is when nothing comes in, and says 0)
 dir={{ docker_dir }}/{{ container_prefix }}-backup-server
 data={{ data_path }}; data=${data%/}
 rt={{ runtime }}
@@ -217,7 +218,7 @@ permission() { # NAME: the repository fewer is said of. What it holds goes into 
     local config
     # The word covers the packs too. Their names are their sums. Locks come and go during a backup.
     find "$data/$1" -type f ! -path "$data/$1/locks/*" -printf '%P %s\n' > "$run/files" || return 1
-    sort -o "$run/files" "$run/files" && config=$(config_here "$1") && echo "$config"
+    sort "$run/files" > "$run/sorted" && mv "$run/sorted" "$run/files" && config=$(config_here "$1") && echo "$config"
 }
 config_here() { local sum; sum=$(sha256sum < "$data/$1/config") && echo "${sum%% *}"; } # NAME
 
@@ -658,7 +659,7 @@ copy_to() { # copy|sync [ARGUMENT...]: this store to the copy
 # be a link to its disk (find lists nothing below a link otherwise, while the copy's container follows it)
 whole_list() {
     find -H "$data" -mindepth 2 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%P\n' > "$1.raw" &&
-        sort -o "$1" "$1.raw" && rm -f "$1.raw"
+        sort "$1.raw" > "$1" && rm -f "$1.raw"
 }
 whole_list "$run/all" || { echo "this store could not be listed whole (its disk?): nothing goes there tonight"; exit 1; }
 grep -E '^[^/]+/(index|snapshots)/' "$run/all" > "$run/listed"; (( $? <= 1 )) || exit 1
@@ -693,10 +694,10 @@ gone_there() {
         echo "what was pruned here goes into .gone at the other place from the next night on (it lists this store now)"
         gone_done=yes; return 0
     fi
-    whole_list "$run/now" && sort -mu -o "$run/keep" "$run/all" "$run/now" || { echo "this store could not be listed whole: nothing deleted there"; return 1; }
+    whole_list "$run/now" && sort -mu "$run/all" "$run/now" > "$run/keep" || { echo "this store could not be listed whole: nothing deleted there"; return 1; }
     # All three lists before the first file moves: a missing pack needs its snapshots and indexes there
     for what in snapshots index rest; do
-        rules "$what" && rclone lsf -R --files-only kiwi: --filter-from /kiwi/rules > "$run/there.raw" && sort -o "$run/there" "$run/there.raw" || return 1
+        rules "$what" && rclone lsf -R --files-only kiwi: --filter-from /kiwi/rules > "$run/there.raw" && sort "$run/there.raw" > "$run/there" || return 1
         comm -23 "$run/there" "$run/keep" | comm -12 - "$dir/offsite-listed" | grep -vE '^[^/]+/(config|keys/.*)$' > "$run/gone.$what"
         ps=("${PIPESTATUS[@]}")
         (( ps[0] == 0 && ps[1] == 0 && ps[2] <= 1 )) || return 1
@@ -745,7 +746,7 @@ gone_done='' held=''
 listed_whole() {
     local new=$dir/offsite-listed.$$ last=()
     [[ -n $gone_done || ! -s $dir/offsite-listed ]] || last=("$dir/offsite-listed")
-    whole_list "$run/end" && sort -mu -o "$new" "$run/all" "$run/end" "${last[@]}" <(echo '# checked') && sync "$new" && mv "$new" "$dir/offsite-listed" ||
+    whole_list "$run/end" && sort -mu "$run/all" "$run/end" "${last[@]}" <(echo '# checked') > "$new" && sync "$new" && mv "$new" "$dir/offsite-listed" ||
         { rm -f "$new"; echo "this store's list could not be kept for the next night"; }
 }
 purge_gone() { # what was deleted here more than $keep days ago, at the place
