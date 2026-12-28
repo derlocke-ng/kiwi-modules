@@ -125,6 +125,8 @@ while IFS='|' read -r who proto port what; do
         master)    row open a 10.8.0.1 $M "$proto" "$port" "$what"
                    for x in "a 10.8.0.9" "b 10.8.0.10" "s 10.8.0.7"; do row closed ${x} $M "$proto" "$port" "$what"; done ;;
         nobody)    for x in "a 10.8.0.1" "a 10.8.0.9" "b 10.8.0.10" "s 10.8.0.7"; do row closed ${x} $M "$proto" "$port" "$what"; done ;;
+        site)      row open s 10.8.0.7 $M "$proto" "$port" "$what"      # (on kiwi-mesh-site, where a PC at home asks too)
+                   for x in "a 10.8.0.1" "a 10.8.0.9" "b 10.8.0.10"; do row closed ${x} $M "$proto" "$port" "$what"; done ;;
     esac
 done <<ROWS
 everybody|tcp|443|the control page, the agents' reports, the apps' sites, the status page's looks, the backups' server, the image cache
@@ -144,14 +146,14 @@ nobody|tcp|8099|a program of the machine
 nobody|udp|8098|a program of the machine
 nobody|tcp|3142|the package cache, for its LAN
 nobody|udp|69|netboot, for its LAN
-nobody|udp|53|a gateway's DNS server, for its LAN
+site|udp|53|a gateway's DNS server, for its LAN and the site's PCs
 nobody|tcp|5432|a container's own port
 ROWS
 row open a 10.8.0.9 $M tcp 443 "after all that"
 for x in a b s; do if ip netns exec $x ping -c 1 -W 1 $M >/dev/null; then ok "ping through $x"; else bad "no ping through $x"; fi; done
 if ip netns exec s ping -6 -c 1 -W 1 -s 1232 -M "do" -I e0 fe80::a08:5 >/dev/null; then ok "a neighbour's check, over IPv6"; else bad "a neighbour's check gets no answer"; fi
 row closed s fe80::a08:7%e0 fe80::a08:5%e0 tcp 8099 "over IPv6 a program of the machine"
-row open s fe80::a08:7%e0 fe80::a08:5%e0 tcp 7500 "over IPv6 the Tang server"
+row closed s fe80::a08:7%e0 fe80::a08:5%e0 tcp 7500 "over IPv6 the Tang server (the ports on the VPN are IPv4; the check is ping)"
 echo "--- past the machine"
 row closed a 10.8.0.9 192.168.7.20 tcp 443 "a computer on its LAN"
 row closed a 10.8.0.9 "$sftp" tcp 5432 "a container, at its own address"
