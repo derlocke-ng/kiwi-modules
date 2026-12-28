@@ -2188,12 +2188,15 @@ esac
         self.assertEqual(restore(day1 + day2[:1], day2)[0], ["put frozen b.home f2", "put bulk b.home b2", "rc=0"])    # another server has it whole
         self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 01:00 UTC' cloud")[0], first)
         self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 03:00:00 UTC' cloud")[0], first)      # it had not ended then
-        got, said = restore(day1[:1])
-        self.assertEqual(got, ["rc=1"])
+        got, said = restore(day1[:1])                               # no whole run at all: better than nothing, and said
+        self.assertEqual(got, ["put frozen a.home f1", "rc=0"])
         self.assertIn("holds both its database and its files", said)
-        for args in ("cloud", "--after 1700000000 cloud"):
-            self.assertEqual(restore(day1[:1] + day2[1:], args=args)[0], ["rc=1"])
-            self.assertEqual(restore(day1[:1], day1[1:], args=args)[0], ["rc=1"])
+        got, said = restore(day1[:1] + day2[1:])
+        self.assertEqual(got, ["put frozen a.home f1", "put bulk a.home b2", "rc=0"])
+        self.assertIn("not fit together", said)
+        args = "--after 1700000000 cloud"                           # a move never takes two halves
+        self.assertEqual(restore(day1[:1] + day2[1:], args=args)[0], ["rc=1"])
+        self.assertEqual(restore(day1[:1], day1[1:], args=args)[0], ["rc=1"])
         # a move: the backup made after the app stopped, and no other; by the clock of the machine that made it
         stopped = calendar.timegm((2026, 12, 2, 2, 59, 0))
         self.assertEqual(restore(day1 + day2, args="--after %d cloud" % stopped)[0], second)

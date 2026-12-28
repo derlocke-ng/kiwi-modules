@@ -386,7 +386,7 @@ ANY=''      # yes: also what is stored of runs that did not go through (HOST.pen
 AFTER=0     # (restore --after: what was made before this moment, in nanoseconds, does not count)
 listed() { # MODULE KIND: its snapshots on $TARGET, "NANOSECONDS SHORT-ID" a line. 2: the server did not answer
     local json t id e hosts=(--host "$REPO_HOST")
-    [[ -z $ANY ]] || hosts+=(--host "$REPO_HOST.pending")
+    [[ -z ${ANY:-} ]] || hosts+=(--host "$REPO_HOST.pending")
     json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots "${hosts[@]}" --tag "$1,$2" --json)
     case $? in 0) ;; 10) return 0 ;; *) return 2 ;; esac     # (10: restic's "there is no repository")
     while read -r t id; do
@@ -863,6 +863,7 @@ restore() { # [--at TIME] MODULE...
                 echo "backup: $m: the backup made after it stopped is not there, or not all of it: nothing was restored" >&2
                 return 1
             fi
+            echo "backup: $m: no run from $when or before holds both its database and its files: the newest of each is taken" >&2
         fi
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && list=${FROZEN[$m]} || list=${BULK[$m]}
