@@ -280,7 +280,7 @@ settings:
   - key: history_days
     type: int
     label: History (days)
-    help: "Older messages are deleted once a day, in chats and rooms. 0: they stay until the account or the room goes."
+    help: "Older messages are deleted once a day, also ones not yet delivered. 0: they stay until the account or the room goes."
     default: 0
   - key: onion
     type: object

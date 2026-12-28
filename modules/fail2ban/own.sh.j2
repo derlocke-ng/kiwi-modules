@@ -22,7 +22,7 @@ ask() { $rt exec {{ container_prefix }}-vpn-client wget -q -T 10 -O - http://{{ 
 {% else %}
 ask() { curl -fsS --noproxy '*' -m 10 http://{{ module_config['reverse-proxy'].via }}/.well-known/kiwi-own; }
 {% endif %}
-now=$(ask 2>/dev/null | tr -s ' \t\r' '\n' | grep -E '^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^[0-9a-f]{0,4}:[0-9a-f:]*:[0-9a-f.:]*$' | tr '\n' ' ')
+now=$(ask 2>/dev/null | tr -s ' \t\r' '\n' | grep -E '^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^[0-9a-f:]*::[0-9a-f:.]*$' | tr '\n' ' ')
 # no addresses from the master: those it told last stay, and are told to a fail2ban that started anew. The log says it
 # once, and once when they are there again
 said=/run/kiwi-fail2ban-own.none
@@ -41,7 +41,9 @@ now="$now@$($rt inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ contai
 # one call into the container: every jail, every address, never banned and let out
 printf '%s\n' "${now%@*}" | $rt exec -i {{ container_prefix }}-fail2ban sh -c '
     read -r ips
-    for j in $(fail2ban-client status | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " "); do
+    jails=$(fail2ban-client status | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " ")
+    [ -n "$jails" ] || exit 1               # (it starts and has none yet: told in a minute, not remembered as told)
+    for j in $jails; do
         for ip in $ips; do
             fail2ban-client set "$j" addignoreip "$ip" >/dev/null 2>&1
             fail2ban-client set "$j" unbanip "$ip" >/dev/null 2>&1

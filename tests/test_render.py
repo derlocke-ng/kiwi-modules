@@ -3532,7 +3532,7 @@ trap 'test_clean' EXIT
             self.assertEqual((r.returncode, r.stderr), (0, ""))
             return read(t, "told").split(), r.stdout
         # a page that is no list names nobody; the log says it once
-        told, log = run("<html><head><title>301 Moved</title></head> added 1.27 face </html>")
+        told, log = run("<html><head><title>301 Moved</title></head> added 1.27 face 12:34:56 a:b:c </html>")
         self.assertEqual((told, log.count("did not name")), ([], 1))
         self.assertIn("wrong logins can ban them", log)
         self.assertEqual(run(""), ([], ""))
@@ -3548,6 +3548,21 @@ trap 'test_clean' EXIT
         self.assertIn("stay on the never-ban list", log)
         self.assertEqual(run("", started="2"), ([], ""))
         self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own"})
+        # a fail2ban that starts has no jails yet: not remembered as told, so the next minute tells it
+        for tool, body in (("runtime", 'case $1 in inspect) cat $T/started;; exec) shift 3; exec "$@";; esac'),
+                           ("fail2ban-client", '[ "$1" != status ] || { [ ! -e $T/up ] || echo "`- Jail list:   sshd, nginx"; exit 0; }; echo "$*" >> $T/told')):
+            with open(os.path.join(t, "bin", tool), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % body.replace("`- ", "- "))
+            os.chmod(os.path.join(t, "bin", tool), 0o755)
+        before = read(t, "state")
+        with self.assertRaisesRegex(AssertionError, "1, ''"):
+            run("", started="3")
+        self.assertEqual(read(t, "state"), before)
+        with open(os.path.join(t, "up"), "w"):
+            pass
+        told, _log = run("", started="3")
+        self.assertEqual(" ".join(told).count("addignoreip 203.0.113.7"), 2)
+        self.assertEqual(run("", started="3"), ([], ""))
 
     def test_a_node_beside_another_vpns_client_asks_over_the_mesh(self):
         n = self._public_mesh_node("own-both")
@@ -8284,6 +8299,8 @@ exec 3>&1
         self.assertEqual(run("90"), ["sleep 60"] + both + ["sleep 86400"] + both + ["sleep 86400"])
         self.assertEqual(run("0"), [])
         self.assertEqual(run(""), [])
+        for no_number in ("00", "0x5", "-1", "9 0"):
+            self.assertEqual(run(no_number), [], no_number)
         self.assertEqual(len([x for x in run("90", FAIL="1") if x.startswith("say messages older than 90 days were not deleted")]), 4)
         with self.assertRaisesRegex(AssertionError, "1 != 0"):
             self.render("xmpp-days-bad", self.xmpp_master(history_days=-1))

@@ -102,7 +102,7 @@ old_messages() {
         sleep 86400
     done
 }
-case ${KIWI_HISTORY_DAYS:-0} in 0 | *[!0-9]*) ;; *) old_messages "$KIWI_HISTORY_DAYS" & ;; esac
+case ${KIWI_HISTORY_DAYS:-0} in 0* | *[!0-9]*) ;; *) old_messages "$KIWI_HISTORY_DAYS" & ;; esac
 
 # a new certificate: taken over and loaded without a restart. Within a minute during the first
 # hour (a public name starts on the fleet's certificate until Let's Encrypt's is there), within
