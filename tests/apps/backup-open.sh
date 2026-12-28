@@ -40,13 +40,20 @@ for x in sys.stdin:
 is "ls: the folder itself, then what is right in it" "dir |file /-dash \"q' \$(id) <b>.txt|dir /Photos|file /empty|file /large.bin|symlink /link" "$(open ls lime.home "$full" "$D/alex/files" | names "$D/alex/files" | paste -sd'|')"
 is "ls: a folder that is not there says nothing" "" "$(open ls lime.home "$full" "$D/nobody" | names "$D")"
 is "ls: nothing behind a link" "" "$(open ls lime.home "$full" "$D/alex/files/link/x" | names "$D")"
-is "tree: down to the last file" 4 "$(open tree lime.home "$full" "$D/alex/files/Photos" | names "$D" | wc -l)"
-is "file" "hi" "$(open file lime.home "$full" "$D/alex/files/Photos/sun set.jpg")"
-is "file: a name of quotes, a dollar and a dash" "q" "$(open file lime.home "$full" "$D/alex/files/-dash \"q' \$(id) <b>.txt")"
-is "file: an empty one" "0 0" "$(open file lime.home "$full" "$D/alex/files/empty" | wc -c) ${PIPESTATUS[0]}"
-open zip lime.home "$full" "$D/alex/files/Photos" > "$tmp/z.zip"
-is "zip: names from the folder on" "Norway/ Norway/fjord.jpg sun set.jpg" "$(python3 -c 'import zipfile,sys; print(*sorted(zipfile.ZipFile(sys.argv[1]).namelist()))' "$tmp/z.zip")"
-is "a large file whole" "$(sha256sum < "$src/alex/files/large.bin")" "$(open file lime.home "$full" "$D/alex/files/large.bin" | sha256sum)"
+several() { local m=$1 p; shift; { printf '%s\0%s\0' lime.home "$full"; for p; do printf '%s\0' "$p"; done; printf '\0%s\n' "$pw"; } | bash "$tmp/open.sh" "$m"; }
+one() { several data "f$1" | head -c -15; }           # (a file alone, without the line after it)
+is "tree: down to the last file" 4 "$(several tree "$D/alex/files/Photos" | names "$D" | wc -l)"
+is "tree: a file and a folder, in the backup's order" "dir /Photos|dir /Photos/Norway|file /Photos/Norway/fjord.jpg|file /Photos/sun set.jpg|file /empty" "$(several tree "$D/alex/files/empty" "$D/alex/files/Photos" | names "$D/alex/files" | paste -sd'|')"
+is "file" "hi" "$(one "$D/alex/files/Photos/sun set.jpg")"
+is "file: a name of quotes, a dollar and a dash" "q" "$(one "$D/alex/files/-dash \"q' \$(id) <b>.txt")"
+is "file: an empty one" "0" "$(one "$D/alex/files/empty" | wc -c)"
+several data "f$D/alex/files/Photos/sun set.jpg" "d$D/alex/files/Photos" "f$D/alex/files/empty" > "$tmp/three"
+is "a file, a folder as a tar, an empty file: each with its line" "hi|True|Norway,Norway/fjord.jpg,sun set.jpg" "$(python3 -c '
+import io, sys, tarfile
+a, b, *c = open(sys.argv[1], "rb").read().split(b"\nkiwi-part-end\n")
+print(a.decode().strip(), c == [b"", b""], ",".join(sorted(m.name.strip("/") for m in tarfile.open(fileobj=io.BytesIO(b)) if m.name.strip("/"))), sep="|")' "$tmp/three")"
+is "a path that is not there ends it: what came before, and no line after it" "hi 1" "$(several data "f$D/alex/files/Photos/sun set.jpg" "f$D/nobody" "f$D/alex/files/empty" 2>/dev/null | python3 -c 'import sys; x = sys.stdin.read(); print(x.split()[0], x.count("kiwi-part-end"))')"
+is "a large file whole" "$(sha256sum < "$src/alex/files/large.bin")" "$(one "$D/alex/files/large.bin" | sha256sum)"
 code() { "$@" >/dev/null 2>&1; echo $?; }
 is "another backup's ID" 1 "$(code open ls lime.home "${full//[0-9]/0}" "$D")"
 is "the wrong password: restic's own number" 12 "$(pw=no code open snapshots lime.home '' '')"
@@ -54,7 +61,7 @@ is "another machine: no repository" 10 "$(code open snapshots pear.home '' '')"
 is "its locks are gone after all of it" 0 "$(find "$tmp/data/lime.home/locks" -type f | wc -l)"
 # the password: nowhere but in the pipe (looked for by a file: grep's own argument would be found)
 printf '%s\n' "$pw" > "$tmp/pw"
-(open file lime.home "$full" "$D/alex/files/large.bin" | { head -c 1000 >/dev/null; sleep 4; }) & sleep 2.5
+(several data "f$D/alex/files/empty" "f$D/alex/files/large.bin" | { head -c 1000 >/dev/null; sleep 4; }) & sleep 2.5
 is "a lock while it reads" 1 "$(find "$tmp/data/lime.home/locks" -type f | wc -l)"
 is "the password is in no argument and no environment" "" "$(cat /proc/[0-9]*/cmdline /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | grep -F -f "$tmp/pw")"
 is "nor in the container's description" "" "$("$rt" ps -aq --filter name=drill-backup-open | xargs -r "$rt" inspect 2>/dev/null | grep -F -f "$tmp/pw")"

@@ -23,6 +23,13 @@ open(F + "/log", "a").write(json.dumps(said) + "\n")
 if a[0] == "image": sys.exit(1 if os.path.exists(F + "/no-image") else 0)
 if a[0] == "run": sys.stdout.write("what restic says\n"); sys.stderr.write("its error\n"); sys.exit(int(open(F + "/rc").read()) if os.path.exists(F + "/rc") else 0)
 '''
+RESTIC = r'''#!/usr/bin/env -S python3 -IS
+import json, os, sys
+a = sys.argv[1:]
+open(os.path.dirname(os.path.abspath(__file__)) + "/each", "a").write(json.dumps([a, sys.stdin.read(), sorted(os.environ)]) + "\n")
+if a[-1].endswith("/broken"): sys.stdout.write("hal"); sys.exit(1)
+sys.stdout.write("<%s>" % a[-1])
+'''
 ID = "6e3d189cecfeb2819e987910dddcc56d396938c23eefc45b20989f81a590ffc6"
 P = "/source/home/user/docker/knnc-data/alex/files"
 
@@ -65,13 +72,14 @@ class TestBackupOpen(unittest.TestCase):
     def test_what_restic_is_asked_in_each_mode(self):
         """After the image: the repository read-only but for its locks, no network, no log, nothing pulled; the path as one
         argument after --, and the password on standard input alone."""
-        want = {"snapshots": ["snapshots", "--json", "--host", "lime.home"], "ls": ["ls", "--json", "--", ID, P + "/it's \"$(id)\" -x"],
-                "tree": ["ls", "--json", "--recursive", "--", ID, P + "/it's \"$(id)\" -x"], "file": ["dump", "--", ID, P + "/it's \"$(id)\" -x"],
-                "zip": ["dump", "--archive", "zip", "--", ID + ":" + P + "/it's \"$(id)\" -x", "/"]}
+        odd = P + "/it's \"$(id)\" -x"
+        want = {"snapshots": ["snapshots", "--json", "--host", "lime.home"], "ls": ["ls", "--json", "--", ID, odd],
+                "tree": ["ls", "--json", "--recursive", "--", ID, odd, P + "/b"]}
+        paths = {"ls": odd, "tree": odd + "\0" + P + "/b\0"}
         for mode, args in want.items():
             shutil.rmtree(os.path.join(os.path.dirname(self.rt), "log"), True)
             before = len(self.ran())
-            r = self.open(mode, ident="" if mode == "snapshots" else ID, path="" if mode == "snapshots" else P + "/it's \"$(id)\" -x")
+            r = self.open(mode, ident="" if mode == "snapshots" else ID, path=paths.get(mode, ""))
             self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"what restic says\n", b"its error\n"), mode)
             calls = self.ran()[before:]
             run = next(c for c in calls if c["args"][0] == "run")
@@ -88,6 +96,38 @@ class TestBackupOpen(unittest.TestCase):
             # (however it ends, the container ends by its name)
             name = opts[opts.index("--name") + 1]
             self.assertEqual([c["args"] for c in calls[-2:]], [["stop", "-t", "10", name], ["rm", "-f", name]])
+
+    def test_the_bytes_of_several_paths_in_one_container(self):
+        """data: the shell in the container runs restic once a path, the password on the standard input of each; a line after each
+        path that was read to its end, and nothing more after one that was not."""
+        restic = os.path.join(self.tmp, "fake", "restic")
+        with open(restic, "w") as f:
+            f.write(RESTIC)
+        os.chmod(restic, 0o755)
+        odd = P + "/it's \"$(id)\" -x"
+
+        def data(*paths):
+            r = self.open("data", ident=ID, path="\0".join(paths) + "\0")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            run = [c for c in self.ran() if c["args"][0] == "run"][-1]
+            self.assertEqual(run["in"], "the password\n")
+            args = run["args"]
+            self.assertEqual(args[args.index("--entrypoint") + 1], "sh")
+            self.assertNotIn("the password", json.dumps(args))
+            inner = args[args.index("docker.io/restic/restic:0.20.0") + 1:]
+            return subprocess.run(["sh"] + inner, input=b"the password\n", capture_output=True, timeout=30,
+                                  env=dict(os.environ, PATH=os.path.dirname(restic) + ":" + os.environ["PATH"]))
+        r = data("f" + odd, "d" + P + "/a:b", "f" + P + "/c")
+        end = "\nkiwi-part-end\n"
+        self.assertEqual((r.returncode, r.stdout.decode()), (0, "<%s>%s</>%s<%s>%s" % (odd, end, end, P + "/c", end)))
+        with open(os.path.join(self.tmp, "fake", "each")) as f:
+            calls = [json.loads(x) for x in f]
+        glob = ["-r", "/repo", "--no-cache", "--retry-lock", "15s", "dump"]
+        self.assertEqual([c[0] for c in calls], [glob + ["--", ID, odd], glob + ["--archive", "tar", "--", ID + ":" + P + "/a:b", "/"], glob + ["--", ID, P + "/c"]])
+        self.assertEqual({c[1] for c in calls}, {"the password\n"})
+        self.assertNotIn("the password", json.dumps([[c[0], c[2]] for c in calls]))
+        r = data("f" + P + "/a", "f" + P + "/broken", "f" + P + "/c")
+        self.assertEqual((r.returncode, r.stdout.decode()), (1, "<%s>%shal" % (P + "/a", end)))
 
     def test_restics_own_status_comes_through(self):
         for rc in (1, 10, 11, 12):
@@ -108,7 +148,11 @@ class TestBackupOpen(unittest.TestCase):
                 "relative": ("ls", "lime.home", ID, "source"), "no path": ("ls", "lime.home", ID, ""), "all of it": ("ls", "lime.home", ID, "/"),
                 "..": ("ls", "lime.home", ID, P + "/../../x"), ".. last": ("ls", "lime.home", ID, P + "/.."), ".": ("ls", "lime.home", ID, P + "/./x"),
                 "//": ("ls", "lime.home", ID, P + "//x"), "a slash last": ("ls", "lime.home", ID, P + "/"), "a line": ("ls", "lime.home", ID, P + "/a\nb"),
-                "too long": ("ls", "lime.home", ID, long)}.items():
+                "too long": ("ls", "lime.home", ID, long),
+                "the old modes": ("file", "lime.home", ID, P), "one that is not ended": ("tree", "lime.home", ID, P), "none": ("tree", "lime.home", ID, ""),
+                "the second goes up": ("tree", "lime.home", ID, P + "\0" + P + "/../x\0"), "neither file nor folder": ("data", "lime.home", ID, P + "\0"),
+                "a file that goes up": ("data", "lime.home", ID, "f" + P + "/..\0"), "f and no path": ("data", "lime.home", ID, "f\0"),
+                "too many": ("tree", "lime.home", ID, (P + "/x\0") * 1001), "too much": ("tree", "lime.home", ID, (long[:-1] + "\0") * 300)}.items():
             r = self.open(*args)
             self.assertEqual(r.returncode, 64, "%s: %s" % (what, r.stderr))
             self.assertNotIn(b"the password", r.stdout + r.stderr)
@@ -120,7 +164,7 @@ class TestBackupOpen(unittest.TestCase):
     def test_one_look_at_a_time_and_a_download_beside_it(self):
         with open(os.path.join(self.tmp, "kiwi-backup-open.lock"), "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            self.assertEqual(self.open("file", ident=ID, path=P + "/x").returncode, 0)
+            self.assertEqual(self.open("data", ident=ID, path="f" + P + "/x\0").returncode, 0)
             with open(self.script) as f:
                 script = f.read()
             with open(self.script, "w") as f:

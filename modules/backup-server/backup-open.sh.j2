@@ -87,8 +87,7 @@ each='IFS= read -r p; id=$1; shift; c=
 trap "kill \$c 2>/dev/null; wait \$c; exit 143" TERM INT HUP
 for a; do
     k=${a%%/*}; a=${a#?}
-    if [ "$k" = f ]; then set -- "$id" "$a"; else set -- --archive tar -- "$id:$a" /; fi
-    [ "$k" = f ] && set -- -- "$@"
+    if [ "$k" = f ]; then set -- -- "$id" "$a"; else set -- --archive tar -- "$id:$a" /; fi
     printf "%s\n" "$p" | restic -r /repo --no-cache --retry-lock 15s dump "$@" & c=$!
     wait $c || exit $?
     printf "\nkiwi-part-end\n" || exit 141
