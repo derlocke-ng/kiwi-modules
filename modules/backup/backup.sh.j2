@@ -956,7 +956,7 @@ restore() { # [--at TIME] MODULE...
         case $? in 0) back+=("$m") ;; 2) back+=("$m"); late+=("$m") ;; *) rc=1 ;; esac
     done
     stack_up || rc=1
-    start_late "${late[@]}" || rc=1
+    [[ -z ${late[*]:-} ]] || start_late "${late[@]}" || rc=1
     set_secrets "$SET_WAIT" "${back[@]}" || rc=1
     rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m"; done

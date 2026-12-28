@@ -2187,7 +2187,8 @@ esac
         self.assertEqual(restore(day1 + day2[1:])[0], first)        # nor do files alone make a run
         self.assertEqual(restore(day1 + day2[:1], day2)[0], ["put frozen b.home f2", "put bulk b.home b2", "rc=0"])    # another server has it whole
         self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 01:00 UTC' cloud")[0], first)
-        self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 03:00:00 UTC' cloud")[0], first)      # it had not ended then
+        self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 02:59:59 UTC' cloud")[0], first)
+        self.assertEqual(restore(day1 + day2, args="--at '2026-12-02 03:00:00 UTC' cloud")[0], second)     # (the time a list shows for it)
         got, said = restore(day1[:1])                               # no whole run at all: better than nothing, and said
         self.assertEqual(got, ["put frozen a.home f1", "rc=0"])
         self.assertIn("holds both its database and its files", said)
@@ -2831,7 +2832,7 @@ trap 'test_clean' EXIT
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertRegex(script, r'    stack_up \|\| rc=1\n(    .*\n){2}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
+        self.assertRegex(script, r'    stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
