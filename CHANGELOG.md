@@ -428,7 +428,7 @@
   07:00, for a fresh exit address. A time set on the machine still counts. kiwi-stack 0.9.60 removes the timer
   that was there.
 
-## 0.174.0 — every image pinned
+## 0.174.0 — more images pinned
 
 - ai 1.2.0: **the AI's images are pinned** (backlog 85): llama.cpp's server by its build `b13235` (plain, Vulkan,
   CUDA), Unsloth Studio by the digest its tag has today. They no longer change under a running machine; the
@@ -436,11 +436,12 @@
 - nostr-relay 1.2.0: **the relay has a health check** (backlog 11): strfry answers on its port, asked once a minute.
   The image Kiwi builds has python3 for it; another image without python3 gets no check.
 
-- **Every built-in app's image is pinned** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
+- **More built-in apps have pinned images** (backlog 7): Nextcloud AIO `20261202_125732` (cloud 2.3.0), Transmission
   `4.1.5-r0-ls374` and JDownloader `v26.12.1` (downloader 1.3.0), Firefox Sync `0.25.2` (firefox-sync 1.2.0),
   Paperless `3.6.0` (paperless 1.2.0), Portainer `2.45.5`, the version `lts` points at today (portainer 1.1.0);
-  Armory and jmcombs/sftp, which have no version tags, by their digest (hub 1.3.0, sftp 1.1.0). No app follows
-  `latest` any more: a new upstream release reaches a machine only with a kiwi-modules release and Update network.
+  Armory and jmcombs/sftp, which have no version tags, by their digest (hub 1.3.0, sftp 1.1.0).
+  Vaultwarden still follows `latest-alpine` and the ten game servers follow `latest`, `official-latest` or `stable`,
+  so an image update can bring a new version without a kiwi-modules release.
 - **A weekly check for newer images** (`.github/workflows/image-pins.yml`, Mondays): `tools/image-pins.py` asks the
   registries (skopeo, reading only) whether a pin has a newer version of the same shape or a digest moved, and keeps
   one issue "Newer images to pin" up to date; it closes it when all pins are the newest. Nothing is changed by it.

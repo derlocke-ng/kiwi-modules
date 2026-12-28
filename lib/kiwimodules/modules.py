@@ -1121,9 +1121,10 @@ class Renderer:
                 doc = util.yaml_load(rendered) or {}
             except yaml.YAMLError as e:
                 raise KiwiError("modules/%s: rendered compose is not valid YAML: %s" % (name, e))
-            listen = str(ctx.get("listen") or "").strip()
-            if listen:
-                self.bind_ports(name, listen, doc)
+            # An app can have a listen setting of its own, like ai's list of networks.
+            listen = ctx.get("listen")
+            if isinstance(listen, str) and listen.strip():
+                self.bind_ports(name, listen.strip(), doc)
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
                     raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
@@ -1314,10 +1315,12 @@ class Renderer:
         `up`, not at render — so it is an error here, naming both."""
         seen = []   # (proto, lo, hi, bind, service)
         for svc, body in services.items():
-            for p in (body or {}).get("ports") or []:
-                p = str(p)
+            for port in (body or {}).get("ports") or []:
+                p = quadlet.publish_port(port)
+                if isinstance(port, dict) and not port.get("published"):
+                    continue    # the runtime picks a free host port
                 proto = p.rsplit("/", 1)[1] if "/" in p else "tcp"
-                parts = p.rsplit("/", 1)[0].split(":")
+                parts = p.rsplit("/", 1)[0].rsplit(":", 2)
                 host_port = parts[-2] if len(parts) >= 2 else parts[0]
                 bind = parts[0] if len(parts) == 3 else "0.0.0.0"
                 lo, hi = _port_range(host_port)

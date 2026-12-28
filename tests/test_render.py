@@ -5,6 +5,7 @@ secrets derive from the same seed). Run: python3 -m unittest discover -s tests
 """
 import base64
 import calendar
+import configparser
 import contextlib
 import datetime
 import difflib
@@ -150,6 +151,40 @@ class TestRender(unittest.TestCase):
                                    moving=moving, leased=leased)
         return m, modules.Renderer(ms).render(spec)
 
+    def test_downloader_lists_only_the_pages_it_runs(self):
+        data = json.loads(json.dumps(MACHINES["m1"]))
+        settings = data["node"]["downloader"]
+        settings["jd_hostname"] = "load.example.org"
+        _, on = self.stack_of(data)
+        settings["jdownloader"] = False
+        _, off = self.stack_of(data)
+        self.assertIn("Transmission: https://dl.m1.home", off.urls)
+        jd = "JDownloader: https://load.example.org"
+        self.assertIn(jd, on.urls)
+        self.assertEqual(off.urls, [url for url in on.urls if url != jd])
+
+    def test_vip_needs_an_address(self):
+        for vip in ({}, {"address": "", "router_id": 70}):
+            with self.subTest(vip=vip), self.assertRaisesRegex(KiwiError, "vip.address is required"):
+                self.stack_of(dict(SH3, node={"modules": ["vip"], "vip": vip}))
+
+    def test_tang_without_a_ring_opens_nothing_on_the_vpn(self):
+        # (its rule had no port behind --dports: the VPN client's rules did not load)
+        for vpn in ("vpn-client", "mesh"):
+            with self.subTest(vpn=vpn):
+                _, b = self.stack_of(dict(SH3, node={"modules": [vpn, "tang"], "vpn_ip": "10.8.0.25", "tang": {"rings": {}}}))
+                self.assertFalse([n for n in b.services if "tang" in n])
+                self.assertNotRegex("\n".join(str(f) for f in vars(b).values()), r"--dports +-j")
+
+    def test_sftp_warns_when_it_shares_the_ssh_port(self):
+        for ssh, port, vpn, warns in ((22, 22, False, True), (2222, 2222, False, True), (2222, 22, False, False),
+                                      (2222, 22, True, True), (22, 2224, True, False)):
+            with self.subTest(ssh=ssh, port=port, vpn=vpn):
+                node = {"modules": ["vpn-client", "sftp"] if vpn else ["sftp"], "sftp": {"sftp_port": port}, "vpn_ip": "10.8.0.25"}
+                m, b = self.stack_of(dict(SH3, admin={"ssh_port": ssh}, node=node))
+                self.assertEqual(b.compose["services"]["kn-sftp"]["ports"], ["%d:22" % port])
+                self.assertEqual(any("sftp_port" in w and str(port) in w for w in m.warnings), warns)
+
     def test_a_part_with_a_standby_runs_by_its_permission(self):
         """kiwi-server's permissions (docs/design/authority.md, step 2): a part of this machine that
         has a standby is everything it was (site, backup, units), but nothing starts it except its
@@ -258,6 +293,30 @@ class TestRender(unittest.TestCase):
         self.assertIn("hostsdir=/etc/kiwi-names", next(e for e in svc["environment"] if str(e).startswith("FTLCONF_misc_dnsmasq_lines=")))
         self.assertIn("/etc/kiwi-names:ro", " ".join(svc["volumes"]))
         self.assertIn("kn-pihole/names", b.dirs)
+
+    def test_pihole_addresses_follow_the_proxy_and_the_published_port(self):
+        gate = json.loads(json.dumps(MACHINES["gate"]))
+        gate["master"]["dns"].update(expose_web_ui=True, web_ui_bind="192.168.1.5", web_ui_port=9090)
+        for proxy, target in ((True, 8081), (False, 80)):
+            with self.subTest(proxy=proxy):
+                if not proxy:
+                    gate["master"]["modules"] = ["vpn-client", "vpn-server", "dns"]
+                _, b = self.stack_of(gate)
+                self.assertIn("127.0.0.1:8080:%s/tcp" % target, b.compose["services"]["km-vpn-server"]["ports"])
+                self.assertNotIn("ports", b.compose["services"]["km-pihole"])
+                urls = " ".join(b.urls)
+                self.assertEqual("https://pihole.gate.home/admin" in urls, proxy)
+                self.assertIn("http://127.0.0.1:8080/admin", urls)
+                self.assertNotIn("192.168.1.5:9090", urls)
+
+        node = dict(MACHINES["min"], node={"modules": ["dns"], "dns": {"expose_web_ui": True, "web_ui_port": 9090}})
+        _, b = self.stack_of(node)
+        self.assertIn("127.0.0.1:9090:80/tcp", b.compose["services"]["kn-pihole"]["ports"])
+        self.assertIn("http://127.0.0.1:9090/admin", " ".join(b.urls))
+        self.assertNotIn("https://pihole.", " ".join(b.urls))
+        node["node"]["dns"]["expose_web_ui"] = False
+        _, b = self.stack_of(node)
+        self.assertFalse([url for url in b.urls if "Pi-hole" in url])
 
     def test_a_part_says_how_it_is_named(self):
         """named_by: the setting that holds a part's name and its own word (kiwi-server names a part
@@ -488,6 +547,18 @@ class TestRender(unittest.TestCase):
         self.assertIn("deny 10.9.1.0/24;", conf)
         self.assertIn("deny 10.9.5.0/24;", conf)
         self.assertIn("allow 10.9.0.0/16;", conf)
+
+    def test_fail2ban_spares_both_vpn_ranges_with_ignore_home_off(self):
+        node = self._mesh_node("bans")
+        node["node"]["modules"].append("fail2ban")
+        node["node"]["fail2ban"] = {"ignore_home": False, "ignore": ["198.51.100.7"]}
+        out = self.render("bans", node)
+        jail = configparser.RawConfigParser()
+        jail.read_string(read(out, "kn-fail2ban/config/fail2ban/jail.d/kiwi.local"))
+        ignored = [ipaddress.ip_network(net, strict=False) for net in jail["sshd"]["ignoreip"].split()]
+        for addr in ("10.8.5.4", "10.9.5.4", "198.51.100.7", "127.0.0.1", "::1", "172.128.0.2"):
+            self.assertTrue(any(ipaddress.ip_address(addr) in net for net in ignored), addr)
+        self.assertFalse(any(ipaddress.ip_address("10.10.5.4") in net for net in ignored))
 
     def test_the_mesh_app_is_the_vpn_an_app_wants_and_only_an_exit_brings_gluetun(self):
         """Two masters in use (docs/design/two-masters.md): a node runs mesh instead of vpn-client. Cloud, paste and
@@ -1039,9 +1110,9 @@ class TestRender(unittest.TestCase):
             conf = f.read()
         return out, conf
 
-    def ask_policy(self, out, requests):
+    def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
-        r = subprocess.run([sys.executable, os.path.join(out, "km-nostr-relay", "write-policy.py")],
+        r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
                            input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         return [json.loads(line) for line in r.stdout.splitlines()]
@@ -1070,6 +1141,14 @@ class TestRender(unittest.TestCase):
 
     def verdicts(self, answers):
         return [a["action"] for a in answers]
+
+    def test_the_relay_takes_posts_from_both_vpn_ranges(self):
+        node = self._mesh_node("posts")
+        node["node"]["modules"].extend(["reverse-proxy", "nostr-relay"])
+        node["node"]["reverse-proxy"] = dict(TLS)
+        out = self.render("posts", node)
+        answers = self.ask_policy(out, [self.post(self.PERSON, addr) for addr in ("10.8.5.4", "10.9.5.4", "10.10.5.4", self.OUTSIDE)], prefix="kn")
+        self.assertEqual(self.verdicts(answers), ["accept", "accept", "reject", "reject"])
 
     def test_the_relay_takes_posts_from_the_mesh_and_admins(self):
         out, conf = self.relay_files("hub5", write_pubkeys=[self.ADMIN])
@@ -3050,6 +3129,19 @@ trap 'test_clean' EXIT
     def test_a_backup_keeps_the_rings_keys(self):
         out = self.backup_node("tang3", modules=("tang",))
         self.assertIn('BULK[tang]="/home/user/docker/kn-tang:/source/home/user/docker/kn-tang"', read(out, "kiwi/backup.sh"))
+
+    def test_ldap_is_for_apps_on_the_container_network_and_xmpp_keeps_its_accounts(self):
+        node = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "accounts", "xmpp"], "reverse-proxy": TLS})
+        _, off = self.stack_of(node)
+        node["node"]["accounts"] = {"ldap": True}
+        _, on = self.stack_of(node)
+        self.assertEqual(off.files["kn-xmpp/ejabberd.yml"], on.files["kn-xmpp/ejabberd.yml"])
+        self.assertNotIn("ldapbindaddress", off.files["kn-accounts/server.toml"][0])
+        port = re.search(r'ldapbindaddress = "0.0.0.0:(\d+)"', on.files["kn-accounts/server.toml"][0])[1]
+        self.assertNotIn("ports", on.compose["services"]["kn-accounts"])
+        app = modules.discover().get("accounts").as_dict()
+        self.assertNotIn("XMPP", app["description"])
+        self.assertIn(port, next(s["help"] for s in app["settings"] if s["key"] == "ldap"))
 
     def test_the_extra_containers_can_be_left_out(self):
         compose = read(self.apps_node("apps3", immich={"machine_learning": False}, paperless={"office_documents": False}),
@@ -5914,6 +6006,15 @@ class TestFederation(unittest.TestCase):
         del m["master"]["vpn-client"]["reconnect"]
         out = self.render("gate-reconnect-none", m)
         self.assertFalse([f for _r, _d, fs in os.walk(out) for f in fs if "vpn-reconnect" in f])
+
+    def test_ai_listen_is_no_address_for_published_ports(self):
+        renderer = modules.Renderer()
+        spec = modules.StackSpec("node", "min.home", ["ai"])
+        base, bundle = renderer.base_context(spec, spec.modules), modules.Bundle()
+        # Neither engine publishes a port today. If one does, its address must never be a list of networks.
+        with mock.patch.object(renderer.ms.get("ai"), "template", return_value='services: {kn-ai: {ports: ["8000:8000"]}}'):
+            renderer.render_compose(spec, spec.modules, base, bundle)
+        self.assertEqual(bundle.compose["services"]["kn-ai"]["ports"], ["8000:8000"])
 
     def test_a_local_ai_on_the_lan_and_the_vpn_only(self):
         """ai (Unsloth Studio): the GPU into the container, the page and the API only for the
@@ -9792,6 +9893,13 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual([h.role_settings["daily_vpn_restart"] for h in (provider, mine, master)], ["07:00"] * 3)
 
 class TestHelp(unittest.TestCase):
+    def test_the_games_catalog_and_xmpp_onion_addresses_are_advanced(self):
+        ms = modules.discover()
+        for name, key in (("games", "catalog"), ("xmpp", "onion")):
+            with self.subTest(module=name):
+                settings = ms.get(name).as_dict()["settings"]
+                self.assertEqual(next(s["group"] for s in settings if s["key"] == key), "Advanced")
+
     def test_every_setting_says_what_it_is_for(self):
         """The app shows a setting's help beside it: a setting without one is a field nobody can
         fill in with confidence."""
@@ -10155,6 +10263,40 @@ class TestLanGroups(unittest.TestCase):
         doc = {"services": {"x": {"ports": ["127.0.0.1:8080:80", {"target": 80, "published": 8081}]}}}
         modules.Renderer.bind_ports("x", "192.168.20.5", doc)
         self.assertEqual(doc["services"]["x"]["ports"], ["127.0.0.1:8080:80", {"target": 80, "published": 8081, "host_ip": "192.168.20.5"}])
+
+    def test_ai_networks_are_not_a_bind_address(self):
+        ms = modules.discover()
+        renderer = modules.Renderer(ms)
+        spec = modules.StackSpec("node", "lab.home", ["ai"])
+        bundle = modules.Bundle()
+        # AI publishes no port today. Give it one so a list used as its address shows up.
+        with mock.patch.object(ms.get("ai"), "template", return_value='services: {ai: {image: x, ports: ["8080:80"]}}'):
+            renderer.render_compose(spec, spec.modules, renderer.base_context(spec, spec.modules), bundle)
+        self.assertEqual(bundle.compose["services"]["ai"]["ports"], ["8080:80"])
+
+    def test_quadlet_publishes_ports_written_as_maps(self):
+        doc = {"services": {"web": {"image": "x", "ports": [
+            {"target": 80, "published": "8080"}, {"target": 53, "published": 8053, "protocol": "udp", "host_ip": "127.0.0.1"},
+            {"target": 443}, "127.0.0.1:8000:80", {"host_ip": "::1", "published": 8443, "target": 443}]}}}
+        modules.Renderer.bind_ports("web", "192.168.20.5", doc)
+        unit = quadlet.from_compose(doc)["web.container"]
+        self.assertEqual([line for line in unit.splitlines() if line.startswith("PublishPort=")],
+                         ["PublishPort=192.168.20.5:8080:80", "PublishPort=127.0.0.1:8053:53/udp",
+                          "PublishPort=192.168.20.5::443", "PublishPort=127.0.0.1:8000:80", "PublishPort=[::1]:8443:443"])
+        modules.Renderer.check_ports(doc["services"])
+
+    def test_quadlet_keeps_exposed_ports_without_publishing_them(self):
+        unit = quadlet.from_compose({"services": {"app": {"image": "x", "expose": [80, "50-59/udp"]}}})["app.container"]
+        self.assertEqual([line for line in unit.splitlines() if line.startswith(("ExposeHostPort=", "PublishPort="))],
+                         ["ExposeHostPort=80", "ExposeHostPort=50-59/udp"])
+
+    def test_port_maps_and_short_ports_share_the_same_check(self):
+        services = {"a": {"ports": [{"target": 53, "published": "8053", "host_ip": "127.0.0.1", "protocol": "udp"}, {"target": 8053}]},
+                    "b": {"ports": ["8053:53", "192.168.20.5:8053:53/udp"]}}
+        modules.Renderer.check_ports(services)
+        services["b"]["ports"].append("8053:53/udp")
+        with self.assertRaisesRegex(KiwiError, "host port 8053/udp is published by both a and b"):
+            modules.Renderer.check_ports(services)
 
     def test_a_machines_vlans_reach_kiwi_stack(self):
         m = json.loads(json.dumps(SH3))
