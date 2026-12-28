@@ -156,7 +156,7 @@ if cmd == "ls":
 if cmd == "snapshots":
     if not os.path.isdir(d): sys.stderr.write("Fatal: repository does not exist\n"); sys.exit(10)
     if fails("hiccup") and not os.path.exists(F + "/hiccup"): open(F + "/hiccup", "w").close(); sys.exit("Fatal: unexpected EOF")
-    tags, host = [set(x.split(",")) for x in opt("--tag", True)], opt("--host")
+    tags, host = [set(x.split(",")) for x in opt("--tag", True)], opt("--host", True)
     if tags and fails("lookup"):
         open(F + "/lookup", "a").write("x")
         if os.path.getsize(F + "/lookup") == int(fails("lookup").split()[1]): sys.exit("restic: no answer")
@@ -164,7 +164,7 @@ if cmd == "snapshots":
     if ids and fails("looks"):
         open(F + "/looks", "a").write("x")
         if os.path.getsize(F + "/looks") > int(fails("looks").split()[1]): sys.exit("restic: no answer")
-    got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] == host) and (not ids or s["short_id"] in ids)]
+    got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] in host) and (not ids or s["short_id"] in ids)]
     print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
 if cmd == "restore":
     s = next(s for s in snaps if s["short_id"] == r[1])
@@ -529,7 +529,7 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"), self.said)
 
     def test_parts_with_different_times_do_not_make_a_run(self):
-        """Even a fraction of a second apart, two snapshots can be from different runs."""
+        """Even a fraction of a second apart, two snapshots can be from different runs: taken, where there is nothing better, and said."""
         self.machine().put("monday")
         self.assertEqual(self.service(), 0, self.said)
         d = os.path.join(self.fake, "servers", "one.home", "sh3.home")
@@ -540,9 +540,54 @@ class BackupRuns(unittest.TestCase):
             with open(os.path.join(d, f), "w") as fh:
                 json.dump(snap, fh)
         self.put("tuesday")
-        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
-        self.assertFalse(any(x.startswith("systemctl stop") for x in self.log()))
-        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("tuesday", "tuesday"))
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertNotIn("of one run from", self.said)
+        self.assertIn("no complete backup", self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"))
+
+    def test_backups_made_before_the_completed_record_come_back(self):
+        """An update of Kiwi must not take away a single backup: those from before carry no record that the run went through."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        d = os.path.join(self.fake, "servers", "one.home", "sh3.home")
+        for f in os.listdir(d):
+            with open(os.path.join(d, f)) as fh:
+                snap = json.load(fh)
+            if "rewrite" in snap["tags"]:
+                os.remove(os.path.join(d, f))
+                continue
+            snap["hostname"], snap["time"] = "sh3.home", snap["time"].split(".")[0] + "Z"
+            with open(os.path.join(d, f), "w") as fh:
+                json.dump(snap, fh)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertNotIn("no complete backup", self.said)
+        self.assertEqual({self.read("FROZEN", "paperless"), self.read("BULK", "paperless"), self.read("FROZEN", "vault")},
+                         {"monday"}, self.said)
+
+    def test_an_app_with_a_file_that_can_never_be_read_still_comes_back(self):
+        """Its run never goes through, and what was stored of it is all there is."""
+        self.machine().put("monday")
+        self.wrong("partial paperless,bulk open /data/x: input/output error")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong()
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertIn("paperless: no complete backup of it", self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"), self.said)
+
+    def test_a_new_app_without_a_backup_does_not_keep_the_others_away(self):
+        self.machine(modules=("vault",)).put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.machine()                                       # paperless is new: nothing of it is stored yet
+        self.rebuilt()
+        self.put("a fresh install")
+        self.assertEqual(self.run_it("restore", "paperless", "vault"), 0, self.said)
+        self.assertIn("nothing stored yet", self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "a fresh install")
+        self.assertEqual(self.read("FROZEN", "vault"), "monday", self.said)
 
     # ---- a restore that breaks off -------------------------------------------------------------
     def test_an_app_whose_restore_broke_off_stays_down(self):

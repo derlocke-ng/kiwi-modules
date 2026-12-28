@@ -382,10 +382,12 @@ snapshot_at() { # MODULE KIND EPOCH
     [[ -n $best ]] && echo "$best_e $best"
 }
 
+ANY=''      # yes: also what is stored of runs that did not go through (HOST.pending), where there is nothing better
 AFTER=0     # (restore --after: what was made before this moment, in nanoseconds, does not count)
 listed() { # MODULE KIND: its snapshots on $TARGET, "NANOSECONDS SHORT-ID" a line. 2: the server did not answer
-    local json t id e
-    json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$REPO_HOST" --tag "$1,$2,rewrite" --json)
+    local json t id e hosts=(--host "$REPO_HOST")
+    [[ -z $ANY ]] || hosts+=(--host "$REPO_HOST.pending")
+    json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots "${hosts[@]}" --tag "$1,$2" --json)
     case $? in 0) ;; 10) return 0 ;; *) return 2 ;; esac     # (10: restic's "there is no repository")
     while read -r t id; do
         e=$(date -d "$t" +%s%N 2>/dev/null) || continue
@@ -829,8 +831,9 @@ restore() { # [--at TIME] MODULE...
     # every snapshot is found before anything stops: a time with nothing to restore changes nothing,
     # and a server that does not answer stops it all here (nothing stopped, nothing marked restored:
     # the next try asks again)
-    local got found
+    local got found ANY
     for m; do
+        ANY=''
         if [[ ${KIWI_RESTORE_ALL:-} == 1 ]]; then
             came_back "$m" say && continue
             if moving_from "$m" >/dev/null && [[ $REPO_HOST == "$HOST" ]]; then
@@ -841,6 +844,7 @@ restore() { # [--at TIME] MODULE...
         fi
         if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} ]]; then
             run=$(freshest_run "$m" "$at"); found=$?
+            if (( found == 1 && ! AFTER )); then ANY=yes; run=$(freshest_run "$m" "$at"); found=$?; fi
             if (( found == 2 )); then
                 echo "backup: $m: the backup server $(silent) did not answer: nothing was restored, the restore is tried again" >&2
                 return 1
@@ -852,19 +856,19 @@ restore() { # [--at TIME] MODULE...
                 [[ -z $got || ${got#* } == "${SNAP[$m,frozen]#* }" ]] \
                     || echo "backup: $m: a newer run is not whole (its database, not its files): the last whole one is taken"
                 echo "backup: $m: database ${SNAP[$m,frozen]#* } and files ${SNAP[$m,bulk]#* } of one run from $(name "${run%% *}"), the freshest from $when or before"
+                [[ -z $ANY ]] || echo "backup: $m: no complete backup of it from $when or before: some of its data can be missing" >&2
                 continue
             fi
             if (( AFTER )); then
                 echo "backup: $m: the backup made after it stopped is not there, or not all of it: nothing was restored" >&2
-            else
-                echo "backup: $m: no run from $when or before holds both its database and its files: nothing was restored" >&2
+                return 1
             fi
-            return 1
         fi
         for kind in frozen bulk; do
             [[ $kind == frozen ]] && list=${FROZEN[$m]} || list=${BULK[$m]}
             [[ -n $list ]] || continue
             got=$(freshest_of "$m" "$kind" "$at"); found=$?
+            if (( found == 1 && ! AFTER )) && [[ -z $ANY ]]; then ANY=yes; got=$(freshest_of "$m" "$kind" "$at"); found=$?; fi
             if (( found == 2 )); then
                 echo "backup: $m ($kind): the backup server $(silent) did not answer: nothing was restored, the restore is tried again" >&2
                 return 1
@@ -880,6 +884,7 @@ restore() { # [--at TIME] MODULE...
                 continue
             fi
             echo "backup: $m ($kind): snapshot ${SNAP[$m,$kind]#* } from $(name "${SNAP[$m,$kind]%% *}"), the freshest from $when or before"
+            [[ -z $ANY ]] || echo "backup: $m: no complete backup of it from $when or before: some of its data can be missing or not fit together" >&2
         done
     done
     if (( AFTER )); then
@@ -959,6 +964,7 @@ came() { # MODULE: a short write on a full disk may have left half a name withou
 
 settled() { # The list alone never speaks for an app that is still marked.
     local m kind now left=() ways=() own=()
+    local ANY=yes          # (stored is stored, whole or not)
     [[ $REPO_HOST == "$HOST" ]] || return 0             # (another machine's app, moved here: restore_from says it)
     if mine; then rm -f "$DIR/held" "$DIR/came-back"; return 0; fi
     has_mine
@@ -1015,7 +1021,7 @@ has_mine() { # 0: a server holds this machine's backups; 1: none; 2: at least on
         LIMIT=$ASK_LIMIT restic -- --no-lock cat config >/dev/null 2>&1
         rc=$?
         (( rc != 10 )) || continue              # (only 10 means no repository)
-        if (( rc != 0 )) || ! list=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$HOST" --json 2>/dev/null); then
+        if (( rc != 0 )) || ! list=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --host "$HOST" --host "$HOST.pending" --json 2>/dev/null); then
             echo "backup: $(name "$t") did not say what it holds of $HOST: trying again at the next run" >&2
             away=1
             continue
