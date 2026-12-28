@@ -7,9 +7,9 @@
 set -u
 conf=${KIWI_SWITCH_CONF:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/wg0.conf}
 state=${KIWI_SWITCH_STATE:-{{ docker_dir }}/{{ container_prefix }}-vpn-client/master-switch.state}
-ping_to={{ standby_ping | default('', true) }}
+ping_to={{ standby_ping | default('', true) | shquote }}
 # each: address:wireguard port:ssh port, the master first
-endpoints=({% for e in standby_endpoints %}{{ e }} {% endfor %})
+endpoints=({% for e in standby_endpoints %}{{ e | shquote }} {% endfor %})
 DOWN=6 BACK=20 EVERY=${KIWI_SWITCH_EVERY:-30}      # checks: 3 minutes down, 10 minutes back
 tunnel_up() {
     {{ 'docker' if runtime == 'docker' else 'podman' }} exec {{ container_prefix }}-vpn-client ping -c 1 -W 3 "$ping_to" >/dev/null 2>&1
@@ -70,7 +70,8 @@ while :; do
         move_to $(( (i + 1) % ${#endpoints[@]} ))
         down=0 back=0
     elif [ "$i" != 0 ]; then
-        first=${endpoints[0]}; addr=${first%%:*}; ssh=${first##*:}
+        first=${endpoints[0]}; ssh=${first##*:}
+        addr=${first%:*}; addr=${addr%:*}; addr=${addr#\[}; addr=${addr%\]}     # (192.0.2.7 or [2001:db8::1], before its two ports)
         if machine_answers "$addr" "$ssh"; then back=$((back + 1)); else back=0; fi
         if [ "$back" -ge "$wait" ]; then
             say "the master's machine ($addr) has answered for $((wait * EVERY)) s: back to it"

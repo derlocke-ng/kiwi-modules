@@ -115,6 +115,36 @@ _ENV = None
 _COMPILED, _EXPRESSIONS = {}, {}
 
 
+def _host(value):
+    """An IPv4 address or a host name: nothing a command could take for an option or a pattern."""
+    label = r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+    if not isinstance(value, str) or not re.fullmatch(r"%s(\.%s)*" % (label, label), value):
+        return False
+    return not re.fullmatch(r"[0-9.]+", value) or _address(value, 4)
+
+
+def _address(value, version):
+    try:
+        return ipaddress.ip_address(value).version == version
+    except ValueError:
+        return False
+
+
+def _dnat_rule(rule):
+    """port[-port][/protocol]:IPv4 address[:port], as post-rules.txt gives it to iptables."""
+    m = re.fullmatch(r"([0-9]{1,5})(?:-([0-9]{1,5}))?(?:/(?:tcp|udp))?:([0-9.]+)(?::([0-9]{1,5}))?", str(rule))
+    return bool(m and _address(m[3], 4) and 0 < int(m[1]) <= int(m[2] or m[1]) < 65536 and 0 < int(m[4] or m[1]) < 65536)
+
+
+def _standby_endpoint(value):
+    """address:WireGuard port:SSH port. kiwi-server writes an IPv6 address in brackets (util.bracketed); the VPN client's
+    list and the mesh app's alike."""
+    m = re.fullmatch(r"(\[[0-9A-Fa-f:.]+\]|[^:]+):([0-9]{1,5}):([0-9]{1,5})", str(value))
+    if not m or not (0 < int(m[2]) < 65536 and 0 < int(m[3]) < 65536):
+        return False
+    return _address(m[1][1:-1], 6) if m[1].startswith("[") else _host(m[1])
+
+
 def _holding(net, address):
     try:
         return ipaddress.ip_address(str(address)) in ipaddress.ip_network(str(net).strip(), strict=False)
@@ -212,6 +242,8 @@ def _jinja():
     if _ENV is not None:
         return _ENV
     env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    # what a VPN client's forwards and a list of masters take: settings that reach iptables and WireGuard (vpn-client, mesh)
+    env.tests.update(host=_host, dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     env.filters["wg_key"] = wg_key
     env.filters["parallel"] = parallel
     env.filters["boot_address"] = boot_address
