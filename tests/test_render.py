@@ -2274,6 +2274,7 @@ esac
                     "put_back() { [[ ${6:-} != look ]] || return 0; echo \"put back $1: $(cat $DIR/unit)\"; }\nKIWI_RESTORING=$DIR/run/restoring KS_STARTS_LOCK=$DIR/run/starts.lock KS_STARTS_WAIT=%s\n"
                     "echo true > $DIR/unit; echo %d > $DIR/again; mkdir $DIR/run\n"
                     "keep_down() { mkdir -p $DIR/not-back; echo kn-vault > $DIR/not-back/$1; flock -n $KS_STARTS_LOCK true && echo 'marked, and a start may come in between'; return 0; }\n"
+                    "INSPECT_LIMIT=20; timeout() { shift 3; \"$@\"; }\n"
                     "docker() { local n; n=$(cat $DIR/again); case $1 in inspect) cat $DIR/unit ;; container) ;;\n"
                     "stop) if (( n > 0 )); then echo $(( n - 1 )) > $DIR/again; else echo false > $DIR/unit; fi ;; start) echo true > $DIR/unit ;; esac; }\n"
                     # a start of the stack that is under way: the app comes up at its end
@@ -2284,6 +2285,11 @@ esac
             self.assertNotIn("in between", r.stdout)
             self.assertIn("unit true, kept down \n", r.stdout)
             self.assertEqual("the stack has been starting" in r.stderr, not back, r.stderr)
+        # docker that says nothing about the container has not said that it stopped (a review, 28 Dec 2026)
+        shutil.rmtree(d)
+        os.makedirs(d)
+        r = subprocess.run(["bash", "-c", prog.replace('timeout() { shift 3; "$@"; }', "timeout() { return 124; }")], capture_output=True, text=True)
+        self.assertEqual((r.returncode, "put back" in r.stdout), (1, False), r.stdout + r.stderr)
 
     def test_a_container_asks_for_the_disk_of_its_data(self):
         """nofail starts the machine without a data disk, and the app would begin anew in the empty folder (backlog 251). Docker
@@ -2834,7 +2840,7 @@ trap 'test_clean' EXIT
         once its services run again. A module without after_restore: nothing."""
         import subprocess
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
-        self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || { rc=1; echo", script)
+        self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || { rc=$?; echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
         self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
         self.assertIn("php occ files:scan --all", script)
@@ -2852,7 +2858,7 @@ trap 'test_clean' EXIT
             dns = r.ms.get("dns")
             block = dns.backup
             for more in ({"paths": ["/x"]}, {"volumes": ["x"]}, {"frozen": {"containers": ["x"]}}, {"exclude": ["x"]}, {"before": []},
-                         {"after_restore": []}, {"aside": "yes"}):
+                         {"after_restore": []}, {"aside": "yes"}, {"aside": ""}, {"before": ["{{ '' }}"]}, {"after_restore": ["{{ '' }}"]}):
                 dns.backup = dict(block, **more)
                 with self.assertRaisesRegex(modules.KiwiError, "aside: true goes with before: and after_restore:"):
                     real(r, *a)

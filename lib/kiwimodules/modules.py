@@ -1143,17 +1143,19 @@ class Renderer:
                 continue
             ctx, where = self.module_context(spec, ordered, base, name), "modules/%s/module.yaml backup" % name
             frozen = b.get("frozen") or {}
-            # `aside: true`: the backup holds what `before:` exports from the running app and nothing of its own files, and
-            # `after_restore:` puts that into it again while it runs (Pi-hole). Nothing of it stops, so it can name nothing else
-            aside = b.get("aside") or False
-            if aside is not False and (aside is not True or set(b) - {"aside", "before", "after_restore"}
-                                       or not (b.get("before") and b.get("after_restore"))):
-                raise KiwiError("%s: aside: true goes with before: and after_restore:, and with nothing else" % where)
             # commands backup.sh runs before a run reads anything, one a line: a database's dump (its
             # function dump), which goes into kiwi/backup/dumps/<module> and is kept with the frozen part
             before = values(b.get("before"), ctx, where)
             if any("\n" in x for x in before):
                 raise KiwiError("%s: before: one command a line" % where)
+            # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
+            # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
+            after = values(b.get("after_restore"), ctx, where)
+            # `aside: true`: the backup holds what `before:` exports from the running app and nothing of its own files, and
+            # `after_restore:` puts that into it again while it runs (Pi-hole). Nothing of it stops, so it can name nothing else
+            aside = b.get("aside", False)
+            if aside is not False and (aside is not True or set(b) - {"aside", "before", "after_restore"} or not (before and after)):
+                raise KiwiError("%s: aside: true goes with before: and after_restore:, and with nothing else" % where)
             dumps = ["%s/kiwi/backup/dumps/%s" % (ctx["docker_dir"], name)] if before else []
             # the secrets it keeps in its own data (`rotate: {in, run}`): the values it may have and how the one in force is set
             # there. Which one its data has goes into kiwi/backup/holds/<module>, as a sum, and is kept with the frozen part too:
@@ -1174,10 +1176,7 @@ class Renderer:
                 "no_restore": str(b.get("no_restore") or ""),
                 # a rebuilt machine does not bring it back by itself while one of these files is there: newer than any backup
                 "not_over": values(b.get("not_over"), ctx, where),
-                "before": before, "secrets": secrets,
-                # commands backup.sh runs after the module came back and its services run again, one a line: Nextcloud's
-                # files scan takes in what was uploaded while the copy was made (kiwi-server backlog 210, 18 Dec 2026)
-                "after_restore": [x for x in values(b.get("after_restore"), ctx, where) if x.strip()],
+                "before": before, "secrets": secrets, "after_restore": after,
             })
         return sources
 
