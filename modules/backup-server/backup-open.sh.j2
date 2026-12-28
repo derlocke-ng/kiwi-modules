@@ -4,13 +4,13 @@
 #
 #   backup-open.sh snapshots    the machine's backups, as restic's JSON
 #   backup-open.sh ls           what is right in one folder of a backup: a JSON record a line
-#   backup-open.sh tree         the same down to the last file
-#   backup-open.sh file         one file
-#   backup-open.sh zip          one folder as a ZIP, its names from that folder on
+#   backup-open.sh tree         what is at these paths, down to the last file: a JSON record a line
+#   backup-open.sh data         the bytes at these paths, one path after the other: f/PATH a file as it is, d/PATH a folder as a tar
 #
 # Standard input: the machine's full name, the backup's full ID and the path in it, each ended by a NUL byte (the last two empty
-# for snapshots), then a line with the repository's password. That line is not read here: it goes on to restic as it is, and is
-# in no argument, no environment, no file and no log.
+# for snapshots; tree and data take up to 1000 paths, and an empty one ends them), then a line with the repository's password.
+# That line is not read here: it goes on into the container as it is, and is in no argument, no environment, no file and no log.
+# data writes the line kiwi-part-end after each path that restic read to its end: who reads knows what is whole.
 # Exit: restic's own status, or 64 not a valid request, 66 the disk of the Data directory is not mounted, 67 restic's image is not
 # here, 75 it reads another backup already, 10 no such repository (restic's own number for it), 124 the time was up.
 set -uo pipefail
@@ -43,18 +43,28 @@ unmounted() { # PATH
     return 1
 }
 
-case ${1:-} in snapshots|ls|tree|file|zip) ;; *) no 64 "snapshots, ls, tree, file or zip" ;; esac
+case ${1:-} in snapshots|ls|tree|data) ;; *) no 64 "snapshots, ls, tree or data" ;; esac
 [[ $# -eq 1 ]] || no 64 "the request comes on standard input"
 field 253; host=$REPLY
 field 64; id=$REPLY
-field 4096; path=$REPLY
+paths=(); size=0
+while field 4098; [[ -n $REPLY || $1 == ls ]]; do
+    paths+=("$REPLY"); size=$((size + ${#REPLY}))
+    [[ $1 == tree || $1 == data ]] || break
+    (( ${#paths[@]} <= 1000 && size <= 1048576 )) || no 64 "too many paths"
+done
 part='[a-z0-9]([a-z0-9-]*[a-z0-9])?'
 [[ $host =~ ^$part(\.$part)*$ ]] || no 64 "not a machine's full name"
 if [[ $1 == snapshots ]]; then
-    [[ -z $id$path ]] || no 64 "snapshots takes the machine only"
+    [[ -z $id && ${#paths[@]} -eq 0 ]] || no 64 "snapshots takes the machine only"
 else
     [[ $id =~ ^[0-9a-f]{64}$ ]] || no 64 "not a backup's full ID"
-    [[ $path == /?* && $path != */ && $path != *//* && $path/ != */./* && $path/ != */../* && $path != *[[:cntrl:]]* ]] || no 64 "not a path in a backup"
+    (( ${#paths[@]} )) || no 64 "no path"
+    for path in "${paths[@]}"; do
+        [[ $1 != data || $path == [fd]/* ]] || no 64 "f/PATH or d/PATH"
+        [[ $1 != data ]] || path=${path:1}
+        [[ $path == /?* && $path != */ && $path != *//* && $path/ != */./* && $path/ != */../* && $path != *[[:cntrl:]]* && ${#path} -le 4096 ]] || no 64 "not a path in a backup"
+    done
 fi
 
 if gone=$(unmounted "$data"); then no 66 "the disk of $gone is not mounted"; fi
@@ -65,16 +75,30 @@ repo=${real%/}/$host
 
 # One look at a time and one download at a time on this server: restic holds a repository's index in memory
 lock=${KIWI_RUN:-/run}/kiwi-backup-open
-case $1 in file|zip) lock=$lock-data ;; esac
+[[ $1 != data ]] || lock=$lock-data
 exec 9>"$lock.lock" || no 73 "no lock can be made in ${KIWI_RUN:-/run}"
 flock -w 20 9 || no 75 "it reads another backup already"
 
+# data: restic reads one path a run, so one run follows the other, in one container (one each took a third more time). The shell in it
+# takes the password's line and gives it to each on its standard input: printf is its own, so no process has it as an argument. It
+# waits for restic and passes the end on, or restic's lock would stay
+# shellcheck disable=SC2016
+each='IFS= read -r p; id=$1; shift; c=
+trap "kill \$c 2>/dev/null; wait \$c; exit 143" TERM INT HUP
+for a; do
+    k=${a%%/*}; a=${a#?}
+    if [ "$k" = f ]; then set -- "$id" "$a"; else set -- --archive tar -- "$id:$a" /; fi
+    [ "$k" = f ] && set -- -- "$@"
+    printf "%s\n" "$p" | restic -r /repo --no-cache --retry-lock 15s dump "$@" & c=$!
+    wait $c || exit $?
+    printf "\nkiwi-part-end\n" || exit 141
+done'
+one=(-r /repo --no-cache --retry-lock 15s) into=()
 case $1 in
-    snapshots) limit=170; ask=(snapshots --json --host "$host") ;;
-    ls) limit=170; ask=(ls --json -- "$id" "$path") ;;
-    tree) limit=170; ask=(ls --json --recursive -- "$id" "$path") ;;
-    file) limit=20h; ask=(dump -- "$id" "$path") ;;
-    zip) limit=20h; ask=(dump --archive zip -- "$id:$path" /) ;;
+    snapshots) limit=170; ask=("${one[@]}" snapshots --json --host "$host") ;;
+    ls) limit=170; ask=("${one[@]}" ls --json -- "$id" "${paths[0]}") ;;
+    tree) limit=170; ask=("${one[@]}" ls --json --recursive -- "$id" "${paths[@]}") ;;
+    data) limit=20h; into=(--entrypoint sh); ask=(-c "$each" sh "$id" "${paths[@]}") ;;
 esac
 # (a kernel without the memory controller, some boards': no limit, or the container would not start)
 most=(); [[ " $(cat /sys/fs/cgroup/cgroup.controllers 2>/dev/null) " != *" memory "* ]] || most=(--memory 2g)
@@ -87,5 +111,5 @@ trap over EXIT
 trap 'exit 143' TERM INT HUP
 trap 'exit 141' PIPE
 timeout -k 30 "$limit" "$rt" run --rm -i --name "$name" --pull=never --network none --log-driver none --security-opt label=disable \
-    "${most[@]}" -v "$repo:/repo:ro" -v "$repo/locks:/repo/locks" "$image" -r /repo --no-cache --retry-lock 15s "${ask[@]}" 9>&-
+    "${most[@]}" "${into[@]}" -v "$repo:/repo:ro" -v "$repo/locks:/repo/locks" "$image" "${ask[@]}" 9>&-
 {% endraw %}
