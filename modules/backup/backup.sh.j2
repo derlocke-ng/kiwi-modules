@@ -135,7 +135,7 @@ nc_scan() { # CONTAINER
         state=$(timeout -k 5 "$INSPECT_LIMIT" {{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' "$1" 2>/dev/null)
         case $? in 0) ;; 124|137) continue ;; *) return 0 ;; esac
         [ -n "$state" ] || return 0
-        if [ "$state" = true ] && {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep -q 'installed: true'; then
+        if [ "$state" = true ] && {{ runtime }} exec -u www-data "$1" php occ status 2>/dev/null | grep 'installed: true' >/dev/null; then
             {{ runtime }} exec -u www-data "$1" php occ files:scan --all >/dev/null 2>&1
             return
         fi
@@ -1478,6 +1478,8 @@ test_missed() { # waited|stopped: a test that a backup or a restore kept from ru
 }
 
 testable() { # the modules a test takes, in their order: those restored from here, with folders to keep
+    # (asked with grep to /dev/null, never grep -q: that one ends at the first match, this loop's next echo is cut
+    # off, and with pipefail a module that is here counts as not here: 13 of 12000 tries on a busy core)
     local m
     for m in "${MODULES[@]}"; do
         if [[ -z ${NO_RESTORE[$m]}${ASIDE[$m]} && -n ${FROZEN[$m]}${BULK[$m]} ]]; then echo "$m"; fi
@@ -1498,7 +1500,7 @@ test_next() { # the modules in the order the next test takes them
     local lines at='' part='' result='' fails='' m again=''
     lines=$(test_lines)
     read -r at part result fails _ < <(sort -n <<<"$lines" | tail -n 1)
-    if [[ $result == failed && $fails == 1 ]] && testable | grep -qx -- "$part"; then
+    if [[ $result == failed && $fails == 1 ]] && testable | grep -x -- "$part" >/dev/null; then
         again=$part
         echo "$part"
     fi
@@ -1589,7 +1591,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
     if [[ -n ${1:-} ]]; then
         [[ $1 =~ ^[a-z0-9][a-z0-9_-]*$ && -v "BULK[$1]" ]] || { echo "backup: no module $1 here (${MODULES[*]})" >&2; return 1; }
         [[ -z ${ASIDE[$1]} ]] || { echo "backup: $1 has only its own export in the backup: no restore test takes it" >&2; return 1; }
-        testable | grep -qx -- "$1" || { echo "backup: $1 is not restored from here, so it is not tested" >&2; return 1; }
+        testable | grep -x -- "$1" >/dev/null || { echo "backup: $1 is not restored from here, so it is not tested" >&2; return 1; }
         list=("$1")
     else
         mapfile -t list < <(test_next)

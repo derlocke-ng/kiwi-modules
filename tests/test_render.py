@@ -2558,6 +2558,13 @@ trap 'test_clean' EXIT
         rc, _o, err, _l, _d = self.restore_test("restore_test 'x$(id)'", src)
         self.assertEqual(rc, 1)
 
+    def test_a_restore_test_finds_its_module_on_a_busy_machine(self):
+        """The list of modules is still being written when its first name was found: with grep -q and pipefail
+        the module then counted as not restored from here (a gate under load, 28 Dec 2026)."""
+        slow = "testable() { echo vault; sleep 0.3; echo cloud; }\n"
+        rc, out, err, lines, _d = self.restore_test(slow + "restore_test vault", self.server_with())
+        self.assertEqual((rc, [x.split()[1:3] for x in lines]), (0, [["vault", "ok"]]), out + err)
+
     def test_a_restore_test_says_what_failed(self):
         def failed(src, module="cloud", **env):
             shutil.rmtree(os.path.join(self.tmp, "state"), ignore_errors=True)
