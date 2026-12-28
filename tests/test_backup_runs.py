@@ -1188,6 +1188,7 @@ class BackupRuns(unittest.TestCase):
         app starts: a power cut leaves neither an app unmarked on half of its data nor a mark over new work."""
         self.machine().put("monday")
         self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()      # (a machine with a history of its own keeps no list of what came back)
         os.remove(os.path.join(self.fake, "log"))
         self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
         d = os.path.join(self.docker, "kiwi", "backup")
