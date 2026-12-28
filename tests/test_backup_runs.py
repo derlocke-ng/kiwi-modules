@@ -578,6 +578,68 @@ class BackupRuns(unittest.TestCase):
         self.assertIn("paperless: no complete backup of it", self.said)
         self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("monday", "monday"), self.said)
 
+    def test_the_time_a_list_shows_brings_back_the_backup_of_that_second(self):
+        """The list has whole seconds, a run its nanoseconds: asked for with the list's time, the day before was taken."""
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        time.sleep(1.1)
+        self.put("tuesday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual(self.run_it("snapshots", "--json", "paperless"), 0, self.said)
+        newest = max(x["time"] for x in json.loads(self.said.split("\t", 1)[1]))
+        self.assertEqual(self.run_it("restore", "--at", newest[:19] + "Z", "paperless"), 0, self.said)
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("tuesday", "tuesday"), self.said)
+
+    def test_an_emptied_folder_does_not_follow_a_first_backup_that_was_not_whole(self):
+        self.machine().put("monday")
+        self.wrong("partial paperless,bulk open /data/x: input/output error")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.wrong()
+        for x in self.parts["BULK", "paperless"]:
+            shutil.rmtree(self.place(x))
+            os.makedirs(self.place(x))
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("its last backup has it", self.said)
+
+    def test_an_app_whose_second_folder_never_was_there_is_backed_up(self):
+        """Left out and said, as before: its run failed every night for a folder nobody ever had."""
+        self.machine().put("monday", "FROZEN")
+        for x in self.parts["BULK", "paperless"]:
+            shutil.rmtree(self.place(x), ignore_errors=True)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertIn("left out", self.said)
+        self.put("tuesday", "FROZEN")
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.read("FROZEN", "paperless"), "monday", self.said)
+
+    def test_an_app_that_never_had_a_whole_backup_is_listed(self):
+        self.machine().put("monday")
+        self.wrong("partial paperless,bulk open /data/x: input/output error")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.wrong()
+        self.assertEqual(self.run_it("snapshots", "--json"), 0, self.said)
+        got = [(x["tags"][0], x["hostname"]) for x in json.loads(self.said.split("\t", 1)[1])]
+        self.assertEqual({h for m, h in got if m == "paperless"}, {"sh3.home.pending"}, self.said)
+        self.assertEqual({h for m, h in got if m == "vault"}, {"sh3.home"}, self.said)         # (its pending ones are not a second line)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual(self.run_it("snapshots", "--json"), 0, self.said)
+        self.assertEqual({x["hostname"] for x in json.loads(self.said.split("\t", 1)[1])}, {"sh3.home"}, self.said)
+
+    def test_an_app_that_is_back_and_does_not_start_is_not_restored_again(self):
+        """Its data is whole. The next automatic restore put last night's over what it, or a person, had written since."""
+        self.machine().put("monday")
+        self.assertEqual(self.service(), 0, self.said)
+        self.rebuilt()
+        self.put("a fresh install")
+        self.wrong("start " + self.parts["SERVICES", "paperless"][-1] + ".service")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertIn("paperless: could not start it", self.said)
+        self.assertFalse(self.mark("not-back/paperless"))
+        self.put("written since")
+        self.wrong()
+        self.service()
+        self.assertEqual((self.read("FROZEN", "paperless"), self.read("BULK", "paperless")), ("written since", "written since"), self.said)
+
     def test_a_new_app_without_a_backup_does_not_keep_the_others_away(self):
         self.machine(modules=("vault",)).put("monday")
         self.assertEqual(self.service(), 0, self.said)

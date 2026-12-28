@@ -159,7 +159,7 @@ excludes() { # MODULE: sets the array EXCLUDES
 
 # Has this machine's newest snapshot of it on $TARGET anything in this folder? 1: no; 2: the server did not say
 had() { # MODULE KIND PATH
-    local id json some
+    local id json some ANY=yes      # (also of a run that did not go through: it can be the only copy there is)
     id=$(listed "$1" "$2") || return 2
     id=$(sort -n <<<"$id" | tail -n 1)
     [[ -n $id ]] || return 1
@@ -321,12 +321,7 @@ backup_to() { # every module to $TARGET
         thaw
         LIMIT=$BULK_LIMIT store "$m" bulk "${BULK[$m]}" || ok=0
         [[ -z ${UNDONE[$m]:-} ]] || ok=0
-        # No snapshot of a missing part: the files that could be read stay on the server, but cannot take a whole run's place.
-        if [[ -n ${FROZEN[$m]} && -n ${BULK[$m]} && -n ${saved[0]:-} && -z ${saved[1]:-} ]]; then
-            echo "backup: $m: only one part was stored" >&2
-            ok=0
-        fi
-        if (( ok )) && [[ -n ${saved[*]:-} ]] && ! LIMIT=$ASK_LIMIT restic -- rewrite --new-host "$HOST" "${saved[@]}"; then
+        if (( ok )) && [[ -n ${saved[*]:-} ]] && ! LIMIT=$BULK_LIMIT restic -- rewrite --new-host "$HOST" "${saved[@]}"; then
             echo "backup: $m: the completed backup could not be recorded at $at" >&2
             ok=0
         fi
@@ -626,7 +621,7 @@ let_up() { # MODULE: may start again
 {% endif %}
 }
 
-release() { # MODULE SERVICE...: also for start-anyway, which keeps what is there
+release() { # MODULE SERVICE...: also for start-anyway, which keeps what is there. 2: its data is back, and it did not start yet
     local m=$1 from
     shift
     from=$(moving_from "$m") || from=''
@@ -636,6 +631,9 @@ release() { # MODULE SERVICE...: also for start-anyway, which keeps what is ther
     fi
     if let_up "$m"; then
         service start "$@" && return 0
+        # Its data is whole and written down as back. A mark now would have the next automatic restore go over what it, or the
+        # person who repaired it by hand, has written since. A move keeps its marks: its data is still on the other machine
+        [[ -n $from ]] || return 2
         echo "backup: $m: could not start it" >&2
     fi
     # Removal, unmasking or a start can have worked for some of it. Put back both marks, including a move's source.
@@ -803,8 +801,17 @@ take_down() { # MODULE, for restore (its list, was and held): stopped and marked
     fi
 }
 
+start_late() { # MODULE...: what did not start by itself, once more now that the whole stack was asked to
+    local m list rc=0
+    for m; do
+        read -ra list <<<"${SERVICES[$m]:-}"
+        service start "${list[@]}" || { echo "backup: $m: could not start it" >&2; rc=1; }
+    done
+    return "$rc"
+}
+
 restore() { # [--at TIME] MODULE...
-    local m list kind at when rc=0 exact='' run broke touched was again held gone back=()
+    local m list kind at when rc=0 exact='' run broke touched was again held gone back=() late=()
     declare -A SNAP=()
     AFTER=0
     if [[ ${1:-} == --after ]]; then    # a move: the backup made there after the app stopped, by that machine's clock
@@ -815,6 +822,7 @@ restore() { # [--at TIME] MODULE...
     if [[ ${1:-} == --at ]]; then
         [[ -n ${2:-} ]] || { echo "usage: kiwi-stack restore [--at TIME] MODULE..." >&2; return 1; }
         at=$(date -d "$2" +%s%N 2>/dev/null) || { echo "backup: $2 is not a time date(1) understands" >&2; return 1; }
+        (( at % 1000000000 )) || at=$(( at + 999999999 ))       # (a list shows whole seconds: the backup of that second is meant)
         exact=1
         shift 2
     else
@@ -944,9 +952,11 @@ restore() { # [--at TIME] MODULE...
         fi
         [[ -z $broke || -z $held ]] || hold "$m" <<<"$held"     # (nothing of it was touched)
         if [[ -n $broke ]]; then let_up "$m" && service start "${list[@]}"; continue; fi
-        if {% if runtime != 'podman' %}in_turn {% endif %}release "$m" "${list[@]}"; then back+=("$m"); else rc=1; fi
+        {% if runtime != 'podman' %}in_turn {% endif %}release "$m" "${list[@]}"
+        case $? in 0) back+=("$m") ;; 2) back+=("$m"); late+=("$m") ;; *) rc=1 ;; esac
     done
     stack_up || rc=1
+    start_late "${late[@]}" || rc=1
     set_secrets "$SET_WAIT" "${back[@]}" || rc=1
     rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m"; done
@@ -960,6 +970,7 @@ restore() { # [--at TIME] MODULE...
 # the automatic restore does not put last night's data over what was made since: each one on the disk before it starts (a review,
 # 25 Dec 2026)
 came() { # MODULE: a short write on a full disk may have left half a name without its newline
+    ! mine || return 0          # (a machine with a history of its own keeps no list: a name left there kept the app out of a later Restore all)
     { printf '\n%s\n' "$1" >> "$DIR/came-back" && sync "$DIR/came-back" "$DIR"; } 2>/dev/null
 }
 
@@ -1126,17 +1137,27 @@ due() {
 }
 
 snapshots() { # [--json] MODULE...      --json: a line "server<TAB>restic's JSON" per server
-    local t m json='' tags=()
+    local t m json='' tags=() found more rest
     if [[ ${1:-} == --json ]]; then json=1; shift; fi
     for m; do tags+=(--tag "$m"); done
     for t in "${TARGETS[@]}"; do
         TARGET=$t
-        if [[ -n $json ]]; then
-            printf '%s\t%s\n' "$(name "$t")" "$(restic -- --no-lock --json snapshots --host "$HOST" "${tags[@]}" 2>/dev/null || echo null)"
-        else
-            echo "== $(name "$t")"
-            restic -- --no-lock snapshots --host "$HOST" "${tags[@]}"
-        fi
+        [[ -n $json ]] || { echo "== $(name "$t")"; restic -- --no-lock snapshots --host "$HOST" "${tags[@]}"; }
+        found=$(restic -- --no-lock --json snapshots --host "$HOST" "${tags[@]}" 2>/dev/null) || found=null
+        # No run of an app went through yet: a restore takes what is stored of it, so it is listed as well
+        more=''
+        [[ $found == null ]] || more=$(restic -- --no-lock --json snapshots --host "$HOST.pending" "${tags[@]}" 2>/dev/null) || more=''
+        for m in "${@:-${MODULES[@]}}"; do
+            [[ $more == *"\"$m\""* && $found != *"\"$m\""* ]] || continue
+            if [[ -z $json ]]; then
+                echo "$m: no complete backup yet, only:"
+                restic -- --no-lock snapshots --host "$HOST.pending" --tag "$m"
+                continue
+            fi
+            rest=$(restic -- --no-lock --json snapshots --host "$HOST.pending" --tag "$m" 2>/dev/null) && [[ $rest == '['*'{'*']' ]] || continue
+            if [[ $found == *'{'* ]]; then found=${found%]*},${rest#[}; else found=$rest; fi
+        done
+        [[ -z $json ]] || printf '%s\t%s\n' "$(name "$t")" "$found"
     done
 }
 
@@ -1507,8 +1528,14 @@ case "${1:-}" in
                     [[ -z $path ]] || sync -f "$path" || { echo "backup: $2: $path could not be written to the disk" >&2; exit 1; }
                 done
                 read -ra list <<<"${SERVICES[$2]:-}"
-                {% if runtime != 'podman' %}in_turn {% endif %}release "$2" "${list[@]}" || exit 1
-                stack_up && set_secrets "$SET_WAIT" "$2" && settled ;;                 # (its data is what is there now: no automatic restore goes over it)
+                {% if runtime != 'podman' %}in_turn {% endif %}release "$2" "${list[@]}"
+                (( $? != 1 )) || exit 1
+                k=0
+                stack_up || k=1
+                start_late "$2" || k=1
+                set_secrets "$SET_WAIT" "$2" || k=1
+                settled || k=1                  # (its data is what is there now: no automatic restore goes over it)
+                exit "$k" ;;
     emptied)    [[ -n ${2:-} && -v "BULK[${2:-}]" ]] || { echo "usage: backup.sh emptied MODULE   (${MODULES[*]})" >&2; exit 1; }
                 mkdir -p "$DIR/emptied" && touch "$DIR/emptied/$2" && echo "backup: the next backup takes $2 as it is now" ;;
     *)          echo "usage: kiwi-stack backup [--new] | snapshots [--json] [MODULE...] | restore [--from MACHINE] [--at TIME] MODULE...; backup.sh restore-test [MODULE]" >&2; exit 1 ;;

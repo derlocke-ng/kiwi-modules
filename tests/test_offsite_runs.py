@@ -859,6 +859,19 @@ class OffsiteRuns(unittest.TestCase):
         self.store("sh3.home", ["a"])
         self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefg")), self.said)
 
+    def test_a_new_backup_takes_nothing_from_the_word_that_was_said(self):
+        """Machines back up between the prune and the night's copy: every one of them took the word away, and nothing was cleaned."""
+        for who in ({"KIWI_PRUNED": "1"}, {}):
+            with self.subTest(who=who):
+                self.store("sh3.home", list("abcdefgh"))
+                self.assertEqual(self.copy(), 0, self.said)
+                self.store("sh3.home", list("abcdefg"))
+                with unittest.mock.patch.dict(os.environ, who):
+                    self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+                self.store("sh3.home", list("abcdefgi"))        # i is new
+                self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("abcdefgi")), self.said)
+                self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
+
     def test_a_prune_does_not_cover_lost_packs(self):
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)

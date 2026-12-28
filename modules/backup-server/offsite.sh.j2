@@ -210,24 +210,19 @@ end_moves() {
         finish "$from" "$to" "$sum" || { [[ $from != .gone/* ]] || from=$to; halved+=("$from"); }
     done
 }
-# The prune holds offsite.lock and calls fewer just after forget. Only snapshots gone from the last list
-# by then may go from the copy. A later loss, even of the same repository, needs looking at.
-permission() { # NAME manual|prune: the repository and the snapshots here when fewer was said
-    local config ids
-    if [[ -d $data/$1/snapshots ]]; then
-        find "$data/$1/snapshots" -type f -printf '%f\n' > "$run/ids" && sort -o "$run/ids" "$run/ids" || return 1
-    else
-        : > "$run/ids" || return 1
-    fi
-    config=$(sha256sum < "$data/$1/config") || return 1
+# The prune holds offsite.lock and calls fewer just after forget. What was gone by then may go from the copy. A later loss, even
+# of the same repository, needs looking at: everything that was here then has to be here still. New backups take nothing from it.
+permission() { # NAME manual|prune: the repository fewer is said of. What it holds goes into $run/files
+    local config
     if [[ $2 == manual ]]; then
         # A person's word covers the packs too. Their names are their sums. Locks come and go during a backup.
-        find "$data/$1" -type f ! -path "$data/$1/locks/*" -printf '%P %s\n' > "$run/files" &&
-            sort -o "$run/files" "$run/files" && ids=$(sha256sum < "$run/files") || return 1
+        find "$data/$1" -type f ! -path "$data/$1/locks/*" -printf '%P %s\n' > "$run/files" || return 1
+    elif [[ -d $data/$1/snapshots ]]; then
+        find "$data/$1/snapshots" -type f -printf 'snapshots/%P %s\n' > "$run/files" || return 1
     else
-        ids=$(sha256sum < "$run/ids") || return 1
+        : > "$run/files" || return 1
     fi
-    echo "${config%% *} ${ids%% *}"
+    sort -o "$run/files" "$run/files" && config=$(sha256sum < "$data/$1/config") && echo "${config%% *}"
 }
 
 fewer() { # NAME
@@ -235,18 +230,16 @@ fewer() { # NAME
     if [[ ${KIWI_PRUNED:-} == 1 ]]; then mode=prune
     else exec 8>"$lock" && flock 8 || return 1; fi
     state=$(permission "$1" "$mode") || return 1
-    echo "$mode $1 $state" > "$new" || return 1
-    if [[ -s $dir/offsite-listed ]]; then
-        awk -F/ -v n="$1" '$1 == n && $2 == "snapshots" {print $3}' "$dir/offsite-listed" > "$run/before" &&
-            comm -23 "$run/before" "$run/ids" >> "$new" || return 1
-    fi
+    { echo "$mode $1 $state" && cat "$run/files"; } > "$new" || return 1
     sync "$new" && mv -fT "$new" "$dir/offsite-fewer.$1" || return 1
     sync "$dir" || { rm -f "$dir/offsite-fewer.$1"; return 1; }
 }
-
-forgotten() { # NAME LIST: each missing snapshot was named when fewer was asked
-    tail -n +2 "$dir/offsite-fewer.$1" > "$run/forgotten" && comm -23 "$2" "$run/forgotten" > "$run/extra" || return 1
-    [[ ! -s $run/extra ]] || { echo "$1: more snapshots are missing than fewer named"; return 1; }
+still_here() { # NAME: all that was here when fewer was said (after `permission`)
+    tail -n +2 "$dir/offsite-fewer.$1" | comm -23 - "$run/files" > "$run/extra" && [[ ! -s $run/extra ]]
+}
+gone_before() { # NAME LIST: none of these snapshots was here when fewer was said
+    sed -n '2,$ s#^snapshots/\(.*/\)\{0,1\}\([^ /]*\) [0-9]*$#\2#p' "$dir/offsite-fewer.$1" | sort > "$run/then" && comm -12 "$run/then" "$2" > "$run/extra" || return 1
+    [[ ! -s $run/extra ]] || { echo "$1: more snapshots are missing than when fewer was said"; return 1; }
 }
 
 repository_name() { [[ $1 =~ ^[A-Za-z0-9._-]+$ && $1 != . && $1 != .. && $1 != .gone ]]; }
@@ -338,7 +331,7 @@ case "${1:-}" in
              fi
              { : > "$dir/offsite-first" && sync "$dir"; } || exit 1
              if (( ${#names[@]} )); then
-                 rm -f "$pending" || exit 1
+                 rm -f "$pending" && sync "$dir" || exit 1
                  echo "they are back. This machine restores its apps now; every other one that was installed anew, at its next backup"
                  flock -u 8
                  systemctl start --no-block "$own" 2>/dev/null || true
@@ -510,9 +503,6 @@ lost() { # NAME
     (( rc == 0 )) || return 2
     if [[ -n $grant ]]; then
         [[ $grant != changed ]] || return 3
-        sed '/^$/d' <<< "$names" > "$run/remote" && sort -o "$run/remote" "$run/remote" &&
-            comm -23 "$run/remote" "$run/ids" > "$run/missing" || return 2
-        forgotten "$n" "$run/missing" || return 3
     fi
     away=$(grep -c . <<< "$names")
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
@@ -531,7 +521,7 @@ lost() { # NAME
     fi
     # A prune can explain the missing snapshots. It says nothing about a loss of packs.
     if (( away >= 4 || here == 0 )) && { (( ${bytes:-0} * 2 < theirs )) || { [[ $grant != prune ]] && (( here * 2 < away )); }; }; then
-        echo "$n" >> "$dir/offsite-shrunk"
+        printf '%s\n' "$n" >> "$dir/offsite-shrunk"
         return 0
     fi
     return 1
@@ -562,7 +552,7 @@ if there=$(rclone lsf --dirs-only kiwi:); then
                 grant=changed
                 if read -r mode recorded < "$dir/offsite-fewer.$n" && [[ $mode == manual || $mode == prune ]]; then
                     state=$(permission "$n" "$mode") || { unread+=("$n"); skip+=(--exclude "/$n/**"); continue; }
-                    [[ $recorded != "$n $state" ]] || grant=$mode
+                    if [[ $recorded == "$n $state" ]] && still_here "$n"; then grant=$mode; fi
                 fi
             fi
             same "$n"
@@ -689,7 +679,7 @@ gone_there() {
             # Check the very list that moves, too: the first listing may have been short.
             local n
             for n in "${allowed[@]}"; do
-                awk -F/ -v n="$n" '$1 == n {print $3}' "$run/gone" > "$run/wanted" && forgotten "$n" "$run/wanted" || return 1
+                awk -F/ -v n="$n" '$1 == n {print $3}' "$run/gone" | sort > "$run/wanted" && gone_before "$n" "$run/wanted" || return 1
             done
         fi
         rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/gone --stats 0 || return 1
