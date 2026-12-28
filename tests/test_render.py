@@ -7369,6 +7369,8 @@ esac
                     '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
                     '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
                     '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
+                    '  "person create staff-group "*|*"--mail taken@corp.example"|"person validity expire-at hugo "*) exit 1 ;;\n'
+                    '  "person credential create-reset-token dora "*) echo "https://x/ui/reset?token=abc-1" ;;\n'
                     '  "group list -o json") echo \'[{"name": ["staff"], "member": ["anna@id.sh3.home"]}]\' ;;\n'
                     '  "group get staff") [ -f $B/staff ] && { echo "member: anna@id.sh3.home"; echo "member: bert@id.sh3.home"; echo "name: staff"; } ;;\n'
                     '  "group create staff") touch $B/staff ;;\n'
@@ -7390,7 +7392,27 @@ esac
         self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "carla", "link": "", "used": ""}), r.stderr)
         self.assertFalse([c for c in cmds if "create-reset-token" in c])
         self.assertIn("person update carla --mail carla@id.sh3.home", cmds)
+        # a name that is there is said so, and nothing else is: Kanidm away, a group of that name, an address it does not take
+        r, cmds = run("create", "anna")
+        self.assertEqual((r.returncode, r.stderr.strip()), (3, "accounts: anna exists already"))
+        self.assertFalse([c for c in cmds if c.startswith("person create")])
+        r, cmds = run("create", "staff-group", "Staff", "", "--no-link")
+        self.assertEqual((r.returncode, "did not make staff-group" in r.stderr), (4, True), r.stderr)
+        r, cmds = run("create", "emil", "Emil", "taken@corp.example", "--no-link")
+        self.assertEqual((r.returncode, r.stderr.strip()), (4, "accounts: Kanidm did not take the address taken@corp.example"))
+        self.assertIn("person delete emil", cmds)                             # (else the next try found the name taken)
+        r, cmds = run("create", "frida", "-Frida", "", "--no-link")
+        self.assertEqual((r.returncode, [c for c in cmds if c.startswith("person")]), (2, []), r.stderr)
+        # one that may not log in yet: never there without its expiry
+        r, cmds = run("create", "gerd", "Gerd", "", "--no-link", "--disabled")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(cmds.index("person create gerd Gerd"), cmds.index("person validity expire-at gerd 1970-01-01T00:00:00+00:00"))
+        r, cmds = run("create", "hugo", "Hugo", "", "--no-link", "--disabled")
+        self.assertEqual((r.returncode, "person delete hugo" in cmds), (4, True), r.stderr)
+        r, cmds = run("create", "ida")                                        # (Kanidm gave no token: no link that leads nowhere)
+        self.assertEqual((r.returncode, json.loads(r.stdout)["link"]), (0, ""), r.stderr)
         r, cmds = run("create", "dora")                                       # the page's: with its link
+        self.assertEqual(json.loads(r.stdout)["link"], "https://id.sh3.home/ui/reset?token=abc-1")
         self.assertTrue([c for c in cmds if c.startswith("person credential create-reset-token dora")])
         r, cmds = run("disable", "anna")
         self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "anna", "active": False}), r.stderr)
@@ -7420,7 +7442,8 @@ esac
         r, cmds = run("group", "staff", "delete")
         self.assertEqual(json.loads(r.stdout), {"group": "staff", "exists": False})
         # Kanidm's own groups: never through the script, neither here nor through `member`
-        for words in (("group", "idm_admins", "add", "anna"), ("group", "system_admins", "delete"), ("member", "idm_people_admins", "anna", "on")):
+        for words in (("group", "idm_admins", "add", "anna"), ("group", "system_admins", "delete"), ("member", "idm_people_admins", "anna", "on"),
+                      ("group", "kiwi_not_admin", "remove", "anna"), ("create", "system_bot")):
             r, cmds = run(*words)
             self.assertEqual(r.returncode, 2, words)
             self.assertIn("Kanidm's own groups", r.stderr)
