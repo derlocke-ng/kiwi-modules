@@ -5,6 +5,7 @@ import glob
 import hashlib
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -181,6 +182,7 @@ class OffsiteRuns(unittest.TestCase):
         node["docker_dir"] = os.path.join(self.tmp, "docker")
         node["backup-server"] = {"clients": ["sh3.home"], "offsite_url": "https://dav.example.org/kiwi", "offsite_user": "me", "offsite_password": "p"}
         out = self.render("off", dict(SH3, node=node))
+        self.unit = os.path.join(out, "host-units", "kn-backup-offsite-first.service")
         self.dir = os.path.join(self.tmp, "docker", "kn-backup-server")
         os.makedirs(os.path.dirname(self.dir))
         shutil.copytree(os.path.join(out, "kn-backup-server"), self.dir)
@@ -201,6 +203,12 @@ class OffsiteRuns(unittest.TestCase):
         self.script = os.path.join(self.tmp, "backup-offsite.sh")
         with open(self.script, "w") as f:
             f.write(script)
+
+        self.command("systemctl", 'echo "$*" >> "$FAKE/started"')
+
+    def command(self, name, body):
+        self.fake_file(name, "#!/bin/bash\n" + body + "\n")
+        os.chmod(os.path.join(self.fake, name), 0o755)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -235,7 +243,7 @@ class OffsiteRuns(unittest.TestCase):
             f.write("config of " + name)
 
     def copy(self, *argv, cut=0):
-        env = dict(os.environ, FAKE=self.fake, **({"BASH_ENV": self.cuts, "CUT": str(cut)} if cut else {}))
+        env = dict(os.environ, FAKE=self.fake, PATH=self.fake + ":" + os.environ["PATH"], **({"BASH_ENV": self.cuts, "CUT": str(cut)} if cut else {}))
         r = subprocess.run(["bash", self.script, *argv], capture_output=True, text=True, env=env, timeout=60)
         self.said = r.stdout + r.stderr
         return r.returncode
@@ -386,7 +394,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertIn("new", self.held("sh3.home"))
         self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)          # on purpose: once
         self.assertEqual((self.copy(), self.held("sh3.home"), self.good()), (0, ["h", "new"], True), self.said)
-        self.assertFalse(os.path.exists(os.path.join(self.dir, "offsite-fewer")))
+        self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
 
     def test_the_alarm_does_not_end_by_itself(self):
         """Every night brings new snapshots: after a week they were half as many as the copy's, and it deleted the rest."""
@@ -803,12 +811,203 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("bcdefgh"))
 
     # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
+    def test_only_a_whole_permission_for_this_history_can_replace_the_copy(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new"])
+        for line in ("sh3.home\n", "sh3.home"):
+            with open(os.path.join(self.dir, "offsite-fewer"), "w") as f:
+                f.write(line)
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        with open(self.data + "/sh3.home/config", "w") as f:
+            f.write("yet another history")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+        self.assertEqual(self.put_away(), [])
+
+    def test_a_failed_permission_write_cannot_replace_the_copy(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.another("sh3.home", ["new"])
+        for fail in ("exit 1", '[[ $1 != "%s" ]]' % self.dir):
+            self.command("sync", fail)
+            self.assertEqual(self.copy("fewer", "sh3.home"), 1, self.said)
+            self.command("sync", "exit 0")
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcd")), self.said)
+
+    def test_a_permission_by_hand_does_not_cover_a_later_loss_of_data(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("ab"))
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        os.remove(self.data + "/sh3.home/data/ab/pack-a")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+        self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+
+    def test_a_prune_allows_only_the_snapshots_it_forgot(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("abcdefg"))
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        for left in ("ab", "abcdef"):
+            self.store("sh3.home", list(left))                  # one extra lost is a loss too
+            self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+            self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+        self.store("sh3.home", list("abcdefg"))
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("abcdefg")), self.said)
+        self.store("sh3.home", ["a"])
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefg")), self.said)
+
+    def test_a_prune_does_not_cover_lost_packs(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("ab"))
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        shutil.rmtree(self.data + "/sh3.home/data")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+        self.assertEqual(self.held("sh3.home"), list("abcdefgh"))
+
+    def new_store(self):
+        self.store("sh3.home", list("abc"))
+        shutil.move(self.data + "/sh3.home", self.there)
+        self.pending = self.dir + "/offsite-pending"
+        self.first = self.dir + "/offsite-first"
+
+    def test_publication_sync_is_retried_without_replacing_the_repository(self):
+        self.new_store()
+        self.command("sync", '[[ $1 != "%s" ]]' % self.data)
+        self.assertEqual(self.copy("first"), 1, self.said)
+        with open(self.data + "/sh3.home/local", "w") as f:
+            f.write("newer")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.assertTrue(os.path.isfile(self.pending))
+        self.assertFalse(os.path.exists(self.first))
+        self.command("sync", "exit 0")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertTrue(os.path.isfile(self.data + "/sh3.home/local"))
+
+    def test_pending_wins_until_the_completion_sync_works(self):
+        self.new_store()
+        self.command("sync", '[[ $1 != "%s" || ! -e "%s" ]]' % (self.dir, self.first))
+        for _ in range(2):
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertTrue(os.path.exists(self.pending))
+            self.assertNotIn("they are back", self.said)
+            self.assertFalse(os.path.exists(self.fake + "/started"))
+        self.command("sync", "exit 0")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertIn("they are back", self.said)
+        self.assertFalse(os.path.exists(self.pending))
+        self.assertEqual(self.copy("first"), 0, self.said)
+        with open(self.fake + "/started") as f:
+            self.assertEqual(f.read().splitlines(), ["start --no-block kn-backup.service"])
+
+    @unittest.skipUnless(shutil.which("systemd-analyze"), "needs systemd-analyze condition")
+    def test_pending_lets_the_first_job_run_even_with_both_marks(self):
+        def starts():
+            # systemd needs every ordinary condition and one of the ones with |. No running manager in this test.
+            required, triggers = [], []
+            with open(self.unit) as f:
+                for line in f:
+                    key, _, arg = line.strip().partition("=")
+                    if key == "ConditionPathExists":
+                        group = triggers if arg.startswith("|") else required
+                        path = arg.lstrip("|")
+                        group.append(os.path.exists(path.lstrip("!")) != path.startswith("!"))
+                    if key == "ExecCondition":
+                        required.append(subprocess.run(shlex.split(arg)).returncode == 0)
+            return all(required) and (not triggers or any(triggers))
+
+        self.assertTrue(starts())
+        for mark in ("offsite-first", "offsite-last"):
+            open(os.path.join(self.dir, mark), "w").close()
+            self.assertFalse(starts())
+        with open(os.path.join(self.dir, "offsite-pending"), "w") as f:
+            f.write("sh3.home\n")
+        self.assertTrue(starts())
+
+    def test_an_existing_pack_without_a_config_is_left_for_recovery(self):
+        self.new_store()
+        d = self.data + "/sh3.home"
+        os.makedirs(d)
+        with open(d + "/pack", "w") as f:
+            f.write("keep")
+        for empty in (False, True):
+            if empty:
+                open(d + "/config", "w").close()
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertTrue(os.path.exists(self.pending))
+            self.assertFalse(os.path.exists(self.first))
+            with open(d + "/pack") as f:
+                self.assertEqual(f.read(), "keep")
+
+    def test_a_night_before_the_first_retry_cannot_cancel_recovery(self):
+        self.new_store()
+        self.flag("down")
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.flag("down", False)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertFalse(self.good())
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertEqual(sorted(os.listdir(self.data + "/sh3.home/snapshots")), list("abc"))
+
+    def test_forget_checks_again_after_it_has_the_lock(self):
+        self.new_store()
+        self.command("flock", 'mkdir -p "%s/sh3.home" && echo back > "%s/sh3.home/config"' % (self.data, self.data))
+        self.assertEqual(self.copy("forget", "sh3.home"), 1, self.said)
+        self.assertEqual(self.held("sh3.home"), list("abc"))
+
+    def test_a_client_name_that_begins_with_a_dash_comes_back(self):
+        from kiwimodules import modules, schema
+        from kiwimodules.util import KiwiError
+        clients = next(x for x in modules.discover().get("backup-server").settings if x.key == "clients")
+        name = "-old.home"
+        self.assertEqual(schema.coerce(clients, [name], "backup-server"), [name])
+        self.store(name, list("abc"))
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.data + "/" + name)
+        self.good()
+        self.assertEqual(self.copy("first"), 0, self.said)
+        self.assertEqual(sorted(os.listdir(self.data + "/" + name + "/snapshots")), list("abc"))
+        self.assertEqual(self.copy("fewer", name), 0, self.said)
+        shutil.rmtree(self.data + "/" + name)
+        self.assertEqual(self.copy("forget", name), 0, self.said)
+        for bad in (".", ".."):
+            with self.assertRaises(KiwiError):
+                schema.coerce(clients, [bad], "backup-server")
+
+    def test_another_clients_name_is_never_used_for_scratch_space(self):
+        self.new_store()
+        self.store(".sh3.home.incoming", ["keep"])
+        self.assertEqual(self.copy("bring-back", "sh3.home"), 0, self.said)
+        self.assertTrue(os.path.isfile(self.data + "/.sh3.home.incoming/snapshots/keep"))
+
+    def test_only_the_offsite_copy_needs_the_name_of_its_archive(self):
+        import contextlib
+        import io
+        from kiwimodules import cli
+        node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
+        node["modules"] = ["vpn-client", "reverse-proxy", "backup-server"]
+        node["backup-server"] = {"clients": [".gone"]}
+        self.render("local", dict(SH3, node=node))
+        node["backup-server"].update(offsite_url="https://dav.example.org/kiwi", offsite_user="me", offsite_password="p")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(cli.main(["render", self.write("archive", dict(SH3, node=node)), "-o", self.tmp + "/archive.bundle"]), 1)
+        self.assertIn(".gone", err.getvalue())
+        self.assertEqual(self.copy("forget", ".gone"), 2, self.said)
+
     def test_a_prunes_word_holds_for_the_repository_it_pruned(self):
         """kiwi-server prune says "fewer" for a machine's repository when it forgets an app that moved away. Said for the name, it
         also let a new history of that name take the copy's place, and the copy's own went into .gone for good after 30 days."""
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)
-        self.store("sh3.home", list("ab"))                      # pruned: much less, the same repository
+        # forget removes snapshots. Packs can belong to the remaining snapshots too: losing most of those is a separate alarm.
+        for s in "cdefgh":
+            os.remove(self.data + "/sh3.home/snapshots/" + s)
         with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
             self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
         self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("ab")), self.said)
@@ -818,6 +1017,18 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("ab")), self.said)
         self.assertIn("NOT in the copy: the backups of sh3.home.", self.said)
         self.assertEqual(self.config("sh3.home"), "config of sh3.home")
+
+    def test_changed_config_invalidates_the_prunes_word_even_when_the_copy_matches(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        for s in "bcdefgh":             # all packs stay: the check of their size must not catch this for the config check
+            os.remove(self.data + "/sh3.home/snapshots/" + s)
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        for d in (self.data, self.there):
+            with open(d + "/sh3.home/config", "w") as f:
+                f.write("different")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
 
     def test_what_comes_back_without_its_config_takes_no_name(self):
         """A repository without its config is none: published, a client would start one of its own over its packs."""
@@ -851,7 +1062,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(log[:2], [pending, d], log)
         for n in ("m1.home", "sh3.home"):
             i = log.index(["copy", "kiwi:" + n, "/back"])
-            self.assertEqual(log[i + 1:i + 3], [["sync", "-f", self.data + "/." + n + ".incoming"], ["sync", self.data]], log)
+            self.assertEqual(log[i + 1:i + 3], [["sync", "-f", self.data + "/." + n + ".incoming+"], ["sync", self.data]], log)
         self.assertEqual(log[-1], d, log)                       # offsite-first, before the list goes
         self.assertEqual(sorted(os.listdir(self.data)), ["m1.home", "sh3.home"])
 
@@ -863,6 +1074,9 @@ class OffsiteRuns(unittest.TestCase):
         self.assertNotIn("holds nothing", self.said)
 
     def test_a_name_of_dots_is_no_repository(self):
+        for d in (self.data, self.tmp):
+            with open(os.path.join(d, "config"), "w") as f:
+                f.write("a config")
         for n in ("..", "."):
             self.assertEqual(self.copy("bring-back", n), 1, self.said)
             self.assertIn("not a name of a repository", self.said)
