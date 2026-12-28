@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.239.0 — Linked networks, VPN groups and the mesh cover exactly what they name
+
+- Hardening of a master's VPN rules: what a group may reach and what a linked network is shared cover exactly what they name; a refusal stands before every local grant; groups, isolated subnets and links are checked before anything is rendered
+- Linked networks: each partner's rules cover exactly the addresses WireGuard gives it, also when one VPN subnet lies inside another; translated ranges must have the same size; a second exit is refused by name; a group reaches a linked network that is seen here at another address
+- VPN peers: a cut against a machine's next key takes both of its keys out; a changed wg0.conf is loaded only when it came out whole; a removed key takes away only the peer it belongs to
+- Mesh: the addresses of a master that is given by name take turns until one answers, IPv6 ones too; the rules of the PCs at home go only once no PC is a peer any more; stopping the app keeps the check of the VPN's source addresses
+- VPN client: SSH, 80, 443 and the forwards are opened in the network's own tunnel only; it takes the mesh app's standby masters and says that it moved only when the new address is in its file
+- Second master: its phone range counts as the VPN's own (Nostr relay, fail2ban); groups of the home network on a gateway node hold for its range too
+- Ports in a compose file's long form reach the quadlet unit and the check for ports used twice; `expose` reaches the unit
+- Pi-hole's page on a master is reached on its loopback port also without the reverse proxy; a setting named `listen` that is a list is no address to bind to
+- SFTP on SSH's port gives a warning; a virtual address without its address is named; Tang without a ring writes no broken firewall rule
+- kiwi-modules without kiwi-server: only the secrets of what is turned on are asked for; a plain VPN server says that it needs its wg0.conf
+- Two drills refuse to run outside a VM's own network namespaces, as the others do
+
 ## 0.238.1 — 0.238.1: a master opens nothing towards its exit tunnel
 
 - Hardening: a master's VPN client opens nothing towards its exit tunnel. What lets the members in through a node's tunnel (80 and 443, their redirect to the reverse proxy) was written on a master too; a master's sites answer in the VPN server's network namespace. What an administrator names by hand stays.
