@@ -19,7 +19,20 @@ env:
   TAG: 1.0-kiwi1
 
 jobs:
+  test:      # on a machine of each kind: QEMU's user emulation cannot ask the kernel for its routing rules (ip rule show)
+    strategy:
+      matrix:
+        on: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.on }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: test the tools in the server image
+        run: |
+          docker build -t wireguard:test -f images/wireguard/Containerfile images/wireguard
+          docker run --rm -i wireguard:test /bin/bash < images/wireguard/test.sh
+
   image:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,12 +44,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: test the tools in the server image
-        run: |
-          for arch in amd64 arm64; do
-            docker buildx build --platform linux/$arch --load -t wireguard:test -f images/wireguard/Containerfile images/wireguard
-            docker run --rm -i --platform linux/$arch wireguard:test /bin/bash < images/wireguard/test.sh
-          done
       - uses: docker/build-push-action@v6
         with:
           context: images/wireguard
