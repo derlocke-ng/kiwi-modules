@@ -44,7 +44,6 @@ master:
   docker_dir: $d/out
   mesh_subnet: 10.8.0.0/16
   vpn-server:
-    wg_easy: false
     wg_host: 203.0.113.1
     federation:
       narrow: { endpoint: $endpoint, public_key: "${P[N]}", mesh: $5, domain: narrow, dns: ${5%.*}.1$seen }

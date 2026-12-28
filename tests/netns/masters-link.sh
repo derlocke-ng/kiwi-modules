@@ -75,7 +75,6 @@ master:
   docker_dir: $W/$m/out
   mesh_subnet: 10.8.0.0/16
   vpn-server:
-    wg_easy: false
     wg_host: ${PUB[$m]}
     server_ip: ${AT[$m]}
     phones_subnet: "$([ "$m" = b ] && echo 10.9.0.0/16)"
@@ -202,7 +201,7 @@ for n in x y z c q; do machine $n; done; for n in pa pg pf pl; do phone $n; done
 for n in x q; do cut_off $n a; through $n b; done; cut_off z b; through z a; cut_off pl b
 for n in x y z c q; do serve $n 8000; serve $n 8001; done; serve pl 8000
 master a; master b
-own_ports() { serve "$1" 51821; serve "$1" 8090; }
+own_ports() { serve "$1" 80; serve "$1" 8090; }
 own_ports a; own_ports b
 
 echo "== 1 the link"
@@ -228,9 +227,9 @@ is "$(word pg 10.8.0.5 8000)" same "guests reach x's port 8000"
 is "$(word pg 10.8.0.5 8001)" refused "not its port 8001"
 is "$(word pf 10.8.0.5 8000)" refused "family reaches y only: not x"
 is "$(word pf 10.8.0.2 8090)" refused "nor a port of the second master"
-is "$(word pg 10.8.0.2 51821)" refused "guests do not open the second master's admin page"
-is "$(word pa 10.8.0.2 51821)" same "an admin phone does"
-is "$(word pl 10.8.0.2 51821)" refused "a phone in no group does not (admin_from_mesh is off)"
+is "$(word pg 10.8.0.2 80)" refused "guests do not open the second master's admin page"
+is "$(word pa 10.8.0.2 80)" same "an admin phone does"
+is "$(word pl 10.8.0.2 80)" refused "a phone in no group does not (admin_from_mesh is off)"
 is "$(word pl 10.8.0.2 8090)" same "it opens the second master's other port"
 is "$(word q 10.8.0.7 8000)" refused "a machine in quarantine does not reach z"
 is "$(word q 10.8.0.1 8090)" refused "nor a port of the first master"
@@ -253,11 +252,11 @@ is "$(at a wg show wg-masters allowed-ips | cut -f2 | tr ' ' '\n' | sort | tr '\
 echo "== 4b a device cut off at one master, not yet at the other; one that only the other one has"
 is "$(word pa 10.9.0.1 8090)$(word pa 10.9.0.7 8000)" samesame "through the second master: the first one's port, and z"
 at a wg set wg0 peer "${P[pa]}" remove; sleep 6
-is "$(word pa 10.9.0.1 8090)$(word pa 10.9.0.1 51821)$(word pa 10.9.0.7 8000)" refusedrefusedrefused "cut at the first one: its port, its admin page, z"
+is "$(word pa 10.9.0.1 8090)$(word pa 10.9.0.1 80)$(word pa 10.9.0.7 8000)" refusedrefusedrefused "cut at the first one: its port, its admin page, z"
 at a wg set wg0 peer "${P[pa]}" allowed-ips "${VPN[pa]}/32"; under "$(until_ok 60 get pa 10.8.0.5 8000)" 45 "a peer again: x is reached after, s"
 at b wg set wg0 peer "${P[pl]}" allowed-ips 10.8.3.99/32; at pl ip addr add 10.8.3.99/32 dev wg0
 back_on pl b; at pl ip route add 10.9.0.1 dev wg0 src 10.8.3.99; sleep 3
-is "$(word pl 10.9.0.1 51821)" refused "an address in the admins' range that the first master has given to nobody: its admin page"
+is "$(word pl 10.9.0.1 80)" refused "an address in the admins' range that the first master has given to nobody: its admin page"
 at pl ip route del 10.9.0.1; at pl ip addr del 10.8.3.99/32 dev wg0; cut_off pl b; at b wg set wg0 peer "${P[pl]}" allowed-ips "${VPN[pl]}/32"
 echo "== 4c the loop of the link is killed"
 loop() { local p; for p in $(ip netns pids "$1"); do if tr '\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q '^bash /etc/wireguard/masters.sh'; then echo "$p"; return; fi; done; }

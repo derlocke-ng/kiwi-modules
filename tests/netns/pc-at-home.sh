@@ -99,7 +99,6 @@ master:
   docker_dir: $W/$m/out
   mesh_subnet: 10.8.0.0/16
   vpn-server:
-    wg_easy: false
     wg_host: ${PUB[$m]}
     server_ip: ${AT[$m]}
     phones_subnet: "$([ "$m" = b ] && echo 10.9.0.0/16)"

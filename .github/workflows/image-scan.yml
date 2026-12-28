@@ -8,7 +8,7 @@ on:
   schedule:
     - cron: '41 4 * * 1'      # Mondays, 04:41 UTC
   workflow_run:
-    workflows: ["tang image", "strfry image", "ejabberd image", "keepalived image"]
+    workflows: ["tang image", "strfry image", "ejabberd image", "keepalived image", "wireguard image"]
     types: [completed]
     branches: [main]
   workflow_dispatch:

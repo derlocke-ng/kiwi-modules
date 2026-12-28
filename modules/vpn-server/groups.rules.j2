@@ -70,12 +70,12 @@
 
 # group {{ gname }} ({{ subnet }}): reach {{ reach | join(', ') if reach else 'nothing' }}; other clients {{ 'yes' if peers else 'no' }}; internet {{ 'yes' if internet else 'no' }}; admin pages {{ 'yes' if admin else 'no' }}
 -A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ server_ip }} -j ACCEPT
-{# the admin pages here: the web server, wg-easy's page, Pi-hole's own #}
-{% set pages = (['51821', '80', '443'] + ([pihole_port] if pihole_port else [])) | unique | list %}
+{# the admin pages here: the web server and Pi-hole's own #}
+{% set pages = (['80', '443'] + ([pihole_port] if pihole_port else [])) | unique | list %}
 {# open with the switch, and Pi-hole's also as a port that the reach names (NAME:8081). By name for a group with all of this
    master too: start.sh closes them behind this chain when admin_from_mesh is off, for the clients outside every group #}
 {% for port in pages %}
-{% if not admin and (port not in mine.ports or port in ['51821', '80', '443']) %}
+{% if not admin and (port not in mine.ports or port in ['80', '443']) %}
 -A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j DROP
 {% elif mine.whole %}
 -A KIWI_GROUPS_IN -s {{ subnet }} -p tcp --dport {{ port }} -j ACCEPT

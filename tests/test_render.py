@@ -42,6 +42,7 @@ SEED = b"kiwi-golden-seed-0123456789abcdef"      # 32 bytes, never used for a re
 CA_PEM = "-----BEGIN CERTIFICATE-----\nR09MREVOLUNBLU5PVC1BLVJFQUwtQ0VSVA==\n-----END CERTIFICATE-----\n"
 KEY_PEM = "-----BEGIN PRIVATE KEY-----\nR09MREVOLUtFWS1OT1QtUkVBTA==\n-----END PRIVATE KEY-----\n"
 WG = "[Interface]\nPrivateKey = Z29sZGVuLXByaXZhdGUta2V5LW5vdC1yZWFsLTAwMDAwMDAwMDA=\nAddress = %s/24\nDNS = 10.8.0.1\n\n[Peer]\nPublicKey = Z29sZGVuLXNlcnZlci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = vpn.example.org:51820\n"
+SERVER = "[Interface]\nPrivateKey = golden-server-key\nAddress = 10.8.0.1/24\nListenPort = 51820\nPostUp = bash /etc/wireguard/start.sh\n"
 TLS = {"tls_fullchain": "secrets/golden-fullchain.pem", "tls_privkey": "secrets/golden-privkey.pem"}
 RECORDS = [["10.8.0.1", "gate.home"], ["10.8.0.1", "pihole.gate.home"],
            ["10.8.0.6", "m1.home"], ["10.8.0.6", "pihole.m1.home"], ["10.8.0.6", "dl.m1.home"],
@@ -59,7 +60,7 @@ MACHINES = {
              "role": "master", "master": {
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org", "wg_password": "golden-wg-password"},
+                 "vpn-server": {"wg_host": "vpn.example.org", "server_config": "secrets/server.conf"},
                  "dns": {"pihole_password": "golden-pihole-master"}, "reverse-proxy": dict(TLS)},
              "seed": "secrets/seed"},
     "m1": {"name": "m1", "domain": "home", "role": "node", "node": {
@@ -75,7 +76,7 @@ MACHINES = {
                  "modules": ["vpn-client", "vpn-server", "dns", "tor", "reverse-proxy", "nostr-relay", "hub"],
                  "vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key",
                                 "wireguard_addresses": "10.66.1.2/32", "server_countries": "Germany"},
-                 "vpn-server": {"wg_easy": True, "wg_host": "vpn.example.org"}, "reverse-proxy": dict(TLS),
+                 "vpn-server": {"wg_host": "vpn.example.org", "server_config": "secrets/server.conf"}, "reverse-proxy": dict(TLS),
                  "nostr-relay": {"relay_name": "Golden relay"},
                  "hub": {"public_relays": ["wss://nos.lol"], "public_mounts": ["uplink"], "account_mounts": ["tradingpost"],
                          "space_relays": ["outpost=wss://relay.hub1.home"]}},
@@ -115,6 +116,8 @@ class TestRender(unittest.TestCase):
         os.makedirs(os.path.join(self.tmp, "secrets"), mode=0o700)
         with open(os.path.join(self.tmp, "secrets", "seed"), "wb") as f:
             f.write(SEED)
+        with open(os.path.join(self.tmp, "secrets", "server.conf"), "w") as f:
+            f.write(SERVER)
         with open(os.path.join(self.tmp, "secrets", "golden-fullchain.pem"), "w") as f:
             f.write(CA_PEM)
         with open(os.path.join(self.tmp, "secrets", "golden-privkey.pem"), "w") as f:
@@ -1096,7 +1099,7 @@ move_to 1
             self.assertNotIn("deny all", blocks[name])
         self.assertIn("location /.well-known/acme-challenge/", nginx)
         mesh_only = [n for n in blocks if n.endswith(".home")]
-        self.assertTrue(any(n.startswith("wg.") for n in mesh_only), mesh_only)
+        self.assertTrue(any(n.startswith("pihole.") for n in mesh_only), mesh_only)
         for name in mesh_only:
             self.assertIn("allow 10.8.0.0/16;", blocks[name], name)
             self.assertIn("deny all;", blocks[name], name)
@@ -3157,22 +3160,15 @@ trap 'test_clean' EXIT
         script = read(out, "km-vpn-server/start.sh")
         self.assertIn("-t nat -A PREROUTING -i eth0 -p tcp --dport 7500 -j DNAT --to-destination 10.8.0.25:7500", script)
         self.assertIn("wg show wg0 endpoints", script)
-        # the gate and its DROP come before wg-easy's accept of everything towards wg0
+        # the gate and its DROP come before the accept of everything towards wg0
         self.assertLess(script.index("-j KIWI_RELAY"), script.index("iptables -A FORWARD -o wg0 -j ACCEPT"))
         self.assertLess(script.index("--ctstate NEW -j DROP"), script.index("iptables -A FORWARD -o wg0 -j ACCEPT"))
         self.assertIn("7500:7500/tcp", read(out, "docker-compose.yml"))
         self.assertIn("7500/tcp", read(out, "stack.sh"))
 
     def test_a_master_runs_plain_wireguard_from_the_networks_data(self):
-        """vpn-server's wg_easy off (kiwi-server's docs/design/wireguard-plain.md, the owner 12 Dec 2026): no wg-easy, no
-        API, no web page; wg0.conf is kiwi-server's (secrets/wg-easy/<name>.conf), run.sh brings it up and loads a changed
-        one into the running interface; start.sh stays wg0's PostUp."""
-        os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"), exist_ok=True)
-        conf = "[Interface]\nPrivateKey = golden-server-key\nAddress = 10.8.0.1/24\nListenPort = 51820\nPostUp = bash /etc/wireguard/start.sh\n"
-        with open(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"), "w") as f:
-            f.write(conf)
-        out = self.relay_master("plain1", wg_easy=False)
-        self.assertEqual(read(out, "km-vpn-server/wg0.conf"), conf)
+        out = self.relay_master("plain1")
+        self.assertEqual(read(out, "km-vpn-server/wg0.conf"), SERVER)
         run = read(out, "km-vpn-server/run.sh")
         self.assertIn('wg-quick up "$from"', run)
         self.assertIn('if from=$(to_load) && stripped=$(wg-quick strip "$from") && grep -qE \'^[[:blank:]]*PrivateKey[[:blank:]]*=[[:blank:]]*[^[:blank:]]\' <<< "$stripped" \\\n'
@@ -3182,16 +3178,11 @@ trap 'test_clean' EXIT
         self.assertFalse([e for e in compose["environment"] if e.startswith(("PASSWORD=", "WG_"))])
         self.assertFalse([p for p in compose["ports"] if "51821" in p])
         self.assertIn("51820/udp", " ".join(compose["ports"]))
-        self.assertIn("ip route replace", read(out, "km-vpn-server/start.sh"))       # (wg0's PostUp, as with wg-easy)
-        nginx = "".join(open(os.path.join(r, f)).read() for r, _d, fs in os.walk(out) for f in fs if f == "nginx.conf")
+        self.assertIn("ip route replace", read(out, "km-vpn-server/start.sh"))
+        nginx = read(out, "km-nginx/nginx.conf")
         self.assertNotIn("server_name wg.gate", nginx)
-        # wg-easy as it was (the default)
-        out = self.relay_master("plain2")
-        self.assertFalse(os.path.exists(os.path.join(out, "km-vpn-server", "run.sh")))
-        self.assertFalse(os.path.exists(os.path.join(out, "km-vpn-server", "wg0.conf")))
-        compose = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
-        self.assertNotIn("entrypoint", compose)
-        self.assertIn("127.0.0.1:51821:51821/tcp", compose["ports"])
+        self.assertIn("server_name pihole.gate.home", nginx)
+        self.assertNotIn("51821", vpn_rules(out))
 
     def test_a_master_without_a_relay_stays_as_it_was(self):
         out = self.relay_master("relay2")
@@ -5014,6 +5005,7 @@ machine_answers master 22
             return re.findall(r"(?m)^PublicKey = (\S+)", r.stdout), re.findall(r"off (\S+)", r.stderr)
         every = ["PC=", "NODE=", "NEXT=", "TAB="]
         self.assertEqual(load(""), (every, []))
+        self.assertEqual(load("\n11-aa PC=\n99-zz TAB=\n33-cc\n"), (["NODE=", "NEXT=", "TAB="], ["PC="]))
         self.assertEqual(load("\n11-aa PC=\n"), (["NODE=", "NEXT=", "TAB="], ["PC="]))
         self.assertEqual(load("33-cc TAB=\n\n11-aa PC=\n"), (["NODE=", "NEXT="], ["PC=", "TAB="]))
         self.assertEqual(load("22-bb NODE=\n"), (["PC=", "TAB="], ["NODE=", "NEXT="]))        # (its next key with it)
@@ -5027,23 +5019,6 @@ machine_answers master 22
         os.makedirs(os.path.join(d, "shm", "wg0.conf"))
         self.assertIn('from=$(to_load) || from=$conf', text)
         self.assertEqual(load("11-aa PC=\n"), (every, ["PC="]))
-
-    def test_with_wg_easy_a_peer_that_was_cut_off_is_taken_off_again(self):
-        out = self.relay_master("cut-easy")
-        script = read(out, "km-vpn-server/start.sh")
-        self.assertLess(script.index("\ndrop_cut\n"), script.index("\nsleep 2\n"))            # before anything takes time
-        d = tempfile.mkdtemp(dir=self.tmp)
-        with open(os.path.join(d, "wg0.conf"), "w") as f:
-            f.write("# Client: pc (11-aa)\n[Peer]\nPublicKey = PC=\n\n# Client: tab (33-cc)\n[Peer]\nPublicKey = TAB=\n")
-        with open(os.path.join(d, "cut-keys"), "w") as f:
-            f.write("\n11-aa PC=\n99-zz TAB=\n33-cc\n")
-        fn = re.search(r"(?ms)^drop_cut\(\) \{.*?^\}$", script).group(0).replace("/etc/wireguard", d)
-        r = subprocess.run(["sh", "-uc", 'wg() { echo "$*"; }\n%s\ndrop_cut' % fn], capture_output=True, text=True)
-        self.assertEqual((r.stdout, r.stderr), ("set wg0 peer PC= remove\n", ""))
-        os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"), exist_ok=True)
-        with open(os.path.join(self.tmp, "secrets", "wg-easy", "gate.conf"), "w") as f:
-            f.write("[Interface]\n")
-        self.assertNotIn("drop_cut", read(self.relay_master("cut-plain", wg_easy=False), "km-vpn-server/start.sh"))
 
     def test_a_machine_whose_vpn_is_down_sets_it_up_again(self):
         """Nobody reaches it to do that: it stayed away for good (a drill, 19 Dec 2026)."""
@@ -5423,7 +5398,7 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         # MSS rule, which is the tunnels' MTU less 40 both ways, not the interface a SYN leaves by
         out = self.render("gate", MACHINES["gate"])
         self.assertIn("Options=mtu=1500", read(out, "quadlets/knet-master.network"))
-        self.assertIn("Environment=WG_MTU=1376", read(out, "quadlets/km-vpn-server.container"))
+        self.assertNotIn("Environment=WG_MTU=", read(out, "quadlets/km-vpn-server.container"))
         start = read(out, "km-vpn-server/start.sh")
         self.assertLess(start.index("ip link set dev wg0 mtu 1376"), start.index("TCPMSS --set-mss 1336"))
         self.assertNotIn("-j TCPMSS --clamp-mss-to-pmtu", start)
@@ -8094,8 +8069,8 @@ esac
         self.assertIn("real_ip_header proxy_protocol;", nginx)        # and still see who asks
         self.assertIn("port_in_redirect off;", nginx)                 # a redirect names no inner port
         self.assertIn("proxy_pass http://10.8.0.25:80;", nginx)       # Let's Encrypt's question goes to the node
-        # with only a node's names handed on, the master's own sites (wg-easy, Pi-hole) stay the mesh's
-        own = nginx[nginx.index("server_name wg.hub1.home;"):]
+        # with only a node's names handed on, the master's Pi-hole stays the mesh's
+        own = nginx[nginx.index("server_name pihole.hub1.home;"):]
         own = own[:own.index("}")]
         self.assertIn("allow 10.8.0.0/16;", own)
         self.assertIn("deny all;", own)
@@ -9024,7 +8999,7 @@ class TestAccess(unittest.TestCase):
             return [x[len(head):] for x in start.splitlines() if x.startswith(head)]
         basics = ["-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT", "-p udp --dport 53 -j ACCEPT",
                   "-p tcp --dport 53 -j ACCEPT", "-p icmp --icmp-type echo-request -j ACCEPT"]
-        pages = ("51821", "80", "443", "8081")                  # (the web server, wg-easy's page, Pi-hole's own)
+        pages = ("80", "443", "8081")                  # (the web server and Pi-hole's own)
         admin = ["-p tcp --dport %s -j DROP" % p for p in pages]
         tor = ["-p tcp --dport 9050 -j ACCEPT"]
         # the phones' one-time places: the names and ping, nothing else (no Tor either: no internet)
@@ -9043,7 +9018,7 @@ class TestAccess(unittest.TestCase):
         self.assertEqual(master("10.8.8.0/24"), admin)
         self.assertEqual(master("10.8.9.0/24"), admin)
         # the admin switch: the admin pages and Pi-hole's own page, not the rest
-        self.assertEqual(master("10.8.10.0/24"), basics + ["-p tcp --dport %s -j ACCEPT" % p for p in ("9050", "51821", "80", "443", "8081")]
+        self.assertEqual(master("10.8.10.0/24"), basics + ["-p tcp --dport %s -j ACCEPT" % p for p in ("9050", "80", "443", "8081")]
                          + ["-j DROP"])
         # before the accept-all for wg0
         self.assertLess(start.index("-s 10.8.6.0/24 -j DROP"), start.index("iptables -A FORWARD -i wg0 -j ACCEPT"))
@@ -9159,7 +9134,7 @@ class TestAccess(unittest.TestCase):
     def test_a_second_master_translates_its_range_for_phones(self):
         """One address per machine: a phone with the plain WireGuard app tells two masters apart by range only. The
         second master translates its range (phones_subnet) to the VPN subnet, the phone appears to a machine at its own
-        place in that range, the master answers there itself, a config it issues asks its DNS there, and its Pi-hole
+        place in that range, the master answers there itself, and its Pi-hole
         answers by the range a question came in on. The first master has nothing of it."""
         m = json.loads(json.dumps(MACHINES["gate"]))
         one = self.render("gate-one", m)
@@ -9184,7 +9159,7 @@ class TestAccess(unittest.TestCase):
         self.assertIn(boot, start)
         self.assertLess(start.index("-d 10.9.240.0/20 -p tcp --dport 22 -j KIWI_BOOT"), start.index("-j NETMAP"))
         compose = read(out, "docker-compose.yml")
-        self.assertIn("WG_DEFAULT_DNS=10.9.0.2", compose)
+        self.assertNotIn("WG_DEFAULT_DNS", compose)       # client configs come from the network data
         self.assertIn("local-ttl=30;localise-queries", compose)
         # a range that is the VPN subnet, or a master outside the VPN subnet: refused
         for change, said in (({"phones_subnet": "10.8.0.0/16"}, "a range of its own"), ({"server_ip": "10.7.0.2"}, "has no place in its range")):
@@ -9451,7 +9426,8 @@ class TestAccess(unittest.TestCase):
         def admin(name):
             nx = ms.get(name).nginx
             return [bool(e.get("admin")) for e in ([nx] if nx.get("server_name") else []) + list(nx.get("servers") or [])]
-        for name in ("portainer", "dns", "vpn-server", "backup-server", "cache"):
+        self.assertIsNone(ms.get("vpn-server").nginx)
+        for name in ("portainer", "dns", "backup-server", "cache"):
             self.assertEqual(admin(name), [True], name)
         self.assertEqual(admin("control"), [True] + [False] * 6)    # the control page is one; status, games and the website are not
         for name in ("cloud", "vault", "paperless", "git"):
@@ -10524,7 +10500,7 @@ class TestRotateAttribute(unittest.TestCase):
             "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
             "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
             "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password",
-            "turn.secret", "vpn-server.wg_password", "xmpp.admin_password"])
+            "turn.secret", "xmpp.admin_password"])
 
 
 
@@ -10581,7 +10557,6 @@ class TestLogins(unittest.TestCase):
         self.assertIn("own account", logins[1]["note"])
         self.assertEqual([r[1] for r in self.rows(logins)], ["Files (Nextcloud)", "Passwords (Vaultwarden)", "Portainer"])
         self.assertEqual(self.rows(self.logins("gate", MACHINES["gate"])), [
-            ("vpn-server", "VPN server (wg-easy)", "https://wg.gate.home", "", "golden-wg-password"),
             ("dns", "DNS server (Pi-hole)", "https://pihole.gate.home/admin", "", "golden-pihole-master")])
 
     def test_vaultwardens_admin_page_says_what_to_type(self):
@@ -10641,7 +10616,7 @@ class TestLogins(unittest.TestCase):
         ms = modmod.discover()
         self.assertEqual(sorted(m.name for m in ms.modules.values() if m.logins),
                          ["accounts", "accounts-public", "ai", "btcpay", "cloud", "control", "dns", "downloader", "git", "immich", "opencloud", "paperless",
-                          "portainer", "sftp", "vault", "vpn-server", "xmpp"])
+                          "portainer", "sftp", "vault", "xmpp"])
         for mod in ms.modules.values():
             secrets = {s.key for s in mod.settings if s.type == "secret"}
             names = {s.key for s in mod.settings} | set(mod.derived)
@@ -11031,7 +11006,7 @@ GO_BACK = {
     "vault": [],
     "vip": ["kn-vip"],
     "vpn-client": ["kn-vpn-client"],
-    "vpn-server": ["kn-vpn-server", "kn-fed-link", "kn-fed-dns"],       # plain WireGuard only: wg-easy keeps its peers in its own file
+    "vpn-server": ["kn-vpn-server", "kn-fed-link", "kn-fed-dns"],
     "xmpp": [],
 }
 GO_BACK_LABEL = "kiwi.update.go-back"
@@ -11114,7 +11089,7 @@ class TestGoBack(unittest.TestCase):
             f.write("[Interface]\nPrivateKey = golden-server-key\nAddress = 10.8.0.1/24\nListenPort = 51820\n")
         plain = json.loads(json.dumps(MACHINES["gate"]))
         plain.update(name="plain1")
-        plain["master"]["vpn-server"]["wg_easy"] = False
+        plain["master"]["vpn-server"].pop("server_config")
         out.append(self.stack_of(plain))
         apps = {k: v for k, v in SH3["node"].items() if k in ("vpn-client", "reverse-proxy")}
         apps.update(modules=["vpn-client", "reverse-proxy", "opencloud", "immich", "paperless"],
@@ -11150,8 +11125,7 @@ class TestGoBack(unittest.TestCase):
                 unit = b.quadlets["%s.container" % s]
                 self.assertEqual("Label=%s=true" % GO_BACK_LABEL in unit.splitlines(), s in labelled, s)
             if "vpn-server" in b.module_services:
-                wg_easy = "PASSWORD" in " ".join(services["km-vpn-server"]["environment"])
-                self.assertEqual("km-vpn-server" in labelled, not wg_easy, m.name)
+                self.assertIn("km-vpn-server", labelled, m.name)
             if "ai" in b.module_services:
                 self.assertEqual("kn-ai" in labelled, "llama.cpp" in services["kn-ai"]["image"], m.name)
         for short in ("kn-nginx", "kn-vpn-client", "kn-vpn-server", "kn-paperless-gotenberg", "kn-paperless-tika", "kn-ai"):
@@ -11175,10 +11149,6 @@ class TestGroupRepairs(unittest.TestCase):
     def gate(self, records=None, **vs):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"]["vpn-server"].update(vs)
-        if vs.get("wg_easy") is False and "server_config" not in vs:       # a plain master alone brings its own wg0.conf
-            m["master"]["vpn-server"]["server_config"] = os.path.join(self.tmp, "wg0.conf")
-            with open(os.path.join(self.tmp, "wg0.conf"), "w") as fh:
-                fh.write("[Interface]\nPrivateKey = %s=\nAddress = 10.8.0.1/16\nListenPort = 51820\n" % ("k" * 43))
         m["dns_records"] = RECORDS if records is None else records
         return m
 
@@ -11502,8 +11472,8 @@ class TestGroupRepairs(unittest.TestCase):
         groups = {"kids": {"subnet": "10.8.6.0/24", "reach": []}, "staff": {"subnet": "10.8.7.0/24", "admin": True, "internet": False},
                   "dns": {"subnet": "10.8.8.0/24", "reach": ["gate:8181"], "internet": False}}
 
-        def tor(name, bind, mode="vpn-server", home=False, chosen=False, wg_easy=True):
-            data = self.gate(groups=groups, phones_subnet="10.9.0.0/16", wg_easy=wg_easy)
+        def tor(name, bind, mode="vpn-server", home=False, chosen=False):
+            data = self.gate(groups=groups, phones_subnet="10.9.0.0/16")
             if home:
                 data["master"].update(at_home=True, modules=["vpn-server", "dns", "tor", "reverse-proxy"])
             data["master"]["dns"]["web_port"] = 8181
@@ -11521,7 +11491,7 @@ class TestGroupRepairs(unittest.TestCase):
                 self.assertNotIn("/dev/tcp/", str(services["km-tor"]["healthcheck"]["test"]))
             return files["groups.rules"], err.getvalue()
         pages, _ = tor("pages", "0")
-        for port in (80, 443, 51821, 8181):
+        for port in (80, 443, 8181):
             rules, warning = tor("tor%d" % port, "10.8.0.1:0%d IsolateDestAddr" % port)
             self.assertEqual(rules, pages)
             self.assertRegex(warning, r"warning: .*Tor.*%d.*off until .*tor\.socks_bind" % port)
@@ -11535,7 +11505,7 @@ class TestGroupRepairs(unittest.TestCase):
         self.assertNotIn("tor.socks_bind", warning)
         self.assertEqual(rules, tor("home-off", "0", home=True)[0])
         self.assertIn("tor.socks_bind", tor("chosen", "10.8.0.1:8181", home=True, chosen=True)[1])
-        self.assertNotIn("tor.socks_bind", tor("plain", "10.8.0.1:51821", wg_easy=False)[1])
+        self.assertNotIn("tor.socks_bind", tor("plain", "10.8.0.1:51821")[1])
 
     def test_only_a_socks_listener_on_the_vpn_has_group_rules(self):
         groups = {"kids": {"subnet": "10.8.6.0/24", "reach": []}, "offline": {"subnet": "10.8.7.0/24", "internet": False}}
@@ -11585,7 +11555,7 @@ class TestGroupRepairs(unittest.TestCase):
         self.assertNotIn("FTLCONF_webserver_port=8081", services["km-pihole"]["environment"])
 
     def _links(self, name, links, stubs, log="./log"):
-        data = self.gate(wg_easy=False, federation=links)
+        data = self.gate(federation=links)
         data["master"]["modules"] = ["vpn-server"]
         start = self.files(name, data)[0]["start.sh"]
         start = start.replace("/etc/wireguard/", "./").replace("/run/", "./").replace("/proc/1/fd/1", log)
@@ -11960,7 +11930,7 @@ PY
         rules, start = f["groups.rules"], f["start.sh"]
         self.assertIn("-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.30 -j ACCEPT", rules)       # the machine cloud
         self.assertNotIn("-s 10.8.6.0/24 -d 10.8.0.25 -j ACCEPT", rules)                       # not sh3 for its page cloud.sh3
-        self.assertNotIn("-s 10.8.6.0/24 -p tcp --dport 51821 -j ACCEPT", rules)              # nor all of the master for wiki.home
+        self.assertIn("-A KIWI_GROUPS_IN -s 10.8.6.0/24 -j DROP", rules)              # nor all of the master for wiki.home
         self.assertIn("-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.6 -p tcp --dport 22 -j ACCEPT", rules)
         self.assertIn("iptables -A KIWI_FED -s 10.10.0.0/16 -d 10.8.0.30 -j ACCEPT", start)
         self.assertNotIn("-s 10.10.0.0/16 -d 10.8.0.25 -j ACCEPT", start)
@@ -12147,20 +12117,17 @@ PY
         self.assertTrue(all("--hashlimit-upto 30/min" in x for x in rules[2:-1]))
 
     def test_nothing_calls_the_start_with_an_argument(self):
-        """start.sh reads no argument: `start.sh guard` (kiwi-modules #483) would be a whole start before wg0 exists. The same
-        for wg-easy's WG_PRE_UP."""
-        for name, easy in (("arg-easy", True), ("arg-plain", False)):
-            out = self.render(name, self.gate(wg_easy=easy))
-            for d, _dirs, names in os.walk(out):
-                for n in names:
-                    with open(os.path.join(d, n), errors="replace") as f:
-                        text = f.read()
-                    self.assertNotIn("WG_PRE_UP", text, n)
-                    self.assertNotIn("PreUp", text, n)
-                    if "km-vpn-server" in d or n == "docker-compose.yml":
-                        self.assertNotRegex(text, r"start\.sh[\"']?[ \t]+[\"']?[A-Za-z]", n)
-        env = yaml.safe_load(read(self.tmp, "arg-easy.bundle/docker-compose.yml"))["services"]["km-vpn-server"]["environment"]
-        self.assertIn("WG_POST_UP=bash /etc/wireguard/start.sh", env)
+        # A whole start before wg0 exists would leave the rules on the wrong interface.
+        out = self.render("arg-plain", self.gate())
+        for d, _dirs, names in os.walk(out):
+            for n in names:
+                with open(os.path.join(d, n), errors="replace") as f:
+                    text = f.read()
+                self.assertNotIn("WG_PRE_UP", text, n)
+                self.assertNotIn("PreUp", text, n)
+                if "km-vpn-server" in d or n == "docker-compose.yml":
+                    self.assertNotRegex(text, r"start\.sh[\"']?[ \t]+[\"']?[A-Za-z]", n)
+        self.assertIn("PostUp = bash /etc/wireguard/start.sh", read(out, "km-vpn-server/wg0.conf").splitlines())
 
     def test_a_cut_against_the_next_key_takes_both(self):
         """kiwi-server may name the next key of a machine that rotates its key in cut-keys: both of its blocks stay off."""
@@ -12178,7 +12145,7 @@ PY
             self.assertEqual(r.stdout, "OLD=\nNEW=\nPublicKey = KEEP=\n", key)
 
     def test_a_change_never_loads_the_file_that_still_has_a_cut_peer(self):
-        run = read(self.render("plain-reload", self.gate(wg_easy=False)), "km-vpn-server/run.sh")
+        run = read(self.render("plain-reload", self.gate()), "km-vpn-server/run.sh")
         fns = "".join(re.search(r"(?ms)^%s\(\) \{.*?^\}$" % f, run).group(0) + "\n" for f in ("peers", "to_load", "drop"))
         start = run.index("  if from=$(to_load)")
         line = run[start:run.index("then\n", start) + 4]
@@ -12196,7 +12163,7 @@ PY
 
     def test_a_change_whose_strip_failed_or_came_out_empty_loads_nothing(self):
         """wg-quick strip that fails, or gives nothing (a wg0.conf written half): wg syncconf is not called, wg0 keeps its peers."""
-        run = read(self.render("plain-strip", self.gate(wg_easy=False)), "km-vpn-server/run.sh")
+        run = read(self.render("plain-strip", self.gate()), "km-vpn-server/run.sh")
         fns = "".join(re.search(r"(?ms)^%s\(\) \{.*?^\}$" % f, run).group(0) + "\n" for f in ("peers", "to_load", "drop"))
         start = run.index("  if from=$(to_load)")
         cond = run[start:run.index("then\n", start) + 4]
@@ -12217,25 +12184,14 @@ PY
                                 cond + "\n echo LOADED\nelse\n echo KEPT\nfi"], capture_output=True, text=True)
             self.assertEqual(r.stdout.split(), [want], (line, r.stderr))
 
-    def test_wg_easy_takes_off_a_cut_peer_by_its_id_as_written(self):
-        start = read(self.render("cut-id", self.gate()), "km-vpn-server/start.sh")
-        fn = start[start.index("drop_cut() {"):start.index("\ndrop_cut\n")].replace("/etc/wireguard/", "./")
-        d = tempfile.mkdtemp(dir=self.tmp)
-        with open(os.path.join(d, "wg0.conf"), "w") as f:
-            f.write("# one (ax1)\n[Peer]\nPublicKey = WRONG\n# two (b)\n[Peer]\nPublicKey = RIGHT\n")
-        with open(os.path.join(d, "cut-keys"), "w") as f:
-            f.write("a.1 WRONG\nb RIGHT\n")
-        r = subprocess.run(["bash", "-c", 'wg() { echo "$*"; }\n' + fn + "\ndrop_cut"], cwd=d, capture_output=True, text=True)
-        self.assertEqual(r.stdout, "set wg0 peer RIGHT remove\n", r.stderr)
-
-    def test_wg_easy_cuts_only_the_key_of_that_peer(self):
-        start = read(self.render("cut-pair", self.gate()), "km-vpn-server/start.sh")
-        fn = start[start.index("drop_cut() {"):start.index("\ndrop_cut\n")].replace("/etc/wireguard/", "./")
+    def test_a_cut_matches_only_the_id_and_key_of_that_peer(self):
+        run = read(self.render("cut-pair", self.gate()), "km-vpn-server/run.sh")
+        fns = "".join(re.search(r"(?ms)^%s\(\) \{.*?^\}$" % f, run).group(0) + "\n" for f in ("peers", "drop"))
         with open(os.path.join(self.tmp, "wg0.conf"), "w") as f:
-            f.write("# Client: a (a.1)\n[Peer]\nPublicKey = A=\n\n# Client: b (b_2)\n[Peer]\nPublicKey = B=\n"
+            f.write("# one (ax1)\n[Peer]\nPublicKey = WRONG\n# Client: a (a.1)\n[Peer]\nPublicKey = A=\n\n# Client: b (b_2)\n[Peer]\nPublicKey = B=\n"
                     "\n[Peer]\nPublicKey = C=\n\n# Client: d (d)\n[Peer]\n  PublicKey=D=\n")
-        for cuts, want in (("a.1 B=\nb_2 A=\nb_2 C=\nd OLD=\n", []), ("a.1 A=\nb_2 B=", ["A=", "B="]), ("d D=", ["D="])):
+        for cuts, want in (("a.1 WRONG\nb_2 B=\n", ["B="]), ("a.1 B=\nb_2 A=\nb_2 C=\nd OLD=\n", []), ("a.1 A=\nb_2 B=", ["A=", "B="]), ("d D=", ["D="])):
             with open(os.path.join(self.tmp, "cut-keys"), "w") as f:
                 f.write(cuts)
-            r = subprocess.run(["sh", "-uc", 'wg() { echo "$*"; }\n' + fn + "\ndrop_cut"], cwd=self.tmp, capture_output=True, text=True)
+            r = subprocess.run(["bash", "-uc", 'conf=wg0.conf cut=cut-keys; wg() { echo "$*"; }\n' + fns + "drop"], cwd=self.tmp, capture_output=True, text=True)
             self.assertEqual(r.stdout.splitlines(), ["set wg0 peer %s remove" % k for k in want], r.stderr)

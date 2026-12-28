@@ -38,7 +38,7 @@ master:
   dns: { network_mode: vpn-server }
   docker_dir: $W/out
   mesh_subnet: 10.8.0.0/16
-  vpn-server: { wg_easy: false, wg_host: 203.0.113.1, unlock_relay: {"7500": "10.8.0.25:7500"}, relay_names: [home.example.dyndns] }
+  vpn-server: { wg_host: 203.0.113.1, unlock_relay: {"7500": "10.8.0.25:7500"}, relay_names: [home.example.dyndns] }
 Y
 ( cd "$W" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" KIWI_MODULES_HOME="$SRC/modules" python3 -m kiwimodules render m.yaml -o out >/dev/null ) \
     || { echo "FAIL  the VPN server did not render"; exit 1; }

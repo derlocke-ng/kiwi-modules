@@ -31,19 +31,40 @@ class TestStandalone(unittest.TestCase):
         self.assertFalse(os.path.exists(out))
         return err.getvalue()
 
-    def test_master_example_starts_wg_easy(self):
+    def test_master_example_starts_wireguard(self):
         data = yaml.safe_load(read(ROOT, "examples/master.yaml"))
         data["master"]["reverse-proxy"] = TLS
         data["master"]["vpn-client"]["wireguard_private_key"] = "provider-test-key"
-        m, b = self.stack_of(data)
+        with open(os.path.join(self.tmp, "secrets", "gate.conf"), "w") as f:
+            f.write(test_render.SERVER)
+        _, b = self.stack_of(data)
         server = b.compose["services"]["km-vpn-server"]
-        self.assertNotIn("entrypoint", server)
-        self.assertIn("PASSWORD=" + machine.derive_secret(SEED, m.hostname, "vpn-server", "wg_password"), server["environment"])
-        self.assertNotIn("km-vpn-server/wg0.conf", b.files)
+        self.assertEqual((server["entrypoint"], server["command"]), ("/bin/bash", ["/etc/wireguard/run.sh"]))
+        self.assertEqual(server["environment"], ["KIWI_WG=plain"])
+        self.assertEqual(b.files["km-vpn-server/wg0.conf"], (test_render.SERVER.encode(), 0o600))
+
+    def test_removed_vpn_settings_warn_once_and_change_nothing(self):
+        old = dict(wg_easy=True, wg_password="unused-password", wg_hostname="unused.example.org", ui_traffic_stats=False)
+        settings = dict(server_config="secrets/server.conf", image="example.org/custom:1", extra_env={"MY_OPTION": "yes"})
+        m, plain = self.stack_of(self.master(**settings))
+        self.assertEqual(m.warnings, [])
+        self.assertEqual(plain.compose["services"]["km-vpn-server"]["image"], settings["image"])
+        self.assertIn("MY_OPTION=yes", plain.compose["services"]["km-vpn-server"]["environment"])
+        for i, block in enumerate([old, {"wg_easy": False}] + [{k: v} for k, v in old.items()]):
+            data = self.master(**settings, **block)
+            err = io.StringIO()
+            with self.subTest(block=block), contextlib.redirect_stderr(err):
+                out = self.render("old%d" % i, data)
+                self.assertEqual(err.getvalue().splitlines(), ["warning: wg-easy is gone. The VPN server is plain WireGuard."])
+                self.assertEqual(yaml.safe_load(read(out, "docker-compose.yml")), plain.compose)
+                self.assertEqual(read(out, "km-vpn-server/wg0.conf"), test_render.SERVER)
+                self.assertEqual(read(out, "km-vpn-server/run.sh"), plain.files["km-vpn-server/run.sh"][0])
+        self.check_fails(self.master(**old, wg_hots="misspelled"), "unknown setting(s): wg_hots")
 
     def test_plain_wireguard_needs_the_server_file(self):
         data = dict(self.master(), seed="secrets/seed")
-        self.assertIn("wg_easy", self.check_fails(data, "vpn-server.server_config"))
+        self.check_fails(data, "Set vpn-server.server_config to your wg0.conf file.")
+        self.check_fails(self.master(wg_easy=True), "Set vpn-server.server_config to your wg0.conf file.")
         os.makedirs(os.path.join(self.tmp, "secrets", "wg-easy"))
         for path in ("secrets/wg-easy/gate.conf", "mine.conf"):
             if path == "mine.conf":
@@ -131,16 +152,11 @@ class TestStandalone(unittest.TestCase):
                 self.assertEqual(host.module_settings["vpn-server"]["federation_secret"],
                                  machine.derive_secret(SEED, host.hostname, "vpn-server", "federation_secret"))
 
-    def test_vpn_password_and_link_secret_follow_their_switches(self):
-        with open(os.path.join(self.tmp, "server.conf"), "w") as f:
-            f.write("[Interface]\n")
-        _, b = self.stack_of(self.master(server_config="server.conf"))
+    def test_only_a_linked_network_needs_the_link_secret(self):
+        _, b = self.stack_of(self.master(server_config="secrets/server.conf"))
         self.assertIn("km-vpn-server/wg0.conf", b.files)
-        _, b = self.stack_of(self.master(wg_easy=True, wg_password="given"))
-        self.assertIn("PASSWORD=given", b.compose["services"]["km-vpn-server"]["environment"])
-        for data in (self.master(wg_easy=True), self.master(server_config="server.conf", federation={"peer": test_render.TestFederation.PARTNER})):
-            with self.assertRaisesRegex(KiwiError, "seed"):
-                self.stack_of(data)
+        with self.assertRaisesRegex(KiwiError, "seed"):
+            self.stack_of(self.master(server_config="secrets/server.conf", federation={"peer": test_render.TestFederation.PARTNER}))
 
     def test_only_the_selected_ai_engine_needs_a_secret(self):
         for engine, key, var in (("studio", "studio_password", "UNSLOTH_STUDIO_PASSWORD"), ("llama", "api_key", "LLAMA_API_KEY")):

@@ -12,6 +12,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,7 @@ class AccessRules(unittest.TestCase):
                        docker_subnet=STACK, docker_gateway="172.20.0.1", container_ip="172.20.0.2",
                        vpn_client_ip="172.20.0.3", proxy_ip="172.20.0.4", vpn_ip=NODE,
                        server_ip=MASTER, wg_subnet="10.8.0.0/24", wg_mtu=1380,
-                       site_port=51830, ssh_port=22, wg_easy=True, has_dns=True, has_reverse_proxy=True, has_tor=True,
+                       site_port=51830, ssh_port=22, has_dns=True, has_reverse_proxy=True, has_tor=True,
                        module_config={k: dict(network_mode="vpn-server") for k in ("dns", "tor", "reverse-proxy")},
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
@@ -126,17 +127,15 @@ class AccessRules(unittest.TestCase):
         self.assertNotIn("-s 10.8.1.0/24 -d 10.8.0.7 -p tcp", rules)
         tcp = lines(rules, "-A KIWI_GROUPS_IN -s 10.8.1.0/24 -p tcp")
         self.assertEqual([x.split("--dport ")[1] for x in tcp],
-                         [f"{p} -j DROP" for p in (51821, 80, 443)] + [f"{p} -j ACCEPT" for p in (53, 8181)])   # localhost:auto has no VPN port
+                         [f"{p} -j DROP" for p in (80, 443)] + [f"{p} -j ACCEPT" for p in (53, 8181)])   # localhost:auto has no VPN port
         self.assertEqual(lines(rules, "-A KIWI_GROUPS_IN -s 10.8.2.0/24"),
                          [f"-A KIWI_GROUPS_IN -s 10.8.2.0/24 -p tcp --dport {p} -j DROP"
-                          for p in (51821, 80, 443, 8181)])
+                          for p in (80, 443, 8181)])
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END")
 
     def test_group_hooks_and_admin_fallback(self):
         start = self.start(admin_from_mesh=False, exposed={"names": {"web.example.org": NODE}})
-        self.ordered(start, "command -v iptables-nft", "command iptables-nft")
-        self.ordered(start, "[ -s /etc/wireguard/cut-keys ] || return 0", "echo \"$cut_loop\" > /run/kiwi-cut.loop", "do drop_cut; done",
-                     f"-A FORWARD -s {MESH} -d {STACK} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        self.ordered(start, f"-A FORWARD -s {MESH} -d {STACK} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
                      f"-A FORWARD -s {MESH} -d {STACK} -j DROP", "groups=/etc/wireguard/groups.rules", 'load_groups() { restore < "$groups"; }',
                      "if ! load_groups", "for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N",
                      "iptables -t nat -N KIWI_GROUPS_NAT", "iptables -t nat $rule", "iptables $rule",
@@ -144,7 +143,7 @@ class AccessRules(unittest.TestCase):
                      "-t nat -A POSTROUTING -j KIWI_GROUPS_NAT", 'kill "$(cat /run/kiwi-groups.pid)"',
                      'have=$(sha256sum < "$groups")', "while sleep 5", 'now=$(sha256sum < "$groups"', '[ "$now" = "$have" ] && continue', "if load_groups; then have=$now", "echo $! > /run/kiwi-groups.pid",
                      f"-i wg0 -s {NODE} -p tcp --dport 80 -j ACCEPT",
-                     *[f"-A INPUT -i wg0 -p tcp --dport {p} -j DROP" for p in (51821, 80, 443, 8081)],
+                     *[f"-A INPUT -i wg0 -p tcp --dport {p} -j DROP" for p in (80, 443, 8081)],
                      "-A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE",
                      "-A INPUT -p udp -m udp --dport 51820 -j ACCEPT", "-A INPUT -p tcp -m tcp --dport 80 -j ACCEPT",
                      "-A FORWARD -i wg0 -j ACCEPT", "-A FORWARD -o wg0 -j ACCEPT",
@@ -190,6 +189,31 @@ class AccessRules(unittest.TestCase):
         self.kernel("\n".join(s for s in lines(start, "iptables ") if "KIWI_BOOT" in s or "multiport" in s
                               or ("51826" in s or "51827" in s) and "KIWI_MASTERS" not in s))
 
+    def test_the_server_keeps_the_images_firewall_choice(self):
+        # A custom image can have nft commands alongside a legacy default. Our image has already tried the kernel.
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)
+            for name in ("cat", "flock", "sha256sum"):
+                (path / name).symlink_to(shutil.which(name))
+            for name in ("ip", "sleep", "wg-quick", "iptables", "iptables-restore", "iptables-nft", "iptables-nft-restore", "kiwi-iptables"):
+                (path / name).write_text('#!/bin/sh\necho "${0##*/} $*" >> calls\ncase ${0##*/} in wg-quick|sleep) exit 1 ;; esac\n')
+                (path / name).chmod(0o755)
+            (path / "wg0.conf").write_text("[Interface]\n")
+            (path / "groups.rules").write_text("*filter\nCOMMIT\n")
+
+            def run(script):
+                (path / "calls").write_text("")
+                script = script.replace("/etc/wireguard/", "./").replace("/run/", "./").replace("/proc/1/fd/1", "./log")
+                subprocess.run(["/bin/bash", "-c", script], cwd=d, env={"PATH": d}, timeout=5)
+                return (path / "calls").read_text().splitlines()
+
+            self.assertEqual(run(self.render("vpn-server/run.sh")), ["kiwi-iptables ", "wg-quick up ./wg0.conf"])
+            for command, restore in (("iptables", "iptables-restore -w 5 --noflush"), ("iptables-nft", "iptables-nft-restore --noflush")):
+                calls = [x for x in run(self.start()) if x.startswith("iptables")]
+                self.assertIn(restore, calls)
+                self.assertTrue(all(x == restore or x.startswith(command + " ") for x in calls))
+                (path / "kiwi-iptables").unlink(missing_ok=True)
+
     def test_page_names_and_reserved_ports(self):
         records = RECORDS + [(MASTER, "wiki.gate.home"), (NODE, "photos.box.home"), (NODE, "news.example.org")]
         rules = self.groups(dns_records=records, groups={
@@ -198,7 +222,8 @@ class AccessRules(unittest.TestCase):
             "whole": group(4, reach=["box.home"])})
         self.assertNotIn("-A KIWI_GROUPS_FWD -d ", rules)
         local = lines(rules, "-A KIWI_GROUPS_IN -s 10.8.1.0/24")
-        for port in (51821, 80, 443):
+        self.assertEqual([x.split("--dport ")[1] for x in local if "--dport 51821 " in x], ["51821 -j ACCEPT"])
+        for port in (80, 443):
             self.assertTrue(next(x for x in local if f"--dport {port} " in x).endswith("-j DROP"))
         self.assertFalse(any("--dport 22 " in x for x in local))
         for i in (2, 3):
@@ -230,7 +255,7 @@ class AccessRules(unittest.TestCase):
         prefix = "iptables -t mangle -A OUTPUT -p "
         self.assertEqual(lines(start, prefix), [
             prefix + f"{proto} --sport {port}{dest} -j MARK --set-mark 65"
-            for proto, port, dest in [("udp", 51820, ""), ("tcp", 51821, "")] +
+            for proto, port, dest in [("udp", 51820, "")] +
             [("tcp", p, " ! -d " + MESH) for p in (80, 443, 5222, 5223, 5269, 7502)]])
         separate = self.start(has_vpn_client=True, has_xmpp=True,
                               module_config={"xmpp": dict(xmpp_domain="example.org", separate=True)})
@@ -273,13 +298,13 @@ class AccessRules(unittest.TestCase):
     def test_the_link_jumps_and_shares_come_before_the_last_drop(self):
         partner = dict(endpoint="away.example.org", public_key="KEY", mesh="10.10.0.0/16", dns="10.10.0.1")
         flags = (False, True)
-        for translated, second, client, easy, internet, share, leave in product(flags, flags, flags, flags, flags, ([], ["box:22"]), (False, True, ["family"])):
-            with self.subTest(translated=translated, second=second, client=client, easy=easy, internet=internet, share=share, leave=leave):
+        for translated, second, client, internet, share, leave in product(flags, flags, flags, flags, ([], ["box:22"]), (False, True, ["family"])):
+            with self.subTest(translated=translated, second=second, client=client, internet=internet, share=share, leave=leave):
                 seen = {"mesh": "10.210.0.0/16", "link": "10.8.255.254"} if translated else {}
                 other = dict(name="two", address="10.8.0.2") if second else None
                 link = dict(partner, share=share, seen_as=seen, exit=leave, internet=internet)
                 start = self.start(federation={"away": link}, translated=translated, other_master=other,
-                                   groups={"family": group(5)}, has_vpn_client=client, wg_easy=easy)
+                                   groups={"family": group(5)}, has_vpn_client=client)
                 commands = lines(start, "iptables ")
                 jump = commands.index("iptables -I FORWARD 1 -i wg-fed -j KIWI_FED")
                 self.assertLess(jump, commands.index("iptables -I INPUT 5 -i wg-fed -j DROP"))

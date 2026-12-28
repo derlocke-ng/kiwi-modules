@@ -51,15 +51,20 @@ class TestModuleDocs(unittest.TestCase):
         self.assertIn("networks", onion(direct, home=True))
         self.assertEqual(onion(direct, client=True)["network_mode"], "service:km-vpn-client")
 
-    def test_wireguard_admin_page(self):
-        def server(settings):
-            return self.master({"vpn-server": settings}).compose["services"]["km-vpn-server"]
-
-        plain = server({})
-        self.assertIn("KIWI_WG=plain", plain["environment"])
-        page = "127.0.0.1:51821:51821/tcp"
-        self.assertNotIn(page, plain["ports"])
-        self.assertIn(page, server(self.example("vpn-server", "wg_easy"))["ports"])
+    def test_wireguard_server(self):
+        module = self.ms.get("vpn-server")
+        self.assertFalse({"wg_easy", "wg_password", "wg_hostname", "ui_traffic_stats"} & {s.key for s in module.settings})
+        self.assertEqual(module.listen_ports, ["51820/udp"])
+        settings = self.example("vpn-server", "server_config")
+        self.assertEqual(settings, {"server_config": "secrets/gate.conf"})
+        bundle = self.master({"vpn-server": settings})
+        self.assertEqual(bundle.urls, [])
+        server = bundle.compose["services"]["km-vpn-server"]
+        self.assertIn("KIWI_WG=plain", server["environment"])
+        self.assertEqual(server["ports"], ["51820:51820/udp"])
+        with open(os.path.join(ROOT, ".github", "workflows", "wireguard-image.yml")) as f:
+            tag = yaml.safe_load(f)["env"]["TAG"]
+        self.assertEqual(server["image"], "ghcr.io/derlocke-ng/wireguard:" + tag)
 
     def test_jabber_sign_up(self):
         for settings, access, ways in [({}, "deny", "invites,requests"),
