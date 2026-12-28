@@ -21,9 +21,10 @@
 #   backup-offsite.sh fewer NAME      a repository that has far fewer backups here than the copy, or is another one than
 #                                     the copy's of that name (a new history), on purpose: once
 #
-# A store that lost backups is not followed: a repository with less than half of the copy's snapshots, or of its data, is only
-# added to at the other place, and the copy counts as failed until somebody looked (a review, 20 Dec 2026: the copy went on to
-# delete the last good one and said it was up to date). It stays so however many new ones come, until this store has
+# A store that lost backups is not followed: a repository missing even one pack or snapshot without a prune, or with less
+# than half of the copy's snapshots or data, is only added to at the other place. The copy counts as failed until somebody
+# looked (a review, 20 Dec 2026: the copy went on to delete the last good one and said it was up to date).
+# It stays so however many new ones come, until this store has
 # all the copy has again, or `fewer` says that it was on purpose.
 # The same for a repository that is another one than the copy's of its name (a machine that began a new history, a backup
 # server that moved): neither is written over the other, and the copy counts as failed, for that machine's backups are not at
@@ -231,14 +232,16 @@ fewer() { # NAME
     else exec 8>"$lock" && flock 8 || return 1; fi
     state=$(permission "$1" "$mode") || return 1
     { echo "$mode $1 $state" && cat "$run/files"; } > "$new" || return 1
+    # A new word can come while the copy is using an earlier one. Take turns with its removal.
+    exec 7<"$dir" && flock 7 || return 1
     sync "$new" && mv -fT "$new" "$dir/offsite-fewer.$1" || return 1
     sync "$dir" || { rm -f "$dir/offsite-fewer.$1"; return 1; }
 }
 still_here() { # NAME: all that was here when fewer was said (after `permission`)
-    tail -n +2 "$dir/offsite-fewer.$1" | comm -23 - "$run/files" > "$run/extra" && [[ ! -s $run/extra ]]
+    tail -n +2 "/proc/self/fd/${word[$1]}" | comm -23 - "$run/files" > "$run/extra" && [[ ! -s $run/extra ]]
 }
 gone_before() { # NAME LIST: none of these snapshots was here when fewer was said
-    sed -n '2,$ s#^snapshots/\(.*/\)\{0,1\}\([^ /]*\) [0-9]*$#\2#p' "$dir/offsite-fewer.$1" | sort > "$run/then" && comm -12 "$run/then" "$2" > "$run/extra" || return 1
+    sed -n '2,$ s#^snapshots/\(.*/\)\{0,1\}\([^ /]*\) [0-9]*$#\2#p' "/proc/self/fd/${word[$1]}" | sort > "$run/then" && comm -12 "$run/then" "$2" > "$run/extra" || return 1
     [[ ! -s $run/extra ]] || { echo "$1: more snapshots are missing than when fewer was said"; return 1; }
 }
 
@@ -474,6 +477,10 @@ send_networks() {
         [[ $stay == *" $n "* ]] || stay+="$n "
     done < <(grep -E '^[0-9]{8}T[0-9]{6}Z\.age$' <<< "$there" | sort -r)
     while IFS= read -r n; do
+        if [[ ${n%%.age*}.age > ${names[0]} ]]; then
+            echo "the network backup $n at the other place is newer than the newest here: kept there"
+            continue
+        fi
         [[ $stay == *" ${n%%.age*}.age "* ]] || rclone deletefile "$nets_at/$n" || return 1
     done < <(grep -E '^[0-9]{8}T[0-9]{6}Z\.age(\.[0-9]{8}T[0-9]{6}Z\.differs)?$' <<< "$there")
 }
@@ -482,6 +489,7 @@ ready=yes
 # what the copy holds that this store has not: then nothing is deleted there (a store installed anew). A
 # repository here that is another one than the copy's of that name (its config differs: a machine installed
 # anew that began an empty one before its own came back) is left out both ways: the copy keeps its history
+declare -A word=()
 missing=(); other=(); half=(); shrunk=(); unread=(); allowed=(); stuck=(); changed_since=()
 # Is the copy's repository NAME the one of this store? 0: yes, or it holds none yet (a first copy that was cut off); 1: another
 # one; 2: the copy did not say
@@ -550,7 +558,10 @@ if there=$(rclone lsf --dirs-only kiwi:); then
             grant=''
             if [[ -s $dir/offsite-fewer.$n ]]; then
                 grant=changed
-                if read -r mode recorded < "$dir/offsite-fewer.$n" && [[ $mode == manual || $mode == prune ]]; then
+                # Keep the very file we checked. A prune can replace it before the copy ends.
+                exec {fd}<"$dir/offsite-fewer.$n" || exit 1
+                word[$n]=$fd
+                if read -r mode recorded < "/proc/self/fd/$fd" && [[ $mode == manual || $mode == prune ]]; then
                     state=$(permission "$n" "$mode") || { unread+=("$n"); skip+=(--exclude "/$n/**"); continue; }
                     if [[ $recorded == "$n $state" ]] && still_here "$n"; then grant=$mode; fi
                 fi
@@ -662,27 +673,42 @@ rules() { # index|snapshots|rest [FILE...]: the filter of that step in $run/rule
 # is in neither list of this run (its start and now). So a list that came out short moves nothing it never had, nothing the run's
 # start had goes, and a repository's config and keys never go this way (backup-offsite.sh forget, fewer)
 gone_there() {
-    local what ps
+    local what ps n lost
     [[ -s $run/all ]] || { echo "this store lists no file while the other place holds its copy: nothing deleted there"; return 1; }
     if [[ ! -s $dir/offsite-listed ]]; then
         echo "what was pruned here goes into .gone at the other place from the next night on (it lists this store now)"
         gone_done=yes; return 0
     fi
     whole_list "$run/now" && sort -mu -o "$run/keep" "$run/all" "$run/now" || { echo "this store could not be listed whole: nothing deleted there"; return 1; }
+    # Check all three lists before moving the first file. A missing pack needs its snapshot and index too.
     for what in snapshots index rest; do
         rules "$what" && rclone lsf -R --files-only kiwi: --filter-from /kiwi/rules > "$run/there.raw" && sort -o "$run/there" "$run/there.raw" || return 1
-        comm -23 "$run/there" "$run/keep" | comm -12 - "$dir/offsite-listed" | grep -vE '^[^/]+/(config|keys/.*)$' > "$run/gone"
+        comm -23 "$run/there" "$run/keep" | comm -12 - "$dir/offsite-listed" | grep -vE '^[^/]+/(config|keys/.*)$' > "$run/gone.$what"
         ps=("${PIPESTATUS[@]}")
         (( ps[0] == 0 && ps[1] == 0 && ps[2] <= 1 )) || return 1
-        [[ -s $run/gone ]] || continue
         if [[ $what == snapshots ]]; then
             # Check the very list that moves, too: the first listing may have been short.
-            local n
             for n in "${allowed[@]}"; do
-                awk -F/ -v n="$n" '$1 == n {print $3}' "$run/gone" | sort > "$run/wanted" && gone_before "$n" "$run/wanted" || return 1
+                awk -F/ -v n="$n" '$1 == n {print $3}' "$run/gone.snapshots" | sort > "$run/wanted" && gone_before "$n" "$run/wanted" || return 1
             done
         fi
-        rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/gone --stats 0 || return 1
+    done
+    lost=$(awk -F/ -v allowed=" ${allowed[*]} " '
+        ($2 == "data" || $2 == "snapshots") && !index(allowed, " " $1 " ") && !seen[$1]++ {print $1}
+    ' "$run/gone.snapshots" "$run/gone.rest") || return 1
+    if [[ -n $lost ]]; then
+        # The old list did not say whether a prune had been reported. Keep the copy and begin with tonight's list.
+        if [[ $(head -n 1 "$dir/offsite-listed") != '# checked' ]]; then
+            echo "$lost: the old list says nothing about a prune. Nothing is deleted there tonight"
+            gone_done=yes; return 0
+        fi
+        echo "$lost: a pack or snapshot is missing here. Was something lost here? Nothing is deleted at the other place." \
+             "They come back with backup-offsite.sh restore NAME DIR; fewer on purpose: backup-offsite.sh fewer NAME"
+        exit 1
+    fi
+    for what in snapshots index rest; do
+        [[ -s $run/gone.$what ]] || continue
+        rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw "/kiwi/gone.$what" --stats 0 || return 1
     done
     gone_done=yes
 }
@@ -692,7 +718,9 @@ gone_done=''
 listed_whole() {
     local new=$dir/offsite-listed.$$ last=()
     [[ -n $gone_done || ! -s $dir/offsite-listed ]] || last=("$dir/offsite-listed")
-    whole_list "$run/end" && sort -mu -o "$new" "$run/all" "$run/end" "${last[@]}" && sync "$new" && mv "$new" "$dir/offsite-listed" ||
+    local checked=''
+    [[ -z $gone_done ]] || checked='# checked'
+    whole_list "$run/end" && sort -mu -o "$new" "$run/all" "$run/end" "${last[@]}" <(printf '%s' "$checked") && sync "$new" && mv "$new" "$dir/offsite-listed" ||
         { rm -f "$new"; echo "this store's list could not be kept for the next night"; }
 }
 purge_gone() { # what was deleted here more than $keep days ago, at the place
@@ -725,9 +753,11 @@ elif (( rc == 0 )) && [[ -n "${missing[*]}" ]]; then
 elif (( rc == 0 )); then
     moved && gone_there; rc=$?
     if (( rc == 0 )); then
+        exec 7<"$dir" && flock 7 || exit 1
         for n in "${allowed[@]}"; do
-            [[ " ${changed[*]} " == *" $n "* ]] || rm -f "$dir/offsite-fewer.$n" || exit 1
+            [[ " ${changed[*]} " == *" $n "* || ! $dir/offsite-fewer.$n -ef /proc/self/fd/${word[$n]} ]] || rm -f "$dir/offsite-fewer.$n" || exit 1
         done
+        exec 7<&-
         (( ${#allowed[@]} == 0 )) || sync "$dir" || exit 1
         purge_gone
     fi

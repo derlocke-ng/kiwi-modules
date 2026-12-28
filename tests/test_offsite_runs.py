@@ -248,6 +248,10 @@ class OffsiteRuns(unittest.TestCase):
         self.said = r.stdout + r.stderr
         return r.returncode
 
+    def pruned(self, name):
+        with unittest.mock.patch.dict(os.environ, {"KIWI_PRUNED": "1"}):
+            self.assertEqual(self.copy("fewer", name), 0, self.said)
+
     def held(self, name, top=""):
         d = os.path.join(self.there, top, name, "snapshots")
         return sorted(os.listdir(d)) if os.path.isdir(d) else []
@@ -265,6 +269,7 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual((self.held("sh3.home"), self.good()), (list("abcdefgh"), True))
         self.store("sh3.home", list("cdefghi"))                 # a day later: two pruned, one new
+        self.pruned("sh3.home")
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual((self.held("sh3.home"), self.good()), (list("cdefghi"), True))
         self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a", "b"])
@@ -282,6 +287,7 @@ class OffsiteRuns(unittest.TestCase):
         self.store("sh3.home", list("abcd"))
         self.assertEqual(self.copy(), 0, self.said)
         self.store("sh3.home", list("bcd"))                      # (a pruned)
+        self.pruned("sh3.home")
         find = os.path.join(self.fake, "bin", "find")
         os.makedirs(os.path.dirname(find))
         with open(find, "w") as f:
@@ -318,8 +324,39 @@ class OffsiteRuns(unittest.TestCase):
         self.assertIn("goes into .gone at the other place from the next night on", self.said)
         self.assertEqual(self.held("sh3.home"), list("abcd"))
         self.store("sh3.home", list("cd"))
+        self.pruned("sh3.home")
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual(self.held("sh3.home"), list("acd"))   # (b was in the new list and is lost: it goes; a stays there, said)
+
+    def test_an_earlier_copy_keeps_what_it_cannot_account_for(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        # The old list held just the paths. It could also leave files there that it no longer listed.
+        with open(self.dir + "/offsite-listed", "w") as f:
+            for d, subs, names in os.walk(self.data):
+                subs.sort()
+                for n in sorted(names):
+                    f.write(os.path.relpath(os.path.join(d, n), self.data) + "\n")
+        self.store("sh3.home", list("bcd"))
+        for _night in range(2):
+            self.assertEqual(self.copy(), 0, self.said)
+            self.assertEqual(self.held("sh3.home"), list("abcd"))
+        os.remove(self.data + "/sh3.home/data/ab/pack-b")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-b"))
+
+    def test_a_prunes_word_during_the_copy_stays_for_the_next_night(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.pruned("sh3.home")
+        # Only a pack goes, so the list of indexes and snapshots gives no hint of the second prune.
+        self.fake_file("hook", "rm %s/sh3.home/data/ab/pack-a; KIWI_PRUNED=1 bash %s fewer sh3.home" % (self.data, self.script))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-a"))
+        self.assertTrue(os.path.isfile(self.dir + "/offsite-fewer.sh3.home"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertFalse(os.path.exists(self.there + "/sh3.home/data/ab/pack-a"))
+        self.assertFalse(os.path.exists(self.dir + "/offsite-fewer.sh3.home"))
 
     def test_a_full_place_deletes_only_what_is_past_its_days(self):
         today = datetime.datetime.now(datetime.timezone.utc).date()
@@ -336,6 +373,7 @@ class OffsiteRuns(unittest.TestCase):
         shutil.rmtree(os.path.join(self.data, "m1.home"), ignore_errors=True)
         self.store("m1.home", list("xy"))
         self.store("sh3.home", list("bcd"))
+        self.pruned("sh3.home")
         self.assertEqual(self.copy(), 8, self.said)
         self.assertFalse(os.path.isdir(old))                    # (full, nothing missing: past 30 days goes; what was pruned here
         self.assertEqual(self.held("sh3.home"), list("abcd"))   # stays there: its snapshots need their packs, the new ones had no
@@ -753,6 +791,7 @@ class OffsiteRuns(unittest.TestCase):
                 for n in os.listdir(back + "/data/ab"):
                     with open(back + "/data/ab/" + n) as f:
                         self.assertEqual(f.read(), n)           # (not the one that was cut short)
+            self.cut_in(one_step)                               # forget, too, meets an unfinished move
             shutil.rmtree(os.path.join(self.data, "sh3.home"))
             self.assertEqual(self.copy("forget", "sh3.home"), 0, self.said)
             self.assertEqual((self.folders(), self.noted()), ({}, []))
@@ -798,10 +837,28 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual((self.copy(), self.good()), (1, False), self.said)
         self.assertEqual(len(os.listdir(os.path.join(self.there, "sh3.home", "data", "ab"))), 8)
 
+    def test_one_missing_pack_or_snapshot_keeps_the_whole_copy(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.index("sh3.home", "old")
+        self.assertEqual(self.copy(), 0, self.said)
+        os.remove(self.data + "/sh3.home/index/old")
+        for path in ("data/ab/pack-a", "snapshots/a"):
+            with self.subTest(path=path):
+                here, there = [os.path.join(d, "sh3.home", path) for d in (self.data, self.there)]
+                os.remove(here)
+                self.assertEqual(self.copy(), 1, self.said)
+                self.assertIn("sh3.home", self.said)
+                self.assertIn("Was something lost here?", self.said)
+                self.assertTrue(os.path.isfile(there))
+                self.assertTrue(os.path.isfile(self.there + "/sh3.home/index/old"))
+                shutil.copy(there, here)
+        self.assertEqual(self.copy(), 0, self.said)
+
     def test_a_store_installed_anew_gets_everything_back_and_no_rubbish(self):
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)
         self.store("sh3.home", list("bcdefgh"))
+        self.pruned("sh3.home")
         self.assertEqual(self.copy(), 0, self.said)             # (.gone is there now)
         shutil.rmtree(self.data)
         os.makedirs(self.data)
@@ -861,15 +918,15 @@ class OffsiteRuns(unittest.TestCase):
 
     def test_a_new_backup_takes_nothing_from_the_word_that_was_said(self):
         """Machines back up between the prune and the night's copy: every one of them took the word away, and nothing was cleaned."""
-        for who in ({"KIWI_PRUNED": "1"}, {}):
+        for name, who in (("sh3.home", {"KIWI_PRUNED": "1"}), ("m1.home", {})):
             with self.subTest(who=who):
-                self.store("sh3.home", list("abcdefgh"))
+                self.store(name, list("abcdefgh"))
                 self.assertEqual(self.copy(), 0, self.said)
-                self.store("sh3.home", list("abcdefg"))
+                self.store(name, list("abcdefg"))
                 with unittest.mock.patch.dict(os.environ, who):
-                    self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
-                self.store("sh3.home", list("abcdefgi"))        # i is new
-                self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("abcdefgi")), self.said)
+                    self.assertEqual(self.copy("fewer", name), 0, self.said)
+                self.store(name, list("abcdefgi"))        # i is new
+                self.assertEqual((self.copy(), self.held(name)), (0, list("abcdefgi")), self.said)
                 self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
 
     def test_a_prune_does_not_cover_lost_packs(self):
@@ -1187,6 +1244,20 @@ class OffsiteRuns(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(net)), names[2:])
         self.assertIn("sh3.home", os.listdir(self.there))       # (the store's sync deleted nothing of them, nor they of it)
 
+    def test_newer_network_backups_stay_when_the_store_went_back(self):
+        names = ["2026122%dT030000Z.age" % d for d in range(6)]
+        net = os.path.join(self.there, "network")
+        os.makedirs(net)
+        for d, files in ((self.nets, names[1:4]), (net, [names[0]] + names[3:])):
+            for n in files:
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(AGE + n)
+        self.store("sh3.home", ["a"])
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(sorted(os.listdir(net)), names[1:])
+        for n in names[4:]:
+            self.assertIn(n, self.said)
+
     def index(self, name, *ids):
         d = os.path.join(self.data, name, "index")
         os.makedirs(d, exist_ok=True)
@@ -1217,7 +1288,8 @@ class OffsiteRuns(unittest.TestCase):
         self.index("sh3.home", "i1")
         self.assertEqual(self.copy(), 0, self.said)
         r = os.path.join(self.data, "sh3.home")
-        self.fake_file("hook", "rm %s/snapshots/s1 %s/index/i1 %s/data/ab/pack-s1; echo i3 > %s/index/i3" % (r, r, r, r))
+        self.fake_file("hook", "rm %s/snapshots/s1 %s/index/i1 %s/data/ab/pack-s1; echo i3 > %s/index/i3; KIWI_PRUNED=1 bash %s fewer sh3.home" %
+                       (r, r, r, r, self.script))
         self.assertEqual(self.copy(), 1, self.said)
         self.assertIn("sh3.home changed here during the copy (a prune): its new backups go there next night", self.said)
         self.assertEqual(self.held("sh3.home"), ["s1", "s2"])
