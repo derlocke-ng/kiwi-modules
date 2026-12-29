@@ -688,6 +688,16 @@ class SecretHandler(Handler):
     """HTTPS: a machine's own files, only to the address whose MAC it is, each once: taken before it is sent, so
     that no second request gets it, one at the same time neither."""
 
+    def handle(self):
+        # The worker waits for TLS. The listener can take the next installer.
+        self.connection.settimeout(30)
+        try:
+            self.connection.do_handshake()
+        except OSError:
+            return
+        self.connection.settimeout(None)
+        super().handle()
+
     def log_message(self, fmt, *args):
         say("%s https %s" % (self.client_address[0], fmt % args))
 
@@ -752,7 +762,7 @@ def https_server(address, port, cert, key):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_cert_chain(cert, key)
     httpd = Server((address, port), SecretHandler)
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True, do_handshake_on_connect=False)
     return httpd
 
 

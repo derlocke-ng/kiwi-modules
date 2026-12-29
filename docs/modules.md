@@ -60,7 +60,7 @@ choose; nothing that keeps data does by default.
 | `fail2ban` | master, node | Bans addresses that keep failing to log in: over SSH, and at public sites, where each app says what a wrong login looks like in its log. Never a visitor for loading a page, never the network's own addresses. Comes by itself with a node whose sites strangers reach. |
 | `portainer` | master, node | Portainer CE, a web page for the containers on the machine. |
 | `backup` | master, node | Saves the machine's data with restic, encrypted, to a node that runs `backup-server`, every night. With `restore_test: weekly` it also tests a restore of one part each week. An app restored from before a rotation of the service secrets gets the ones in force. |
-| `backup-server` | node | Stores the backups of other machines: restic's REST server behind the reverse proxy. |
+| `backup-server` | node | Stores the backups of other machines: restic's REST server behind the reverse proxy. kiwi-server reads single files out of a backup here, also when the machine it is from is gone (`kiwi/backup-open.sh`). |
 | `cache` | node | Keeps container images and Debian packages that the machines on the LAN would each fetch from the Internet. |
 | `cloud` | node | Nextcloud, from the containers of the AIO project without its master container. `company: true` keeps what a company's tax documents need (see below). |
 | `vault` | node | Vaultwarden, a password manager that works with the Bitwarden apps. |
@@ -191,6 +191,9 @@ Paperless with the network's accounts at the public name: the accounts app knows
 address only. A link made at the second name (a paste, an invoice, a shared document) opens
 on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
 name. In your own module it is `vpn_name: NAME` in the `nginx` section.
+
+The master does not forward `git.ssh_port` or `cloud.talk_port` for a public web name.
+Use the node's VPN address for Git over SSH. For Talk, callers need a route to the node's TURN port over TCP and UDP.
 
 ## A hub
 

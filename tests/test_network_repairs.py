@@ -1,0 +1,727 @@
+"""Network settings, rendered services and host scripts."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import test_render as render  # noqa: E402
+from kiwimodules import modules  # noqa: E402
+
+
+DASH = shutil.which("dash") or "sh"       # (Debian's sh, where there is one)
+
+
+class Network(unittest.TestCase):
+    setUp, tearDown, write, stack_of = (render.TestRender.setUp, render.TestRender.tearDown,
+                                       render.TestRender.write, render.TestRender.stack_of)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.renderer = modules.Renderer()
+
+    def stack(self, apps, master=False, **kw):
+        cfg = {"vpn-server": {}} if master else {}
+        cfg.update(apps)
+        spec = modules.StackSpec("master" if master else "node", "box.home", list(cfg), domain="home",
+                                 vpn_ip="10.8.0.1" if master else "10.8.0.25", module_config=cfg, **kw)
+        return self.renderer.render(spec)
+
+    def test_stopped_ring(self):
+        for runtime in ("podman", "docker"):
+            for master in (False, True):
+                b = self.stack({"tang": dict(rings={"a": "7500", "b": "7501"}, stopped=["a"])}, master, runtime=runtime)
+                name = ("km" if master else "kn") + "-tang-"
+                rings = b.compose["services"]
+                self.assertEqual(rings[name + "a"]["restart"], "no")
+                self.assertIn(name + "a", b.ready_services)
+                self.assertIn(name + "b", b.services)
+                self.assertNotIn(name + "a", b.services)
+                if runtime == "podman":
+                    self.assertNotIn("WantedBy=", b.quadlets[name + "a.container"])
+                    self.assertIn("WantedBy=", b.quadlets[name + "b.container"])
+                if not master:
+                    self.assertEqual(rings[name + "a"]["ports"], ["7500:7500"])
+
+    def test_openvpn_login(self):
+        env = dict(OPENVPN_PASSWORD="tw$o$$ # one", OPENVPN_USER="u", LOG_LEVEL="debug")
+        for runtime in ("podman", "docker"):
+            b = self.stack({"vpn-client": dict(vpn_provider="protonvpn", vpn_type="openvpn", extra_env=env)}, runtime=runtime)
+            self.assertEqual(b.files["docker-compose.yml"][1], 0o600)
+            if runtime == "podman":
+                unit = b.quadlets["kn-vpn-client.container"]
+                self.assertNotIn("OPENVPN_PASSWORD=", unit)
+                self.assertNotIn("OPENVPN_USER=", unit)
+                self.assertIn("LOG_LEVEL=debug", unit)
+                text, mode = b.files["kiwi/env/kn-vpn-client.env"]
+                self.assertEqual(mode, 0o600)
+                self.assertEqual(set(text.splitlines()), {"OPENVPN_USER=u", "OPENVPN_PASSWORD=tw$o$$ # one"})
+
+    def test_mesh_exit(self):
+        for runtime in ("podman", "docker"):
+            cfg = {"vpn-client": render.MACHINES["gate"]["master"]["vpn-client"], "mesh": {}}
+            b = self.stack(cfg, runtime=runtime, files={"mesh/config_a": b"wg"})
+            self.assertEqual((b.mesh_via, b.mesh_subnet), ("", "10.8.0.0/16"))
+            self.assertNotIn("kiwi-stack mesh-route", "".join(b.quadlets.values()))
+
+    def test_link_address(self):
+        partner = dict(mesh="10.8.0.0/16", endpoint="example.org", public_key="key", domain="office",
+                       dns="10.8.0.1", seen_as=dict(mesh="10.209.0.0/16", link="10.209.0.2"))
+        for expected in ("10.209.0.1", "10.209.0.8"):
+            b = self.stack({"vpn-server": dict(federation={"office": partner})}, True)
+            self.assertEqual(json.loads(b.files["km-vpn-server/fed-link/fed-link.json"][0])[0]["at"], expected)
+            partner["seen_as"]["dns"] = "10.209.0.8"
+
+    def test_relay_prefix(self):
+        b = self.stack({"dns": {}, "dhcp-relay": dict(follow="192.168.2.70/24")})
+        script = b.files["kn-dhcphelper/follow.sh"][0]
+        self.assertIn('VIP="192.168.2.70"', script)
+        self.assertIn('grep -Fq " $VIP/"', script)
+
+    def test_dns_check(self):
+        for listen in ("192.168.1.30", "0.0.0.0", ""):
+            b = self.stack({"dns": dict(listen=listen), "vip": dict(address="192.168.1.70/24")})
+            env = b.compose["services"]["kn-vip"]["environment"]
+            script = (HERE.parent / "images/keepalived/start.sh").read_text().split("mkdir -p")[0]
+            result = subprocess.run(["sh", "-ec", script + 'echo "$checks"'], check=True, capture_output=True,
+                                    text=True, env=dict(env, VIP_INTERFACE="lan"))
+            self.assertIn("@" + (listen if listen.startswith("192.") else "127.0.0.1") + " localhost A", result.stdout)
+
+    def test_backup_keeps_tunnels_running(self):
+        b = self.stack({"backup": dict(servers=["https://backup.home"])}, True)
+        script = b.files["kiwi/backup.sh"][0]
+        self.assertIn('FREEZE[vpn-server]=""', script)
+        self.assertIn("FROZEN[vpn-server]=/home/user/docker/km-vpn-server:", script)
+
+    def test_cache_address_write(self):
+        script = self.stack({"cache": {}}, docker_dir=self.tmp).files["kn-cache/lan.sh"][0]
+        f = Path(self.tmp, "kn-cache/lan/address")
+        f.parent.mkdir(parents=True)
+        f.write_text("192.168.1.10\n")
+        code = 'ip() { :; }; printf() { echo partial; return 1; }\n'
+        r = subprocess.run(["bash", "-c", code + script])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(f.read_text(), "192.168.1.10\n")
+        self.assertEqual(list(f.parent.iterdir()), [f])
+
+    def test_dynamic_ignore(self):
+        apps = {"fail2ban": {"ignore": ["192.0.2.8/32"]}}
+        script = self.stack(apps, True, dns_records=[("10.8.0.2", "a.home")]).files["kiwi/fail2ban-own.sh"][0]
+        state = Path(self.tmp, "state")
+        state.write_text("192.0.2.7 192.0.2.8 @1")
+        client = Path(self.tmp, "fail2ban-client")
+        client.write_text('#!/bin/sh\nif [ "$1" = status ]; then echo "Jail list: sshd, nginx"; else echo "$*" >> "$T/log"; fi\n')
+        client.chmod(0o755)
+        stub = '''podman() {
+    case "$1 $2" in
+        inspect*) echo 1 ;;
+        "exec -i") shift 3; "$@" ;;
+        *) echo header; echo "key psk 192.0.2.9:51820 10.8.0.2/32" ;;
+    esac
+}
+'''
+        subprocess.run([DASH, "-c", stub + script.replace("/run/kiwi-fail2ban-own", str(state))],
+                       env=dict(os.environ, T=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"]), check=True)
+        log = Path(self.tmp, "log").read_text()
+        for jail in ("sshd", "nginx"):
+            self.assertIn("set %s delignoreip 192.0.2.7" % jail, log)
+            self.assertIn("set %s addignoreip 192.0.2.9" % jail, log)
+        self.assertNotIn("delignoreip 192.0.2.8", log)
+
+    def test_expired_ignore_retry(self):
+        script = self.stack({"fail2ban": {}}, True, dns_records=[("10.8.0.2", "a.home")]).files["kiwi/fail2ban-own.sh"][0]
+        state = Path(self.tmp, "state")
+        state.write_text("192.0.2.7 @1")
+        client = Path(self.tmp, "fail2ban-client")
+        client.write_text('''#!/bin/sh
+echo "$*" >> "$T/log"
+case "$*" in
+    status) echo "Jail list: sshd, nginx, git" ;;
+    *delignoreip*) exit 255 ;;
+    "get nginx ignoreip") [ ! -e "$T/retry" ] && echo "|- 192.0.2.7" || : ;;
+esac
+''')
+        client.chmod(0o755)
+        stub = '''podman() {
+    case "$1 $2" in
+        inspect*) echo 1 ;;
+        "exec -i") shift 3; "$@" ;;
+        *) echo header; echo "key psk $NEW:51820 10.8.0.2/32" ;;
+    esac
+}
+'''
+        for new in ("192.0.2.9", "192.0.2.10"):
+            result = subprocess.run([DASH, "-c", stub + script.replace("/run/kiwi-fail2ban-own", str(state))],
+                                    env=dict(os.environ, NEW=new, T=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"]))
+            log = Path(self.tmp, "log").read_text()
+            for jail in ("sshd", "nginx", "git"):
+                for action in ("addignoreip", "unbanip"):
+                    self.assertIn("set %s %s %s" % (jail, action, new), log)
+            Path(self.tmp, "retry").touch()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(state.read_text(), "192.0.2.10 @1")
+        self.assertEqual(log.count("set nginx delignoreip 192.0.2.7"), 2)
+        self.assertIn("set sshd delignoreip 192.0.2.9", log)
+
+    def test_web_jail_ports(self):
+        for runtime in ("podman", "docker"):
+            proxy = dict(network_mode="vpn-server", exposed=dict(ports=None, names={"public.example.org": "10.8.0.3"}))
+            b = self.stack({"reverse-proxy": proxy, "fail2ban": {}}, True, runtime=runtime)
+            text = b.files["km-fail2ban/config/fail2ban/jail.d/kiwi.local"][0]
+            for jail in ("nginx-http-auth", "kiwi-nginx-probe", "nginx-limit-req", "kiwi-nginx-refused", "kiwi-nginx-door"):
+                block = text.split("[%s]" % jail)[1].split("\n[")[0]
+                self.assertIn("chain    = FORWARD", block)
+                self.assertIn("port     = http,https" + (",10080,10443" if runtime == "docker" else "") + "\n", block)
+            for port in ("10080", "10443") if runtime == "docker" else ("80", "443"):
+                self.assertTrue(any(p.endswith(":" + port + "/tcp") for p in b.compose["services"]["km-vpn-server"]["ports"]))
+
+            node = self.stack({"reverse-proxy": dict(exposed=proxy["exposed"]), "git": {}, "fail2ban": {}},
+                              runtime=runtime, files={"vpn-client/wireguard_config": b"wg"})
+            app = node.files["kn-fail2ban/config/fail2ban/jail.d/kiwi.local"][0].split("[kiwi-git]")[1].split("\n[")[0]
+            self.assertIn("port     = http,https" + (",10080,10443" if runtime == "docker" else "") + "\n", app)
+
+    def test_onion_service_name(self):
+        name = "my app's *=one"
+        keys = {name: dict(address="open.onion", public="AA==", secret="AA==", clients={}),
+                "my private": dict(address="private.onion", public="AA==", secret="AA==", clients={"a": "key"})}
+        warnings, b = self.warnings({"onion": dict(keys=keys)})
+        self.assertIn("onion.keys service name", warnings)
+        script = b.files["kn-onion/etc/start.sh"][0].replace("/var/lib/tor", self.tmp)
+        old = Path(self.tmp, "onion/my")
+        old.mkdir(parents=True)
+        (old / "hs_ed25519_secret_key").touch()
+        stub = '''chown() { :; }
+sleep() { [ "$1" = 0 ] || exit 0; }
+kill() { [ "$1" = -0 ]; }
+'''
+        tool = Path(self.tmp, "su-exec")
+        tool.write_text('#!/bin/sh\nfor url; do :; done\necho "$url" >> "$T/curls"\necho 200\n')
+        tool.chmod(0o755)
+        check = script[:script.index("su-exec tor tor")] + "tor=1\n" + script[script.index("# The self-check:"):script.index(") &") + 1]
+        subprocess.run([DASH, "-c", stub + check], timeout=5, check=True,
+                       env=dict(os.environ, KIWI_FIRST="0", T=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"]))
+        self.assertFalse(old.exists())
+        self.assertTrue(Path(self.tmp, "onion", name, "hs_ed25519_secret_key").exists())
+        self.assertEqual(Path(self.tmp, "curls").read_text(), "http://open.onion/\n")
+        self.assertIn(name + " open.onion 200 ", Path(self.tmp, "kiwi-check").read_text())
+
+    def test_scalar_settings(self):
+        fed = dict(allow="10.77.0.0/16", deny="10.88.0.0/16", names={"vault.box.home": dict(allow="10.77.0.2", deny="10.77.0.0/16")})
+        apps = {"reverse-proxy": dict(federation=fed), "vault": {}, "dns": {}, "dhcp-relay": dict(follow=123)}
+        b = self.stack(apps, files={"vpn-client/wireguard_config": b"wg"})
+        self.assertIn('VIP="123"', b.files["kn-dhcphelper/follow.sh"][0])
+        nginx = b.files["kn-nginx/nginx.conf"][0]
+        self.assertIn("allow 10.77.0.2;", nginx)
+        self.assertIn("deny 10.77.0.0/16;", nginx)
+        self.assertNotIn("allow 1;", nginx)
+
+    def test_bad_lan_group_alone(self):
+        rules = ["192.168.1.0/24 to 10.8.0.5 " + p for p in ("tcp", "tcp:70000", "tcp:443", "udp:53")]
+        warnings, b = self.warnings({"gateway": dict(lan_groups=rules + ["192.168.1.0/24 drop"])})
+        for r in rules[:2]:
+            self.assertIn(r, warnings)
+        commands = [s for s in b.files["kiwi/gw.sh"][0].splitlines() if s.startswith("iptables -A KIWI_GW_LAN")]
+        self.assertEqual([s.split(" -d ")[-1] for s in commands],
+                         ["10.8.0.5 -p tcp --dport 443 -j RETURN", "10.8.0.5 -p udp --dport 53 -j RETURN",
+                          "iptables -A KIWI_GW_LAN -s 192.168.1.0/24 -j DROP"])
+
+    def test_unknown_docker_proxy_namespace(self):
+        b = self.stack({"reverse-proxy": dict(network_mode="missing")}, runtime="docker", dns_records=[("10.8.0.25", "a.box.home")])
+        self.assertIn(("127.0.0.1", "a.box.home"), b.hosts)
+
+    def test_ignore_at_home(self):
+        for home, ignore in ((True, True), (True, False), (False, True)):
+            b = self.stack({"fail2ban": dict(ignore_home=ignore)}, True, at_home=home)
+            jail = b.files["km-fail2ban/config/fail2ban/jail.d/kiwi.local"][0]
+            self.assertEqual("192.168.0.0/16" in jail, home and ignore)
+
+    def forwarded(self, runtime):
+        ports = [dict(port=5222, to="10.8.0.3:5222"), dict(port=9999, proto="udp", to="10.8.0.3:9999")]
+        return self.stack({"reverse-proxy": dict(network_mode="vpn-server", exposed=dict(ports=ports, names={"public.example.org": "10.8.0.3"})),
+                           "fail2ban": {}}, True, runtime=runtime)
+
+    def test_log_order(self):
+        for runtime in ("podman", "docker"):
+            b = self.forwarded(runtime)
+            unit = b.units["kn-sshd-log.service"]
+            self.assertIn("Before=kiwi-stack.service", unit)
+            for log in ("sshd.log", "access.log", "error.log"):
+                self.assertIn(log, unit.split("\nExecStart=")[0])
+            if runtime == "podman":
+                self.assertIn("After=kn-sshd-log.service", b.quadlets["km-fail2ban.container"])
+
+    def test_forwarded_ports(self):
+        jail = self.forwarded("docker").files["km-fail2ban/config/fail2ban/jail.d/kiwi.local"][0]
+        door = jail.split("[kiwi-nginx-door]")[1].split("[recidive]")[0]
+        self.assertIn("http,https,5222", door)
+        self.assertIn("10080,10443", door)
+        self.assertIn("9999", door)
+        self.assertIn("protocol=udp", door)
+        self.assertNotIn("allports", door)
+
+    def test_removed_ssh_limit(self):
+        unit = self.stack({"fail2ban": {}}).units["kn-sshd-log.service"]
+        cleanup = "\n".join(line[5:] for line in unit.splitlines() if line.startswith("Gone="))
+        stub = '''rules() {
+    if [ "$2" = -S ]; then
+        echo "-A INPUT -m hashlimit --hashlimit-name kiwi_ssh -j DROP"
+        echo "-A INPUT -m hashlimit --hashlimit-name kiwi_ssh2 -j DROP"
+    else echo "$@"; fi
+}
+iptables() { rules v4 "$@"; }
+ip6tables() { rules v6 "$@"; }
+'''
+        result = subprocess.run(["bash", "-c", stub + cleanup], check=True, text=True, capture_output=True)
+        self.assertNotIn("kiwi_ssh2", result.stdout)
+        for family in ("v4", "v6"):
+            self.assertIn(family + " -D INPUT", result.stdout)
+
+    def test_tap_limit(self):
+        b = self.stack({"reverse-proxy": dict(public=True, via="10.8.0.1"), "git": dict(git_hostname="git.example.org"),
+                        "fail2ban": {}}, docker_dir=self.tmp, files={"vpn-client/wireguard_config": b"wg"})
+        path = Path(self.tmp, "kn-fail2ban/apps/git.log")
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"x" * (5 << 20))
+        tap = b.files["kiwi/f2b-tap.sh"][0].split("\ntap git ")[0]
+        stub = 'podman() { echo login; }; sleep() { exit 0; }\n'
+        subprocess.run([DASH, "-c", stub + tap + '\ntap git git "" login'], timeout=3, check=True)
+        self.assertEqual(path.stat().st_size, 6)
+        self.assertEqual(path.read_bytes(), b"login\n")
+
+    def test_mesh_write(self):
+        script = self.stack({"mesh": {}}, files={"mesh/config_a": b"wg"}).files["kiwi/mesh.sh"][0]
+        put = script[script.index("put() {"):script.index("own=$(address) || own=''", script.index("put() {"))]
+        target = Path(self.tmp, "key")
+        target.write_text("original")
+        stub = 'install() { echo partial > "${@: -1}"; return 1; }\n'
+        r = subprocess.run(["bash", "-ec", stub + put + 'put "$1" 0640 root <<<new', "bash", str(target)],
+                           env=dict(os.environ, TMPDIR=self.tmp))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(target.read_text(), "original")
+        self.assertEqual(list(Path(self.tmp).glob("key.*")), [])
+        self.assertEqual(list(Path(self.tmp).glob("tmp.*")), [])
+
+    def test_mesh_retries_key_and_reload(self):
+        out = render.TestRender.render(self, "one", dict(render.SH3, node={"modules": ["mesh"]}))
+        run = Path(self.tmp, "run")
+        apply = render.TestRender._run_mesh
+        net = Path(apply(self, out, str(run)))
+        (run / "sys/kiwi-mesh-a").mkdir(parents=True)
+        (net / "kiwi-mesh-a.key").write_text("old")
+        stand = {"ip": 'echo "$*" >> "$T/ip"; [[ "$1 $2" == "link delete" || "$1 $2" == "rule add" ]]',
+                 "networkctl": 'echo "$*" >> "$T/ctl"; [[ $1 != reload || ! -e $T/full ]]'}
+        fail = '[[ ${@: -1} != *.network.* ]] && cp "${@: -2:1}" "${@: -1}"'
+        env = dict(KIWI_MESH_SYS=str(run / "sys"))
+        apply(self, out, str(run), dict(stand, install=fail), code=1, **env)
+        self.assertNotEqual((net / "kiwi-mesh-a.key").read_text(), "old")
+        self.assertNotIn("link delete kiwi-mesh-a", (run / "ip").read_text())
+        (run / "full").touch()
+        apply(self, out, str(run), stand, code=1, **env)
+        self.assertIn("link delete kiwi-mesh-a", (run / "ip").read_text())
+        (run / "full").unlink()
+        for _ in range(2):
+            apply(self, out, str(run), stand, **env)
+        self.assertEqual((run / "ctl").read_text().split().count("reload"), 2)
+
+    def test_mesh_retire_b(self):
+        data = dict(render.SH3, node={"modules": ["mesh"]})
+        out = render.TestRender.render(self, "one", data)
+        run = Path(self.tmp, "run")
+        net = run / "network"
+        net.mkdir(parents=True)
+        for ext in ("netdev", "network"):
+            (net / ("50-kiwi-mesh-b." + ext)).touch()
+        stand = {"networkctl": 'echo "$*" >> "$T/ctl"'}
+        render.TestRender._run_mesh(self, out, str(run), stand)
+        self.assertNotIn("link delete kiwi-mesh-b", (run / "ip").read_text())
+        watch = render.TestRender._watch
+        lines, _ = watch(self, out, str(run), 1, {})
+        self.assertNotIn("ip link delete kiwi-mesh-b", lines)
+        # Bash 4.4 has neither clock variable.
+        path = Path(out, "kiwi/mesh.sh")
+        path.write_text(path.read_text().replace("set -euo pipefail", "unset EPOCHSECONDS EPOCHREALTIME\nset -euo pipefail"))
+        (run / "plan.10.8.0.1").write_text("here\n")
+        lines, _ = watch(self, out, str(run), 1, {})
+        self.assertIn("ip link delete kiwi-mesh-b", lines)
+        self.assertNotIn("link delete kiwi-mesh-a", (run / "ip").read_text())
+        (run / "ctl").write_text("")
+        (net / "50-kiwi-mesh-b.netdev").touch()
+        render.TestRender._run_mesh(self, out, str(run), stand)
+        self.assertIn("reload", (run / "ctl").read_text())
+
+    def gateway(self, mesh=True, iface="lan0", proxy=True):
+        cfg = {"gateway": {"lan_groups": ["192.168.1.0/24 to 10.8.0.25 tcp:443", "192.168.1.0/24 drop"]},
+               "mesh" if mesh else "vpn-client": {}}
+        if proxy:
+            cfg["reverse-proxy"] = {}
+        return self.stack(cfg, pub_iface=iface, files={"mesh/config_a": b"wg", "vpn-client/wireguard_config": b"wg"})
+
+    def run_gateway(self, script, action="start", code=0, **env):
+        stub = '''ip() {
+    echo "ip $*" >>"$T/log"
+    case "$*" in
+        "link show kiwi-mesh-a") return 0 ;;
+        "-o route show "*) [ -z "$BR" ] || echo "172.128.0.0/24 dev $BR" ;;
+        "rule show pref 32710 table 128") echo "${LEGACY:-}" ;;
+        "rule show pref 32700 iif eth0.10 "*) echo "32700: from all to 192.0.2.1 iif eth0.10 ipproto udp dport 51820 lookup main" ;;
+        "rule show pref 32705") echo "32705: from all fwmark 0x4b000000/0xff000000 iif eth0.10 lookup main suppress_prefixlength 0" ;;
+        *) return 1 ;;
+    esac
+}
+iptables() { echo "iptables $*" >>"$T/log"; [[ "$*" != *"-C "* ]]; }
+iptables-restore() { cat >>"$T/log"; }
+nft() { echo "nft $*" >>"$T/log"; [ "$1" != -f ] || cat >>"$T/log"; }
+wg() { echo "kiwi-mesh-a key 192.0.2.1:51820"; }
+ping() { echo "ping $*" >>"$T/log"; return 1; }
+sleep() { [[ -z ${looked:-} ]] || return 1; looked=1; }
+systemctl() {
+    echo "systemctl $*" >>"$T/log"
+    case "$1" in
+        list-jobs) echo "$JOB" ;;
+        is-enabled) [ "$ON" = yes ] ;;
+        is-active) [ "$FW" = yes ] ;;
+    esac
+}
+export -f ip iptables iptables-restore nft systemctl
+'''
+        log = Path(self.tmp, "log")
+        log.write_text("")
+        e = dict(os.environ, T=self.tmp, KIWI_GW_IPV4_CONF=self.tmp, KIWI_GW_STATE=self.tmp + "/state",
+                 BR="", JOB="", FW="", ON="", PATH=self.tmp + ":" + os.environ["PATH"])
+        e.update(env)
+        r = subprocess.run(["bash", "-c", stub + script.replace("/var/lib/kiwi-gateway", e["KIWI_GW_STATE"]), "bash", action],
+                           timeout=10, capture_output=True, text=True, env=e)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        return log.read_text()
+
+    def test_gateway_no_bridge(self):
+        for mesh in (False, True):
+            script = self.gateway(mesh).files["kiwi/gw.sh"][0]
+            log = self.run_gateway(script, "stop")
+            self.assertIn("route flush table 128", log)
+            self.assertNotIn("-o  ", log)
+        log = self.run_gateway(self.gateway(proxy=False).files["kiwi/gw.sh"][0])
+        self.assertIn("route replace table 128 default dev kiwi-mesh-a", log)
+        self.assertNotIn("-o  ", log)
+
+    def test_gateway_late_bridge(self):
+        b = self.gateway()
+        script = b.files["kiwi/gw.sh"][0]
+        self.assertIn("Restart=on-failure", b.units["kn-gateway.service"])
+        log = self.run_gateway(script)
+        self.assertIn("hook forward", log)
+        log = self.run_gateway(script, "watch", BR="podman1", code=1)
+        self.assertIn("iptables -C FORWARD -i lan0 -o podman1", log)
+        self.assertNotIn("nft delete", log)
+        log = self.run_gateway(script, BR="podman1")
+        for rule in ("INPUT -i podman1", "FORWARD -i podman1 -o lan0", "FORWARD -i lan0 -o podman1"):
+            self.assertIn("iptables -I " + rule, log)
+
+    @staticmethod
+    def guard_command(unit, key):
+        return json.loads(next(s.split("-c ", 1)[1] for s in unit.splitlines() if s.startswith(key + "=")))
+
+    def test_gateway_guard(self):
+        b = self.gateway()
+        unit = b.units["kn-gateway-guard.service"]
+        self.assertIn("Before=network-pre.target", unit)
+        self.assertIn("After=local-fs.target nftables.service ufw.service", unit)
+        self.assertNotIn("After=firewalld", unit)
+        self.assertIn("PartOf=kn-gateway.service", unit)
+        self.assertNotIn("WantedBy=multi-user.target", unit)
+        self.assertIn("Requires=kn-gateway-guard.service", b.units["kn-gateway.service"])
+        command = self.guard_command(unit, "ExecStart")
+        log = self.run_gateway(command, PUB_IFACE="lan0", DOCKER_SUBNET="172.128.0.0/24")
+        self.assertIn("type filter hook forward priority -10", log)
+        self.assertIn('iifname != "lan0" return', log)
+        self.assertIn("ip daddr 172.128.0.0/24 ct state new ct status & dnat == 0 drop", log)
+        self.assertIn('oifname != "lan0" return\ndrop', log)
+        self.assertNotIn("iptables", log)
+        script = b.files["kiwi/gw.sh"][0]
+        for cmd in (self.guard_command(unit, "ExecStop"), script):
+            log = self.run_gateway(cmd, "stop", JOB="1 kn-gateway.service restart running")
+            self.assertNotIn("nft delete", log)
+            self.assertNotIn("route flush table 128", log)
+            # the machine goes down, or Docker is updated: the gateway is stopped and still enabled
+            log = self.run_gateway(cmd, "stop", ON="yes")
+            self.assertNotIn("nft delete", log)
+            self.assertNotIn("route flush table 128", log)
+        # with automatic detection the card of the last start
+        auto = self.guard_command(self.gateway(iface="").units["kn-gateway-guard.service"], "ExecStart")
+        self.assertEqual(self.run_gateway(auto, PUB_IFACE="", DOCKER_SUBNET="172.128.0.0/24"), "")
+        self.run_gateway(script, BR="br0")
+        self.assertIn('iifname != "lan0" return', self.run_gateway(auto, PUB_IFACE="", DOCKER_SUBNET="172.128.0.0/24"))
+        log = self.run_gateway(script, BR="br0")
+        self.assertNotIn("route flush table 128", log)
+        self.assertNotIn("nft delete", log)
+        self.assertIn("ip daddr 192.0.2.1 udp dport 51820 return\ndrop", log)
+        self.assertIn("--comment kiwi-gw-endpoint -j ACCEPT", log)
+        log = self.run_gateway(script.replace("nft list tables", "false"), BR="br0")
+        self.assertIn("*mangle\n:KIWI_GW_GUARD", log)
+        self.assertIn("-I FORWARD 1 -j KIWI_GW_GUARD", log)
+        self.assertIn("--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", log)
+        self.assertIn('--dport 51820 -j RETURN\n-A KIWI_GW_GUARD -i "lan0" -o "lan0" -j DROP\nCOMMIT', log)
+
+    def test_gateway_upgrade(self):
+        script = self.gateway().files["kiwi/gw.sh"][0]
+        log = self.run_gateway(script, BR="br0", LEGACY="32710: from all iif eth0.10 [detached] lookup 128")
+        self.assertLess(log.index("hook forward"), log.index("-D FORWARD -i eth0.10 -o eth0.10 -j DROP"))
+        self.assertIn("ip rule del pref 32710 iif eth0.10 table 128", log)
+        self.assertIn("ip rule add pref 32710 iif lan0 table 128", log)
+        self.assertNotIn("-D FORWARD -i lan0 -o lan0 -j DROP", log)
+        # nothing here is from an earlier gateway: rules of the same form are the admin's own
+        shutil.rmtree(Path(self.tmp, "state"))
+        self.assertNotIn("-D FORWARD", self.run_gateway(script, BR="br0"))
+
+    def test_gateway_waits_with_its_rules(self):
+        """While the VPN client does not answer yet, a group of the home network is still held to its rules."""
+        script = self.gateway(mesh=False).files["kiwi/gw.sh"][0]
+        log = self.run_gateway(script, code=1, BR="br0")
+        self.assertIn("ping -c 1", log)
+        self.assertNotIn("KIWI_GW_LAN", log)
+        self.assertNotIn("-D FORWARD", log)
+        self.assertIn("hook forward", log)
+
+    def test_gateway_change_and_stop(self):
+        old = self.gateway(iface="eth0.10").files["kiwi/gw.sh"][0]
+        new = self.gateway(iface="eth0").files["kiwi/gw.sh"][0]
+        self.run_gateway(old, BR="br0")
+        log = self.run_gateway(new, BR="br1")
+        self.assertLess(log.index('iifname != "eth0"'), log.index("route flush table 128"))
+        self.assertIn("iptables -D FORWARD -i eth0.10 -o br0", log)
+        self.assertNotIn("nft delete", log)
+        for pref in ("32700", "32705", "32710"):
+            self.assertIn("ip rule del pref " + pref + " iif eth0.10 ", log)
+            self.assertIn("ip rule add pref " + pref + " iif eth0 ", log)
+        # Taken off, after a new bundle replaced gw.sh and the bridge disappeared.
+        log = self.run_gateway(old, "stop")
+        self.assertIn("route flush table 128", log)
+        self.assertIn("iptables -D FORWARD -i eth0 -o br1", log)
+        self.assertIn("nft delete table inet kiwi_gateway", log)
+        self.assertFalse(Path(self.tmp, "state").exists())
+
+    def test_gateway_failed_start_removal(self):
+        b = self.gateway(mesh=False)
+        script = b.files["kiwi/gw.sh"][0]
+        guard = b.units["kn-gateway-guard.service"]
+        for cmd in (self.guard_command(guard, "ExecStop"), *[next(s[5:] for s in u.splitlines() if s.startswith("Gone="))
+                                                           for u in (guard, b.units["kn-gateway.service"])]):
+            self.run_gateway(script, code=1)
+            log = self.run_gateway(script, "stop", SERVICE_RESULT="exit-code")
+            self.assertNotIn("nft delete", log)
+            log = self.run_gateway(cmd, "stop")
+            self.assertIn("nft delete table inet kiwi_gateway", log)
+            self.assertIn("-D FORWARD -j KIWI_GW_GUARD", log)
+            self.assertIn("route flush table 128", log)
+            self.assertFalse(Path(self.tmp, "state").exists())
+
+    def firewall(self):
+        tool = Path(self.tmp, "firewall-cmd")
+        tool.write_text('''#!/bin/bash
+echo "fw $*" >> "$T/log"
+[[ ! -e $T/down ]] || exit 252
+d=$T/live
+[[ $* != *--permanent* ]] || d=$T/saved
+case ${!#} in
+    --get-policies) if [[ -e $d/policy ]]; then echo kiwi-lan-gateway; fi ;;
+    --new-policy=*) touch "$d/policy" ;;
+    --delete-policy=*) rm -f "$d/policy" "$d/zone" ;;
+    --list-ingress-zones) cat "$d/zone" 2>/dev/null || : ;;
+    --add-ingress-zone=*) echo "${!#}" | cut -d= -f2 > "$d/zone" ;;
+    --remove-ingress-zone=*) rm -f "$d/zone" ;;
+    --get-target) echo ACCEPT ;;
+    --list-egress-zones) echo ANY ;;
+    --remove-egress-zone=*) [[ ! -e $T/busy ]] || exit 9; touch "$T/disconnected" ;;
+    --get-zone-of-interface=kiwi-mesh-site) cat "$d/site" 2>/dev/null || exit 2 ;;
+    --get-zone-of-interface=lan0) echo home ;;
+    --get-zone-of-interface=lan1) echo work ;;
+    --add-interface=*) echo trusted > "$d/site" ;;
+    --query-interface=*) grep -qx trusted "$d/site" 2>/dev/null ;;
+    --remove-interface=*) rm -f "$d/site" ;;
+    --query-source=*) [[ -e $d/source ]] ;;
+    --add-source=*) touch "$d/source" ;;
+    --remove-source=*) rm -f "$d/source" ;;
+    --reload) cp "$T/saved/"* "$T/live/" ;;
+    --query-egress-zone=*|--add-egress-zone=*|--set-target=*) ;;
+    *) exit 9 ;;
+esac
+''')
+        tool.chmod(0o755)
+        dirs = [Path(self.tmp, name) for name in ("live", "saved")]
+        for d in dirs:
+            d.mkdir()
+        return dirs
+
+    def test_gateway_firewalld_upgrade(self):
+        dirs = self.firewall()
+        for d in dirs:
+            (d / "policy").touch()
+            (d / "zone").write_text("home")
+            (d / "site").write_text("trusted")
+        b = self.gateway(iface="lan1")
+        log = self.run_gateway(b.files["kiwi/gw.sh"][0], BR="br0", FW="yes")
+        self.assertNotIn("--reload", log)
+        for d in dirs:
+            self.assertEqual((d / "zone").read_text().strip(), "work")
+        state = Path(self.tmp, "state")
+        for marker in ("policy", "site", "site--permanent"):
+            self.assertTrue((state / marker).exists())
+        # Gone, with no bundle and the firewall down. A later failure in the runtime policy must not lose the record.
+        down = Path(self.tmp, "down")
+        down.touch()
+        gone = next(s[5:] for s in b.units["kn-gateway.service"].splitlines() if s.startswith("Gone="))
+        log = self.run_gateway(gone)
+        self.assertIn("systemctl enable " + str(state / "kiwi-gateway-remove.service"), log)
+        self.assertIn("systemctl start --no-block kiwi-gateway-remove.service", log)
+        down.unlink()
+        busy = Path(self.tmp, "busy")
+        busy.touch()
+        retry = '/bin/bash "$KIWI_GW_STATE/remove.sh" retry'
+        log = self.run_gateway(retry, code=1)
+        self.assertNotIn("--delete-policy", log)
+        self.assertTrue((state / "policy").exists())
+        busy.unlink()
+        log = self.run_gateway(retry)
+        self.assertIn("systemctl disable kiwi-gateway-remove.service", log)
+        self.assertTrue(Path(self.tmp, "disconnected").exists())
+        self.assertFalse((dirs[1] / "policy").exists())
+        self.assertFalse(state.exists())
+        for d in dirs:
+            self.assertFalse((d / "site").exists())
+            self.assertFalse((d / "source").exists())
+
+    def test_gateway_firewalld_runtime_zone(self):
+        live, saved = self.firewall()
+        (live / "site").write_text("work")
+        script = self.gateway().files["kiwi/gw.sh"][0]
+        log = self.run_gateway(script, BR="br0", FW="yes")
+        self.assertNotIn("--reload", log)
+        self.assertNotIn("--add-interface", log)
+        self.run_gateway(script, "stop", FW="yes")
+        self.assertEqual((live / "site").read_text(), "work")
+        self.assertFalse((saved / "site").exists())
+
+    def test_gateway_firewalld_hand_set(self):
+        dirs = self.firewall()
+        script = self.gateway().files["kiwi/gw.sh"][0]
+        for zone in ("work", "trusted", ""):
+            for d in dirs:
+                if zone:
+                    (d / "site").write_text(zone)
+                else:
+                    (d / "site").unlink()
+                (d / "source").touch()
+            log = self.run_gateway(script, BR="br0", FW="yes")
+            self.assertNotIn("--change-interface", log)
+            self.assertEqual("--add-interface" in log, not zone)
+            if not zone:                 # changed after the apply
+                for d in dirs:
+                    (d / "site").write_text("work")
+            log = self.run_gateway(script, "stop", FW="yes")
+            self.assertNotIn("--remove-interface", log)
+            self.assertNotIn("--remove-source", log)
+            for d in dirs:
+                self.assertEqual((d / "site").read_text(), zone or "work")
+            self.assertFalse(Path(self.tmp, "state").exists())
+
+    def test_gateway_local_proxy(self):
+        for mesh in (True, False):
+            script = self.gateway(mesh).files["kiwi/gw.sh"][0]
+            self.assertIn('--ctstate DNAT --ctorigdst "$OWN_MESH_IP" -j KIWI_GW_LAN', script)
+            self.assertIn("--ctorigdst 10.8.0.25 -p tcp --dport 443 -j RETURN", script)
+
+    def warnings(self, apps, master=False, runtime="podman"):
+        if master:
+            gate = render.MACHINES["gate"]
+            cfg = dict(gate["master"])
+            cfg.update(apps)
+            cfg["vpn-server"] = dict(gate["master"]["vpn-server"], **apps.get("vpn-server", {}))
+            data = dict(gate, master=dict(cfg, modules=list(cfg)))
+        else:
+            cfg = {"vpn-client": {}, "reverse-proxy": render.TLS, **apps}
+            data = dict(render.SH3, node=dict(cfg, modules=list(cfg)))
+        m, b = self.stack_of(data, runtime=runtime)
+        return "\n".join(m.warnings), b
+
+    def test_pxe_dhcp(self):
+        warnings, b = self.warnings({"dns": dict(dhcp_enabled=True, dhcp_start="300.1.1.1"), "dhcp-relay": {}, "netboot": {}})
+        for key in ("dns.dhcp_start", "300.1.1.1", "dns.dhcp_end", "dns.dhcp_router", "netboot.address"):
+            self.assertIn(key, warnings)
+        self.assertNotIn("67/udp", warnings)
+        self.assertEqual(b.compose["services"]["kn-netboot"]["environment"]["NETBOOT_DHCP"], "pihole")
+
+    def test_netboot_settings(self):
+        warnings, _ = self.warnings({"netboot": dict(http_port=65536, https_port=65536, tls_privkey=render.TLS["tls_privkey"])})
+        for word in ("http_port", "https_port", "different", "tls_fullchain"):
+            self.assertIn(word, warnings)
+
+    def test_dns_records(self):
+        warnings, _ = self.warnings({"dns": dict(extra_records={"one two": "192.0.2.1", "bad": "300.0.0.1", "ok": "2001:db8::1"})})
+        self.assertIn("one two", warnings)
+        self.assertIn("300.0.0.1", warnings)
+        self.assertNotIn("2001:db8", warnings)
+
+    def test_phone_overlap(self):
+        link = dict(mesh="10.8.0.0/16", endpoint="example.org", public_key="key", domain="office",
+                    dns="10.8.0.1", seen_as=dict(mesh="10.209.0.0/16", link="10.209.0.2"))
+        warnings, _ = self.warnings({"vpn-server": dict(phones_subnet="10.209.0.0/17", federation={"office": link})}, True)
+        for word in ("office", "10.209.0.0/16", "10.209.0.0/17"):
+            self.assertIn(word, warnings)
+
+    def test_ring_ports(self):
+        warnings, _ = self.warnings({"tang": dict(rings={"a": "443", "b": "70000"}),
+                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"})}, True)
+        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy"):
+            self.assertIn(word, warnings)
+
+    def test_host_port_overlap(self):
+        for runtime in ("podman", "docker"):
+            warnings, _ = self.warnings({"turn": dict(port=51820)}, True, runtime)
+            for word in ("51820/udp", "turn", "vpn-server"):
+                self.assertIn(word, warnings)
+            warnings, _ = self.warnings({"netboot": dict(http_port=443)}, runtime=runtime)
+            self.assertIn("443/tcp", warnings)
+
+    def test_turn_limits(self):
+        limits = dict(user_quota=-1, total_quota=-2, session_kbps=-3, total_mbps=-4)
+        warnings, _ = self.warnings({"turn": limits}, True)
+        for key in limits:
+            self.assertIn("turn." + key, warnings)
+
+    def test_vip_settings(self):
+        warnings, _ = self.warnings({"vip": dict(address="192.168.300.0/35", interface="lan 1", peers=["192.0.2.300"],
+                                                  check_ping=["bad address", "gateway.home"])})
+        for key in ("address", "router_id", "peers", "interface", "check_ping", "password"):
+            self.assertIn("vip." + key, warnings)
+        self.assertNotIn("gateway.home", warnings)
+
+    def test_jail_settings(self):
+        bad = dict(ssh_port=70000, ratelimit=-1, maxretry=0, findtime="never", bantime="oops", bantime_max="wrong", ignore=["10.1.2.999"])
+        warnings, _ = self.warnings({"fail2ban": bad})
+        for key in bad:
+            self.assertIn("fail2ban." + key, warnings)
+        warnings, _ = self.warnings({"fail2ban": dict(ignore=["192.0.2.0/24", "2001:db8::1", "host.home"], bantime="-1", findtime="1h 30m")})
+        self.assertNotIn("fail2ban.", warnings)
+
+    def test_lan_rules(self):
+        warnings, b = self.warnings({"gateway": dict(lan_groups=["192.0.2.0/24 to 10.8.0.3 tcp:70000", "a'b drop"])})
+        self.assertIn("gateway.lan_groups", warnings)
+        self.assertIn("70000", warnings)
+        subprocess.run(["bash", "-n"], input=b.files["kiwi/gw.sh"][0], text=True, check=True)
+
+    def test_onion_keys(self):
+        keys = {"special name": dict(address="name.onion", public="AA==", secret="test'key", clients={"a b": "word'key"})}
+        warnings, b = self.warnings({"onion": dict(keys=keys)})
+        for word in ("onion.keys", "address", "secret", "client", "name"):
+            self.assertIn(word, warnings)
+        self.assertNotIn("test'key", warnings)
+        subprocess.run([DASH, "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
+
+    def test_empty_registry_list(self):
+        warnings, b = self.warnings({"cache": dict(registries=[])})
+        self.assertIn("cache.registries", warnings)
+        self.assertIn("kn-cache-files", b.services)

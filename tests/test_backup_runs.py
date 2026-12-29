@@ -52,6 +52,7 @@ def state(name, new=None):
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 if me == "systemctl":
     verb, units = a[0], [x for x in a[1:] if not x.startswith("-")]
+    if verb == "show": print(fails("where", units[-1]).partition(" ")[2].partition(" ")[2]); sys.exit(0)
     if verb == "is-active":
         s = state(units[0][:-8]); print("active" if s != "stopped" else "inactive"); sys.exit(s == "stopped")
     log("systemctl", *a)
@@ -60,6 +61,7 @@ if me == "systemctl":
     for u in units:
         n = u[:-8] if u.endswith(".service") else u
         masked = os.path.exists(F + "/masked-" + n)
+        if verb == "is-enabled" and n.endswith(".mount"): print("enabled"); sys.exit(0)
         if verb == "is-enabled": print("masked" if masked else "masked-runtime" if fails("runtime", n) else "generated"); sys.exit(masked)
         if verb == "unmask" and fails("kill-unmask"): os.kill(os.getppid(), 9); sys.exit(1)
         if verb == "stop" and not fails("stop", n): state(n, "stopped")
@@ -73,6 +75,7 @@ if me == "systemctl":
         if verb == "unmask" and masked: os.remove(F + "/masked-" + n)
     sys.exit(0)
 if a[0] in ("pause", "unpause"):
+    if a[0] == "pause" and fails("hangup", a[1]): os.kill(os.getppid(), 1)
     if a[0] == "pause" and (fails("pause", a[1]) or state(a[1]) != "running"): sys.exit(1)
     state(a[1], "paused" if a[0] == "pause" else "running"); sys.exit(0)
 if a[0] == "inspect":
@@ -101,7 +104,10 @@ if a[0] == "exec" and "NEW" in a:
             fcntl.flock(gate, fcntl.LOCK_SH)        # even on a quiet machine the command outlives the script
     sys.exit(0)
 if a[0] == "exec":
-    print("dump"); sys.exit(0)
+    if "status" in a: print('{"installed":true,"maintenance":false,"needsDbUpgrade":false}')
+    elif "files:scan" in a: log("scan"); sys.exit(bool(fails("scan")))
+    else: print("dump")
+    sys.exit(0)
 assert a[0] == "run", a
 vols, i = [], 1
 while i < len(a) and "restic/restic" not in a[i]:
@@ -233,12 +239,14 @@ class BackupRuns(unittest.TestCase):
         with open(self.script, "w") as f:
             f.write(script.replace("/run/kiwi-backup-from.", os.path.join(self.tmp, "from."))
                     .replace("TEST_PLACE=/var/tmp", "TEST_PLACE=" + self.tmp)
+                    .replace("/etc/systemd/system/", self.fake + "/units/")
                     .replace("/etc/fstab", os.path.join(self.tmp, "fstab")))
         self.parts = {}
         for line in script.splitlines():
             for kind in ("FREEZE", "FROZEN", "BULK", "SERVICES"):
                 if line.startswith(kind + "["):
-                    self.parts[kind, line[len(kind) + 1:line.index("]")]] = shlex.split(line.split("=", 1)[1])[0].split()
+                    value = shlex.split(line.split("=", 1)[1])[0]
+                    self.parts[kind, line[len(kind) + 1:line.index("]")]] = value.split("\t") if value and kind in ("FROZEN", "BULK") else value.split()
         for (kind, _m), mounts in self.parts.items():
             for m in mounts if kind in ("FROZEN", "BULK") else ():
                 os.makedirs(self.place(m), exist_ok=True)
@@ -312,6 +320,155 @@ class BackupRuns(unittest.TestCase):
             return []
         with open(p) as f:
             return f.read().splitlines()
+
+    def test_review_restore_stop(self):
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        for sig, rc in (("TERM", 143), ("INT", 143), ("HUP", 129)):
+            with open(self.fake + "/stop", "w") as f:
+                f.write("set -T; trap '[[ ! -e $KIWI_RESTORING ]] || { trap - DEBUG; kill -%s $$; }' DEBUG\n" % sig)
+            self.env["BASH_ENV"] = self.fake + "/stop"
+            self.assertEqual(self.run_it("restore", "vault"), rc, self.said)
+            self.assertFalse(os.path.exists(self.tmp + "/restoring"))
+
+    def test_review_skipped_hour(self):
+        self.machine(at="02:30")
+        last = self.docker + "/kiwi/backup/last-success"
+        open(last, "w").close()
+        os.utime(last, (10000, 10000))
+        with open(self.fake + "/bin/date", "w") as f:
+            f.write('#!/bin/bash\ncase "$*" in *02:30*) exit 1 ;; *03:30*) echo 19500 ;; *) echo 20000 ;; esac\n')
+        os.chmod(f.name, 0o755)
+        self.assertEqual(self.run_it("due"), 0, self.said)
+
+    def test_review_missed_test(self):
+        self.machine()
+        d = self.docker + "/kiwi/backup"
+        with open(d + "/restore-test.missed", "w") as f:
+            f.write("old\n")
+        with open(self.fake + "/bin/flock", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(f.name, 0o755)
+        with open(self.fake + "/bin/sync", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.run_it("restore-test"), 1, self.said)
+        with open(d + "/restore-test.missed") as f:
+            self.assertEqual(f.read(), "old\n")
+
+    def test_spaces_in_a_folder_survive_a_backup_and_restore(self):
+        home = os.path.join(self.tmp, "our papers")
+        self.machine(paperless={"store_dir": home}).put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "paperless"), 0, self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "monday")
+
+    def test_a_relative_folder_is_not_left_out_as_a_missing_volume(self):
+        self.machine(paperless={"store_dir": "./docs"})
+        for m in self.parts["BULK", "paperless"]:
+            shutil.rmtree(self.place(m))
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("absolute path", self.said)
+
+    def test_a_slash_does_not_hide_an_empty_folder(self):
+        self.machine(paperless={"store_dir": self.tmp + "/papers///"}).put("monday")
+        self.assertNotIn("//", self.parts["BULK", "paperless"][0])
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        os.remove(os.path.join(self.place(self.parts["BULK", "paperless"][0]), "data"))
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("its last backup has it", self.said)
+
+    def test_a_restore_can_name_one_of_its_servers(self):
+        self.machine(servers=["https://two.home"]).put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.put("tuesday")
+        self.wrong("down one.home")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertEqual(self.run_it("restore", "--server", "https://other.home", "paperless"), 1, self.said)
+        self.assertNotIn("cat other.home", self.log())
+        self.assertEqual(self.run_it("restore", "--server", "https://two.home", "paperless"), 0, self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "monday")
+        self.rebuilt()
+        self.assertEqual(self.run_it("restore", "--server", "https://two.home", "--at", "now", "vault"), 0, self.said)
+        self.assertFalse(self.mark("restored"))       # the other server may hold another app
+
+    def test_a_restore_reports_a_failed_scan(self):
+        self.machine(modules=["cloud"]).put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.wrong("scan")
+        self.assertEqual(self.run_it("restore", "cloud"), 1, self.said)
+        self.assertIn("scan", self.log())
+        self.assertIn("nc_scan did not work", self.said)
+
+    def test_new_history_keeps_the_old_marks_on_a_full_disk(self):
+        self.machine()
+        d = os.path.join(self.docker, "kiwi", "backup")
+        for mark in ("held", "came-back"):
+            open(os.path.join(d, mark), "w").close()
+        self.wrong("sync " + d + "/new-history")
+        self.assertEqual(self.run_it("backup", "--new"), 1, self.said)
+        self.assertTrue(self.mark("held") and self.mark("came-back"))
+        self.assertFalse(self.mark("new-history"))
+        self.assertEqual(self.stored(), [])
+
+    def test_a_mount_unit_also_needs_its_disk(self):
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        os.mkdir(self.fake + "/units")
+        open(self.fake + "/units/papers.mount", "w").close()
+        self.wrong("where papers.mount " + self.place(self.parts["BULK", "paperless"][0]))
+        self.put("tuesday")
+        self.assertEqual(self.run_it("restore", "paperless"), 1, self.said)
+        self.assertIn("papers.mount", self.said)
+        self.assertEqual(self.read("BULK", "paperless"), "tuesday")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.fstab(mounted=[self.place(self.parts["BULK", "paperless"][0])])
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+
+    def test_a_hangup_during_pause_thaws_the_container(self):
+        self.machine(modules=["vault"]).put("monday")
+        self.wrong("hangup kn-vault")
+        self.assertEqual(self.run_it("backup"), 129, self.said)
+        self.assertEqual(self.up("vault"), {"running"})
+
+    def test_a_server_that_refuses_the_database_is_spared_the_files(self):
+        self.machine().put("monday")
+        self.wrong("backup paperless,frozen")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertFalse(any(x.startswith("stored paperless,bulk") for x in self.log()))
+        self.assertEqual(self.up("paperless"), {"running"})
+
+    def test_due_leaves_a_restore_alone(self):
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.rebuilt()
+        with open(os.path.join(self.docker, "kiwi", "backup", "lock"), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(self.run_it("due"), 1, self.said)
+            d = os.path.dirname(f.name)
+            open(d + "/test-running", "w").close()
+            self.assertEqual(self.run_it("due"), 0, self.said)          # a test gives way to a backup, only when one is due
+            open(d + "/last-success", "w").close()
+            self.assertEqual(self.run_it("due"), 1, self.said)
+            os.remove(d + "/last-success")
+            os.remove(d + "/test-running")
+            self.assertFalse(self.mark("held"))
+        self.assertEqual(self.run_it("due"), 0, self.said)
+        self.assertTrue(self.mark("held"))
+
+    def test_a_full_disk_keeps_the_previous_list_of_unset_secrets(self):
+        self.given(1).put("monday")
+        self.app(db="db-1", admin="admin-1")
+        self.assertEqual(self.run_it("set-secrets"), 0, self.said)
+        self.given(2)
+        d = os.path.join(self.docker, "kiwi", "backup")
+        with open(d + "/not-set", "w") as f:
+            f.write("paperless admin_password unknown\n")
+        self.env["KIWI_SET_WAIT"] = "0"
+        self.wrong("set kn-paperless", "sync " + d + "/not-set.new")
+        self.run_it("set-secrets")
+        self.assertEqual(self.left(), ["paperless admin_password unknown"])
+        self.assertIn("not-set", self.said)
 
     def test_a_backup_and_its_restore(self):
         """The control: what is stored comes back."""
@@ -508,10 +665,19 @@ class BackupRuns(unittest.TestCase):
     def test_a_database_that_is_down_says_how_old_its_dump_is(self):
         self.machine().put("monday")
         self.assertEqual(self.run_it("backup"), 0, self.said)
+        first = set(self.stored())
         db = self.parts["FREEZE", "paperless"][0]
         with open(os.path.join(self.fake, "containers.json"), "w") as f:
             json.dump({db: "stopped"}, f)
         self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(os.path.isfile(os.path.join(self.docker, "kiwi", "backup", "dumps", "paperless", "pg_dumpall.sql")))
+        dumps = set()
+        for name in self.stored():
+            with open(os.path.join(self.fake, "servers", name)) as f:
+                snap = json.load(f)
+            if snap["tags"][:2] == ["paperless", "frozen"] and "rewrite" in snap["tags"]:
+                dumps.add((name in first, any(p.endswith("/pg_dumpall.sql") for p in snap["files"])))
+        self.assertEqual(dumps, {(True, True), (False, False)})
         self.assertRegex(self.said, re.escape(db) + r" is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
 
     def test_a_database_that_cannot_be_stopped_is_not_stored_while_it_writes(self):
@@ -1907,6 +2073,11 @@ class PiholeLists(unittest.TestCase):
         self.assertEqual(self.run_it("backup"), 0, self.said)
         self.assertRegex(self.said, r"kn-pihole is not running: its lists of \d{4}-.* are kept")
 
+    def cut(self, *argv):
+        """A run that the power ends. That ends what it started as well; here a killed script's child can hold its lock a moment longer."""
+        self.run_it(*argv)
+        subprocess.run(["flock", "-w", "20", os.path.join(self.docker, "kiwi", "backup", "lock"), "true"], check=True)
+
     def test_a_cut_in_the_middle_goes_on_and_a_refusal_changes_nothing(self):
         self.two().pihole(hosts=["10.0.0.7 printer.home"], deny=["bad.example"])
         self.assertEqual(self.service(), 0, self.said)
@@ -1920,14 +2091,14 @@ class PiholeLists(unittest.TestCase):
         self.pihole()
         self.wrong("pihole half")                                   # the power goes with only its settings back
         self.env["KIWI_RESTORE_ALL"] = "1"
-        self.run_it("restore", "dns")
+        self.cut("restore", "dns")
         self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], []), self.said)
         self.wrong()
         del self.env["KIWI_RESTORE_ALL"]
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
         self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], ["bad.example"]), self.said)
         self.wrong("pihole fetch")                                  # and with all of it back: it is over
-        self.run_it("restore", "dns")
+        self.cut("restore", "dns")
         self.wrong()
         self.pihole(deny=["new.example"])
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)

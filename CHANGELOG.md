@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Mesh 0.10.6 and VPN client 1.2.3** open `vpn_ports` in active ufw for VPN traffic only, including direct connections at home. If you turn ufw on later, the next apply adds the rules. Your own rules take priority. Removing a port or the app removes only the rules Kiwi added, even while ufw is off.
+- Admin pages close to the Internet and Tor on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open.
+- On Docker, use the service's name on the machine itself. Requests through a published port that Docker forwards without the visitor's address get the same access as the Internet.
+
 ## 0.244.0 — Pi-hole's own lists in the backup
 
 - **Pi-hole's own lists are in the backup** (backup 1.8, dns): blocklists, allowed and blocked names, groups and clients that somebody set in Pi-hole's own page come back with a restore. Kiwi's own entries are left out, they come from the settings. A restore that was cut off goes on where it was.

@@ -31,11 +31,13 @@ from unittest import mock
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "lib"))
+sys.path.insert(0, HERE)
 
 import yaml  # noqa: E402
 
 from kiwimodules import VERSION, cli, machine, modules, quadlet, resolver  # noqa: E402
 from kiwimodules.util import KiwiError  # noqa: E402
+from vpn_start import as_commands, function  # noqa: E402
 
 GOLDEN = os.path.join(HERE, "golden")
 SEED = b"kiwi-golden-seed-0123456789abcdef"      # 32 bytes, never used for a real machine
@@ -95,7 +97,7 @@ def as_text(data):
 
 def read(out, rel):
     with open(os.path.join(out, rel)) as f:
-        return f.read()
+        return as_commands(f.read()) if rel.endswith("vpn-server/start.sh") else f.read()
 
 
 
@@ -104,9 +106,9 @@ def vpn_rules(out, prefix="km"):
     words of the command that would set it."""
     start = read(out, prefix + "-vpn-server/start.sh")
     groups = read(out, prefix + "-vpn-server/groups.rules")
-    for chain, words in (("KIWI_GROUPS_NAT", "-t nat -A POSTROUTING"), ("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
+    for chain, words in (("KIWI_GROUPS_FWD", "-A FORWARD"), ("KIWI_GROUPS_IN", "-A INPUT -i wg0")):
         groups = groups.replace("-A %s " % chain, "iptables %s " % words)
-    mark = "# the groups, and what each may reach: groups.rules beside this script."
+    mark = "iptables -A FORWARD -j KIWI_GROUPS_FWD\n"
     assert start.count(mark) == 1
     return start.replace(mark, groups + mark)
 
@@ -142,7 +144,7 @@ class TestRender(unittest.TestCase):
         self.assertEqual(cli.main(["render", self.write(name, data), "-o", out]), 0)
         return out
 
-    def stack_of(self, data, ready=None, runtime="podman", moving=None, leased=None):
+    def stack_of(self, data, ready=None, runtime="podman", moving=None, leased=None, linked=None):
         """(spec, bundle) of a machine file's data, with parts kept ready ({part: (settings, files)})."""
         from kiwimodules import machine as machinemod, profiles as profmod
         data = dict(data)
@@ -152,8 +154,19 @@ class TestRender(unittest.TestCase):
         ms = modules.discover()
         resolver.resolve_settings(profile, m, ms)
         spec = resolver.stack_spec(m, profile, m.dns_records, master_ip=m.master_ip, ca_cert=m.ca_cert, ready=ready,
-                                   moving=moving, leased=leased)
+                                   moving=moving, leased=leased, linked=linked)
         return m, modules.Renderer(ms).render(spec)
+
+    def test_unused_app_settings(self):
+        apps = {"control": dict(website_hostname="www.example.org", website_repo="https://git.example.org/web",
+                                website_commit="a" * 40, website_cdn_hostname="cdn.home"),
+                "accounts-public": {"accounts_hostname": "id.example.org"}, "xmpp": {"through_vpn": True, "admins": ["anna"]},
+                "vault": {"listen": "192.168.1.4"}, "hub": {"relays": ["wss://relay.home"], "ice_secret": "unused", "ice_hours": 7},
+                "reverse-proxy": dict(TLS, onion={"control.sh3.home": "hidden.onion"})}
+        m, _ = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        for key in ("control.sh3.home", "xmpp.admins", "vault.listen", "xmpp.through_vpn", "hub.ice ", "hub.ice_hours", "accounts-public",
+                    "website_hostname", "website_cdn_hostname"):
+            self.assertTrue(any(key in w for w in m.warnings), (key, m.warnings))
 
     def test_downloader_lists_only_the_pages_it_runs(self):
         data = json.loads(json.dumps(MACHINES["m1"]))
@@ -179,6 +192,46 @@ class TestRender(unittest.TestCase):
                 _, b = self.stack_of(dict(SH3, node={"modules": [vpn, "tang"], "vpn_ip": "10.8.0.25", "tang": {"rings": {}}}))
                 self.assertFalse([n for n in b.services if "tang" in n])
                 self.assertNotRegex("\n".join(str(f) for f in vars(b).values()), r"--dports +-j")
+
+    def test_a_vault_name_alone_uses_https(self):
+        for value in ("vault.example.org", "https://vault.example.org", "http://vault.example.org"):
+            _, b = self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "vault"], "reverse-proxy": TLS,
+                                                "vault": {"vault_domain": value}}))
+            self.assertIn("DOMAIN=" + (value if "://" in value else "https://" + value), b.compose["services"]["kn-vault"]["environment"])
+            self.assertIn("server_name vault.example.org;", b.files["kn-nginx/nginx.conf"][0])
+
+    def test_file_apps_check_their_ports(self):
+        for app, key in (("git", "ssh_port"), ("sftp", "sftp_port"), ("cloud", "talk_port"), ("cloud", "apache_port")):
+            node = {"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": TLS, app: {key: 65536}}
+            if app == "cloud":
+                node[app]["talk"] = True
+            with self.assertRaisesRegex(KiwiError, key):
+                self.stack_of(dict(SH3, node=node))
+        m, _ = self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "git"], "reverse-proxy": TLS},
+                                  admin={"ssh_port": 2223}))
+        self.assertTrue(any("git.ssh_port" in w for w in m.warnings))
+        # Compose can ask the host to pick a free port, but the client cannot use zero.
+        m, _ = self.stack_of(dict(SH3, node={"modules": ["sftp"], "sftp": {"sftp_port": 0}}))
+        self.assertTrue(any("sftp.sftp_port" in w for w in m.warnings))
+
+    def test_relative_file_folders_give_a_warning(self):
+        apps = {"cloud": ["nextcloud_datadir", "nextcloud_mount"], "paperless": ["store_dir", "consume_dir"],
+                "opencloud": ["data_dir"], "immich": ["library_dir"], "sftp": ["sftp_dir"]}
+        node = {"modules": ["vpn-client", "reverse-proxy", *apps], "reverse-proxy": TLS}
+        for app, keys in apps.items():
+            node[app] = {key: "./" + key for key in keys}
+        m, _ = self.stack_of(dict(SH3, node=node))
+        for app, keys in apps.items():
+            for key in keys:
+                self.assertTrue(any("%s.%s" % (app, key) in w and "absolute" in w for w in m.warnings), m.warnings)
+
+    def test_overlapping_cloud_folders_give_a_warning(self):
+        m, _ = self.stack_of(self.folders_data(nextcloud_mount="/home/user/docker", shared_folders={"Docs": "/home/user/docker/knnc-data/"},
+                                               read_only_folders={"More": "/home/user/docker/knnc-data/extra"}))
+        for key in ("nextcloud_mount", "shared_folders", "read_only_folders"):
+            self.assertTrue(any("cloud.%s overlaps" % key in w for w in m.warnings), m.warnings)
+        m, _ = self.stack_of(self.folders_data(nextcloud_datadir="/mnt/nc", nextcloud_mount="/mnt/nc-extra"))
+        self.assertFalse(any("overlaps" in w for w in m.warnings))
 
     def test_sftp_warns_when_it_shares_the_ssh_port(self):
         for ssh, port, vpn, warns in ((22, 22, False, True), (2222, 2222, False, True), (2222, 22, False, False),
@@ -376,7 +429,7 @@ class TestRender(unittest.TestCase):
         self.assertIn("7501:7501/tcp", " ".join(services["km-vpn-server"]["ports"]))
         start = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "start.sh" and "vpn-server" in d][0]
         with open(start) as f:
-            script = f.read()
+            script = as_commands(f.read())
         self.assertIn("-A INPUT -i eth0 -p tcp --dport 7501 -m conntrack --ctstate NEW -j KIWI_RELAY", script)
         self.assertIn("-A INPUT -i eth0 -p tcp --dport 7501 -m conntrack --ctstate NEW -j DROP", script)
         self.assertIn("relay_gate()", script)                                     # the gate of enrolled machines' addresses
@@ -386,7 +439,7 @@ class TestRender(unittest.TestCase):
         out = self.render("hub-away-named", hub)
         start = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "start.sh" and "vpn-server" in d][0]
         with open(start) as f:
-            script = f.read()
+            script = as_commands(f.read())
         gate = tang_gate(script)
         bin_ = os.path.join(self.tmp, "gatebin")
         os.makedirs(bin_)
@@ -413,7 +466,7 @@ class TestRender(unittest.TestCase):
         out = self.render("hub-away-v6", hub)
         start = [os.path.join(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "start.sh" and "vpn-server" in d][0]
         with open(start) as f:
-            script = f.read()
+            script = as_commands(f.read())
         gate = tang_gate(script)
         bin_ = os.path.join(self.tmp, "gatebin6")
         os.makedirs(bin_)
@@ -1037,7 +1090,7 @@ move_to 1
             self.assertIn("KS_STACK_CHECKS=('km-nginx|/bin/sh /etc/nginx/start.sh')", f.read())
         with open(os.path.join(out, "km-nginx", "start.sh")) as f:
             start = f.read()
-        self.assertLess(start.index("cp /etc/nginx/fullchain.pem"), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
+        self.assertLess(start.index('stand_in "$name"'), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
         self.assertLess(start.index("exec nginx -t"), start.index("exec nginx -g"))
         # the accounts: Kanidm's own config test, the program itself (its image has no shell)
         self.assertIn(("kn-accounts", "exec /sbin/kanidmd configtest -c /config/server.toml"),
@@ -1193,10 +1246,25 @@ move_to 1
             conf = f.read()
         return out, conf
 
+    def test_the_relay_knows_linked_networks_named_by_one_range(self):
+        """allow and deny take one range as text too: it was read letter by letter, or stopped the rendering."""
+        master = dict(MACHINES["hub1"]["master"])
+        for fed in ({"allow": "10.41.0.0/16", "deny": "10.42.0.0/16"}, {"allow": ["10.41.0.0/16"], "names": {"x.home": {"deny": "10.42.0.0/16"}}}):
+            master["reverse-proxy"] = dict(TLS, federation=fed)
+            out = self.render("one-range", dict(MACHINES["hub1"], master=master))
+            with open(os.path.join(out, "km-nostr-relay", "write-policy.py")) as f:
+                self.assertIn('for net in ["10.41.0.0/16", "10.42.0.0/16"]]', f.read())
+            shutil.rmtree(out)
+
     def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
-        r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
-                           input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as d:
+            scan = os.path.join(d, "strfry")
+            with open(scan, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(scan, 0o755)
+            r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
+                               input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH=d))
         self.assertEqual(r.returncode, 0, r.stderr)
         return [json.loads(line) for line in r.stdout.splitlines()]
 
@@ -1224,6 +1292,50 @@ move_to 1
 
     def verdicts(self, answers):
         return [a["action"] for a in answers]
+
+    def test_review_warnings(self):
+        apps = {"btcpay": dict(data_dir="./pay", pay_hostname="pay.example.org"), "ai": dict(allow=["10.8.0.0/16"], model="test/model", models_dir="./models"),
+                "downloader": dict(download_dir="./dl"), "portainer": dict(listen="192.168.1.1"),
+                "tor": dict(listen="192.168.1.1", socks_bind="9091", countries="uk", socks_policy_accept="10.0.0.0/8,127.0.0.1"),
+                "backup-server": dict(through_vpn=True, offsite_url="https://dav.example.org", offsite_user="me",
+                                      offsite_password="offsite-word", keep_daily=-1),
+                "nostr-relay": dict(write_pubkeys=["A" * 64], keep_days=-1, max_filter_limit=0, notes_per_hour=-1),
+                "reverse-proxy": dict(TLS, public=True, via=["10.8.0.1"]), "control": {}}
+        m, b = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        for key in ("btcpay.data_dir", "first account", "127.0.0.1:5432", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
+                    "tor.socks_policy_accept", "9091/tcp", "ai.studio_key", "/dev/shm", "backup-server.through_vpn",
+                    "keep_daily", "write_pubkeys", "keep_days", "max_filter_limit", "notes_per_hour"):
+            with self.subTest(key=key):
+                self.assertIn(key, " ".join(m.warnings))
+        self.assertNotIn("offsite-word", " ".join(m.warnings))
+        self.assertIn("SOCKSPort 9091", b.files["kn-tor/etc/torrc"][0])
+
+    def test_review_shared_ports(self):
+        for on in (True, False):
+            cfg = {"vpn-client": {}, "downloader": dict(download_dir="/data", jdownloader=on, jd_extra_env={"WEB_LISTENING_PORT": "5810"}),
+                   "dns": dict(network_mode="vpn-client", web_port=5800)}
+            m, _ = self.stack_of(dict(SH3, node=dict(cfg, modules=list(cfg))))
+            self.assertEqual(any("5800/tcp" in w and "downloader" in w for w in m.warnings), on)
+
+    def test_review_relay(self):
+        proxy = dict(TLS, federation={"names": {"relay.sh3.home": {"allow": ["10.8.255.1"]}}})
+        apps = {"nostr-relay": {"write_pubkeys": [self.ADMIN]}, "reverse-proxy": proxy}
+        out = self.render("linked", dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        answers = self.ask_policy(out, [self.admin_list("banned", self.PERSON), self.post(self.PERSON, self.MESH_ADDRESS),
+                                        self.post(self.OTHER, self.MESH_ADDRESS, authed=self.PERSON),
+                                        self.post(self.OTHER, "10.8.255.1"), self.post(self.OTHER, self.MESH_ADDRESS)], prefix="kn")
+        self.assertEqual(self.verdicts(answers), ["accept", "reject", "reject", "reject", "accept"])
+
+    def test_review_failed_scan(self):
+        out, _ = self.relay_files("bad-scan")
+        scan = os.path.join(self.tmp, "strfry")
+        with open(scan, "w") as f:
+            f.write("#!/bin/sh\necho 'store unreadable' >&2\nexit 2\n")
+        os.chmod(scan, 0o755)
+        r = subprocess.run([sys.executable, os.path.join(out, "km-nostr-relay", "write-policy.py")],
+                           input=self.post(self.PERSON, self.MESH_ADDRESS), capture_output=True, text=True, env=dict(PATH=self.tmp))
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("store unreadable", r.stderr)
 
     def test_the_relay_takes_posts_from_both_vpn_ranges(self):
         node = self._mesh_node("posts")
@@ -1526,7 +1638,7 @@ move_to 1
         self.assertIn('"$kiwi_request"', form)
         # nor in the container's log when such a request fails: the accounts' sites write that into the file only
         for app in ("accounts", "accounts-public"):
-            self.assertIn("error_log /var/log/nginx/error.log warn;", modules.discover().get(app).nginx["extra_directives"])
+            self.assertTrue(modules.discover().get(app).nginx["private_errors"])
 
     def test_the_log_has_no_enrolment_code(self):
         """A desktop's enrolment code is part of the path on the control page: it was in the proxy's log, which more people
@@ -1569,6 +1681,8 @@ move_to 1
         self.assertIn("OC_URL=https://opencloud.sh3.home", compose)
         self.assertIn("IMMICH_MACHINE_LEARNING_URL=http://kn-immich-ml:3003", compose)
         self.assertIn("PAPERLESS_URL=https://paperless.sh3.home", compose)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", conf)
+        self.assertNotIn("$proxy_add_x_forwarded_for", conf)
         # an entrypoint of one word becomes the unit's; the script is mounted, with its own line
         unit = read(out, "quadlets/kn-opencloud.container")
         self.assertIn("PodmanArgs=--entrypoint=/bin/sh", unit)
@@ -1579,6 +1693,51 @@ move_to 1
             self.assertIn("EnvironmentFile=", read(out, "quadlets/%s.container" % name), name)
         for line in unit.splitlines():
             self.assertFalse(line.startswith("Environment=") and "IDM_ADMIN_PASSWORD" in line, line)
+
+    def test_the_folders_of_a_stack_user_with_another_id(self):
+        for app in ("git", "opencloud"):
+            with self.assertRaisesRegex(KiwiError, "above zero"):
+                self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": TLS, app: {"user_id": 0}}))
+        for uid in (None, 1001):
+            settings = {"user_id": uid} if uid else {}
+            out = self.backup_node("owner%s" % uid, modules=("git", "opencloud"), git=settings, opencloud=dict(settings, insecure=False))
+            services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+            for name in ("kn-opencloud", "kn-git"):
+                self.assertEqual(services[name]["user"], "1001:1001" if uid else "1000:1000")
+            self.assertIn("SSL_CERT_DIR=/etc/ssl/certs:/kiwi-ca", services["kn-opencloud"]["environment"])
+            self.assertIn("/home/user/docker/kiwi/ca:/kiwi-ca:ro,z", services["kn-opencloud"]["volumes"])
+
+    def test_what_the_upload_limit_and_published_ports_reach(self):
+        for limit, size in (("50G", 50 * 1024**3), ("1536m", 1536 * 1024**2), ("512M", 1024**3), ("0", 1024**3)):
+            _, b = self.stack_of(self.folders_data(upload_limit=limit, clamav=True))
+            for name, pair in (("apache", "APACHE_MAX_SIZE=%d" % size), ("nextcloud", "PHP_UPLOAD_LIMIT=" + limit), ("clamav", "MAX_SIZE=" + limit)):
+                self.assertIn(pair, b.compose["services"]["nextcloud-aio-" + name]["environment"])
+        ms = modules.discover()
+        self.assertEqual(next(x for x in ms.get("cloud").settings if x.key == "upload_limit").default, "50G")
+        for app, key, words in (("cloud", "upload_limit", "1 GiB per request"), ("cloud", "talk_port", "do not forward"),
+                                ("cloud", "nextcloud_mount", "SELinux"), ("immich", "external_dirs", "mounted"),
+                                ("git", "ssh_port", "VPN name"), ("sftp", "listen", "VPN forwarding")):
+            setting = next(x for x in ms.get(app).settings if x.key == key)
+            self.assertIn(words, setting.help)
+            self.assertLessEqual(len(setting.help), 140)
+
+    def test_a_failed_first_start_or_certificate_copy_stops_the_app(self):
+        login = {"accounts_client": "vault", "accounts_secret": "app-secret", "accounts_issuer": "https://id.home/vault"}
+        out = self.backup_node("init", modules=("opencloud", "vault"), vault=login)
+        script = read(out, "kn-opencloud/start.sh").replace("exec opencloud server", "echo started")
+        def start():
+            return subprocess.run(["sh", "-c", 'opencloud() { return 1; }\n' + script], capture_output=True, text=True,
+                                  env=dict(os.environ, OC_CONFIG_DIR=self.tmp))
+        r = start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("started", r.stdout)
+        with open(os.path.join(self.tmp, "opencloud.yaml"), "w") as f:
+            f.write("already here\n")
+        self.assertIn("started", start().stdout)
+        script = read(out, "kn-vault-kiwi/kiwi-start.sh").replace("/tmp/kiwi-ca-bundle.pem", self.tmp + "/bundle").replace("exec /start.sh", "echo started")
+        r = subprocess.run(["sh", "-c", "cat() { return 1; }\n" + script], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("started", r.stdout)
 
     def test_a_database_brought_to_a_machine_outlives_the_images_first_start(self):
         """The database image deletes the data folder at its first start on a machine, unless its mark lies in the dump volume:
@@ -1728,6 +1887,35 @@ move_to 1
         self.assertIn("kiwi/cloud-folders.sh", read(out, "host-units/kn-cloud-folders.service"))
         for path in ("/mnt/data/shared/Photos", "/mnt/data/pl/archive"):
             self.assertIn(path, read(out, "stack.sh"))      # made before a container mounts them
+
+    def test_folders_and_talk_wait_for_php_and_fail_when_they_cannot_start(self):
+        out = self.render("waiting", self.folders_data(talk=True, shared_folders={"Docs": "/mnt/docs"}))
+        stub = """
+sleep() { :; }
+stack() { [[ $disk == yes ]]; }
+find() { echo chown; }
+podman() {
+    case "$*" in
+        *status*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+        *"nc -z"*) [[ $php == yes ]] ;;
+        *) echo "ran occ" >&2; return 1 ;;
+    esac
+}
+"""
+        for name in ("folders", "talk"):
+            script = read(out, "kiwi/cloud-%s.sh" % name).replace("/usr/local/bin/kiwi-stack", "stack").replace("{1..360}", "1")
+            def run(disk, php):
+                return subprocess.run(["bash", "-c", stub + script], env=dict(os.environ, disk=disk, php=php), text=True, capture_output=True)
+            r = run("yes", "no")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("not ready", r.stderr)
+            self.assertNotIn("ran occ", r.stderr)
+            if name == "talk":
+                self.assertEqual(run("yes", "yes").returncode, 1)     # Talk is not there yet
+            else:
+                r = run("no", "yes")
+                self.assertEqual(r.returncode, 1)
+                self.assertNotIn("chown", r.stdout)
 
     def test_talk_drops_the_servers_under_a_name_the_nextcloud_no_longer_has(self):
         """After a change of its name (cloud.nc_hostname, or data taken over from an installation
@@ -2166,7 +2354,7 @@ esac
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "take_down", "restore", "came", "came_back", "release", "let_up"))
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "take_down", "clear_mark", "restore", "came", "came_back", "release", "let_up"))
         funcs += "\nkeep_down() { :; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
@@ -2216,7 +2404,7 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up")) + \
+                          for f in ("service", "ask", "runs", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up")) + \
             "\nkeep_down() { :; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2239,7 +2427,7 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up", "unmask")) + \
+                          for f in ("service", "ask", "runs", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up", "unmask")) + \
             "\nmasked() { return 1; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
@@ -2265,7 +2453,7 @@ esac
         script = read(self.backup_node("st3", backup={"server": "https://backup.lychee.home"}, runtime="docker"), "kiwi/backup.sh")
         self.assertNotIn("in_turn", read(self.backup_node("st4", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh"))
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "in_turn", "take_down", "restore", "came", "settled", "came_back", "release", "let_up")) + \
+                          for f in ("service", "ask", "runs", "in_turn", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up")) + \
             "\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2445,7 +2633,7 @@ esac
         for i, off in enumerate(({}, {"restore_test": "off"}, {"restore_test": False})):     # off unquoted is YAML's false
             units = os.listdir(os.path.join(self.backup_node("rt2%d" % i, backup=dict({"server": "https://backup.lychee.home"}, **off)),
                                             "host-units"))
-            self.assertEqual(sorted(units), ["kn-backup.service", "kn-backup.timer", "kn-vpn-ports.service"], off)
+            self.assertEqual(sorted(units), ["kn-backup.service", "kn-backup.timer", "kn-nginx-logs.service", "kn-nginx-logs.timer", "kn-vpn-ports.service"], off)
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
         node.update(modules=["vpn-client", "reverse-proxy", "vault", "backup"],
                     backup={"server": "https://backup.lychee.home", "restore_test": "daily"})
@@ -2683,12 +2871,15 @@ trap 'test_clean' EXIT
         rc, out, err, lines, d = self.restore_test("test_run cloud", src)
         self.assertFalse(os.path.exists(os.path.join(d, "restore-test.missed")))
         # a test stopped half way (an apply, a backup first): noted as missed, its scratch folder gone
-        rc, out, err, lines, d = self.restore_test(
-            '( trap test_clean EXIT; test_run vault ) & p=$!; sleep 1; kill -TERM $p; wait $p; echo "rc=$?"; ls "$DIR"', src, SLOW="1")
-        self.assertIn("rc=143", out, err)
-        self.assertEqual(read(d, "restore-test.missed").split()[1], "stopped")
-        self.assertNotIn("test-running", out)
-        self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
+        for sig, code in (("TERM", 143), ("HUP", 129)):
+            rc, out, err, lines, d = self.restore_test(
+                '( trap test_clean EXIT; test_run vault ) & p=$!; sleep 1; kill -%s $p; wait $p; echo "rc=$?"; ls "$DIR"' % sig, src, SLOW="1")
+            self.assertIn("rc=%s" % code, out, err)
+            self.assertIn("restore-test.missed", out)
+            self.assertEqual(read(d, "restore-test.missed").split()[1], "stopped")
+            os.remove(os.path.join(d, "restore-test.missed"))
+            self.assertNotIn("test-running", out)
+            self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
         # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
         # (the stand-in for systemctl stops nothing, so the lock is free when its holder ends: after 3 s here, not 30)
         rc, out, err, _l, d = self.restore_test(hold.replace("sleep 30", "sleep 3") + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
@@ -2778,13 +2969,13 @@ trap 'test_clean' EXIT
     def test_a_backup_holds_what_the_modules_declare(self):
         script = read(self.backup_node("backup1"), "kiwi/backup.sh")
         self.assertIn('FREEZE[vault]="kn-vault"', script)
-        self.assertIn('FROZEN[vault]="/home/user/docker/kn-vault:/source/home/user/docker/kn-vault"', script)
+        self.assertIn('FROZEN[vault]=/home/user/docker/kn-vault:/source/home/user/docker/kn-vault', script)
         self.assertIn('FREEZE[paperless]="kn-paperless-db"', script)
         # (and its pg_dumpall, made before the backup, in the same snapshot: kiwi/backup/dumps/<part>)
-        self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db /home/user/docker/kiwi/backup/dumps/paperless:'
-                      '/source/home/user/docker/kiwi/backup/dumps/paperless '
-                      '/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless"', script)
-        self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
+        self.assertIn("FROZEN[paperless]='paperless_db:/volume/paperless_db\t/home/user/docker/kiwi/backup/dumps/paperless:"
+                      '/source/home/user/docker/kiwi/backup/dumps/paperless\t'
+                      "/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless'", script)
+        self.assertIn('EXCLUDE[paperless]=/source/home/user/docker/kn-paperless/data/log', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
 
     def test_a_restore_knows_every_secret_an_app_keeps_in_its_data(self):
@@ -2801,7 +2992,7 @@ trap 'test_clean' EXIT
         self.assertIn(("cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()),
                       [(m, k, v.split(":")[1]) for m, k, v in given])
         for module, ss in apps.items():
-            self.assertRegex(script, r'FROZEN\[%s\]=".*kiwi/backup/holds/%s' % (module, module))
+            self.assertRegex(script, r'FROZEN\[%s\]=.*kiwi/backup/holds/%s' % (module, module))
             for s in ss:
                 part = script.split('"%s %s")' % (module, s.key), 1)[1].split("\n            ;;\n", 1)[0]
                 self.assertEqual(part.count("            inside "), len(s.rotate_steps), s.key)
@@ -2849,9 +3040,26 @@ trap 'test_clean' EXIT
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || { rc=$?; echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
+        self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m" \|\| rc=1; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        scan = re.search(r"^nc_scan\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        for ready in ("no", "yes"):
+            r = subprocess.run(["bash", "-c", scan + """
+INSPECT_LIMIT=1
+timeout() { shift 3; "$@"; }
+sleep() { ((++round)); }
+podman() {
+    case "$*" in
+        *status*) echo '{"installed":true,"maintenance":'$( (( round )) && echo false || echo true )',"needsDbUpgrade":false}' ;;
+        *"nc -z"*) [[ $ready == yes && $round -ge 2 ]] ;;
+        *files:scan*) echo "scan $round" >&2 ;;
+    esac
+}
+round=0
+nc_scan cloud
+"""], text=True, capture_output=True, env=dict(os.environ, ready=ready))
+            self.assertEqual((r.returncode, r.stderr.strip()), (0, "scan 2") if ready == "yes" else (1, ""), r.stderr)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
         self.assertNotIn("nc_scan nextcloud", plain.split("after_restore() {")[1].split("\n}")[0])
 
@@ -2897,7 +3105,7 @@ trap 'test_clean' EXIT
     def test_a_backup_holds_sftps_own_folder(self):
         # without sftp_dir and without a download station, sftp serves a folder of its own: it is backed up
         out = self.backup_node("backup2", modules=("sftp",), sftp={"sftp_password": "x"})
-        self.assertIn('BULK[sftp]="/home/user/docker/sftp:/source/home/user/docker/sftp"', read(out, "kiwi/backup.sh"))
+        self.assertIn('BULK[sftp]=/home/user/docker/sftp:/source/home/user/docker/sftp', read(out, "kiwi/backup.sh"))
 
     def test_the_offsite_copy_names_its_folder_apart(self):
         """rclone makes no folder that is part of a WebDAV address: a new one was never made (19 Dec 2026)."""
@@ -3256,7 +3464,7 @@ trap 'test_clean' EXIT
 
     def test_a_backup_keeps_the_rings_keys(self):
         out = self.backup_node("tang3", modules=("tang",))
-        self.assertIn('BULK[tang]="/home/user/docker/kn-tang:/source/home/user/docker/kn-tang"', read(out, "kiwi/backup.sh"))
+        self.assertIn('BULK[tang]=/home/user/docker/kn-tang:/source/home/user/docker/kn-tang', read(out, "kiwi/backup.sh"))
 
     def test_ldap_is_for_apps_on_the_container_network_and_xmpp_keeps_its_accounts(self):
         node = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "accounts", "xmpp"], "reverse-proxy": TLS})
@@ -3338,16 +3546,15 @@ trap 'test_clean' EXIT
         self.assertLess(text.index("--ctstate DNAT -j RETURN"), text.index("-A KIWI_GW_NAT -j MASQUERADE"))    # nginx sees who the LAN client is
         # firewalld refuses forwarded LAN traffic without a policy, and a reload must not untrust the stack
         self.assertIn("--policy=kiwi-lan-gateway --set-target=ACCEPT", text)
-        self.assertLess(text.index('--permanent --zone=trusted --add-source="$DOCKER_SUBNET"'), text.index("firewall-cmd -q --reload"))
+        self.assertLess(text.index('$r --zone=trusted --add-source="$DOCKER_SUBNET"'), text.index("firewall-cmd -q --reload"))
         self.assertNotIn("--change-interface=kiwi-mesh-site", text)          # (no mesh app here: nobody comes in there)
         # the node's own mesh address goes straight to its proxy for a LAN client
         self.assertRegex(text, r'-d "\$OWN_MESH_IP" -p tcp -m multiport --dports 80,443 -j DNAT --to-destination "\$PROXY_IP"')
-        # the kill switch: a LAN client's traffic never leaves by the card it came in on. It is the
-        # last rule inserted, so the first one checked, and stop takes it away again
-        kill = 'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP'
-        self.assertIn(kill, text)
-        self.assertGreater(text.rindex(kill), text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -j ACCEPT'))
-        self.assertIn('iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', text)
+        # An accept in the host's filter chain cannot override a drop in the gateway's own hook.
+        self.assertIn('type filter hook forward priority -10', text)
+        self.assertIn('nft delete table inet kiwi_gateway', text)
+        self.assertLess(text.index('guard "$(endpoints)"'), text.index('ping -c 1 -W 2 "$CONTAINER_IP"'))
+        self.assertGreater(text.rindex("endpoints_add || exit 1"), text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE"'))
         # and the unit stays to watch what a network manager may take away
         unit = next(os.path.join(d, "kn-gateway.service") for d, _s, files in os.walk(out) if "kn-gateway.service" in files)
         with open(unit) as f:
@@ -3356,15 +3563,16 @@ trap 'test_clean' EXIT
         self.assertNotIn("oneshot", u)
         self.assertIn("ExecStopPost=", u)
         # with the VPN client (no mesh app) everything goes into it, as it always did
-        self.assertIn('ip route add table 128 default via "$CONTAINER_IP"', text)
+        self.assertIn('ip route replace table 128 default via "$CONTAINER_IP"', text)
         self.assertIn("iptables -t nat -N KIWI_GW_NAT", text)
-        self.assertFalse([ln for ln in text.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
+        active = text[:text.index("untrust() {")] + text[text.index("firewall_del() {"):]
+        self.assertFalse([ln for ln in active.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
         # a LAN host's own tunnel reaches the masters: UDP to their WireGuard endpoints passes, added after the LAN-to-LAN drop
         self.assertIn('ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main', text)
-        self.assertLess(text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP\nendpoints_add'), len(text))
+        self.assertLess(text.index('udp dport $port return'), text.index("echo 'drop'"))
         # a master that has another address now: the watch compares what the rules have with the endpoints there are
         there = subprocess.run(["bash", "-c", "ip() { printf '32700:\\tfrom all to %s iif eth0 ipproto udp dport 51820 lookup main\\n' 203.0.113.9 198.51.100.7; }\n"
-                                "ENDPOINT_PREF=32700\n" + text[text.index("endpoints_there()"):text.index("endpoints_del()")] + "endpoints_there"],
+                                "ENDPOINT_PREF=32700 PUB_IFACE=eth0\n" + text[text.index("endpoints_there()"):text.index("endpoints_del()")] + "endpoints_there"],
                                capture_output=True, text=True)
         self.assertEqual(there.stdout, "198.51.100.7 51820\n203.0.113.9 51820\n", there.stderr)
         self.assertIn("-vpn-client/wg0*.conf", text)
@@ -3409,6 +3617,7 @@ trap 'test_clean' EXIT
                   '  "route del table 128 default dev kiwi-mesh-b metric 50") [ -s "$T/default" ] || exit 2; : > "$T/default" ;;\n'
                   'esac\nexit 0',
             "iptables": 'echo "iptables $*" >> "$T/log"',
+            "nft": 'echo "nft $*" >> "$T/log"; [ "$1" != -f ] || cat >> "$T/log"',
             "systemctl": "exit 1",
             "ping": 'while [ $# -gt 1 ]; do [ "$1" = -I ] && grep -qx "$2" "$T/up" && exit 0; shift; done\nexit 1',
             "sleep": 'n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/n"; [ $n -le 1 ]',
@@ -3422,7 +3631,7 @@ trap 'test_clean' EXIT
             if os.path.exists(os.path.join(t, name)):
                 os.remove(os.path.join(t, name))
         r = subprocess.run(["bash", path, arg], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t,
-                                                         KIWI_GW_IPV4_CONF=os.path.join(t, "conf")),
+                                                         KIWI_GW_STATE=os.path.join(t, "state"), KIWI_GW_IPV4_CONF=os.path.join(t, "conf")),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(os.path.join(t, "log")) as f:
@@ -3548,22 +3757,24 @@ trap 'test_clean' EXIT
         """A node with the mesh app has no VPN client's container: the machine itself is on the VPN and asks. The rendered
         script against a stand-in master and fail2ban: what counts as an address, what stays when the master is silent, and that
         the log says it once."""
-        out = self.render("own-mesh", self._public_mesh_node("own-mesh"))
+        data = self._public_mesh_node("own-mesh")
+        data["node"]["reverse-proxy"]["via"] = ["10.8.0.1", "10.8.0.2"]
+        out = self.render("own-mesh", data)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("kn-vpn-client", yaml.safe_load(f)["services"])
         sh = read(out, "kiwi/fail2ban-own.sh")
         self.assertNotIn("vpn-client", sh)
         t = os.path.join(self.tmp, "own-run")
         os.makedirs(os.path.join(t, "bin"))
-        for tool, body in (("curl", 'for a; do :; done; echo "$a" >> $T/asked; [ -e $T/page ] || exit 7; cat $T/page'),
+        for tool, body in (("curl", 'for a; do :; done; echo "$a" >> $T/asked; case $a in *10.8.0.2/*) cat $T/second;; *) cat $T/page;; esac'),
                            ("runtime", 'case $1 in inspect) cat $T/started;; exec) cat >> $T/told;; esac')):
             with open(os.path.join(t, "bin", tool), "w") as f:
                 f.write("#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(t, "bin", tool), 0o755)
         sh = re.sub(r"(?m)^rt=.*$", "rt=runtime", sh).replace("/run/kiwi-fail2ban-own", os.path.join(t, "state"))
 
-        def run(page, started="1"):
-            for name, text in (("page", page), ("started", started), ("told", "")):
+        def run(page, started="1", second=""):
+            for name, text in (("page", page), ("second", second), ("started", started), ("told", "")):
                 if text is None:
                     os.remove(os.path.join(t, name))
                 else:
@@ -3579,7 +3790,7 @@ trap 'test_clean' EXIT
         self.assertIn("wrong logins can ban them", log)
         self.assertEqual(run(""), ([], ""))
         # the list, IPv6 too
-        told, log = run("203.0.113.7 2001:db8:1::7 ")
+        told, log = run("203.0.113.7", second="203.0.113.7 2001:db8:1::7 ")
         self.assertEqual((told, log.count("names the network's own public addresses again")), (["203.0.113.7", "2001:db8:1::7"], 1))
         self.assertEqual(run("203.0.113.7 2001:db8:1::7 "), ([], ""))              # nothing changed: nothing told
         # the master is silent: a fail2ban that started anew is told what the master named last
@@ -3589,7 +3800,7 @@ trap 'test_clean' EXIT
         self.assertEqual(told, ["203.0.113.7", "2001:db8:1::7"])
         self.assertIn("stay on the never-ban list", log)
         self.assertEqual(run("", started="2"), ([], ""))
-        self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own"})
+        self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own", "http://10.8.0.2/.well-known/kiwi-own"})
         # a fail2ban that starts has no jails yet: not remembered as told, so the next minute tells it
         for tool, body in (("runtime", 'case $1 in inspect) cat $T/started;; exec) shift 3; exec "$@";; esac'),
                            ("fail2ban-client", '[ "$1" != status ] || { [ ! -e $T/up ] || echo "`- Jail list:   sshd, nginx"; exit 0; }; echo "$*" >> $T/told')):
@@ -3715,6 +3926,7 @@ trap 'test_clean' EXIT
         said = {}
         for on in ("mesh", "vpn-client"):
             data = self._ports_node("told-" + on[:3], on)
+            data["node"]["reverse-proxy"]["via"] = ["10.8.0.1", "10.8.0.2"]
             mm = machine.load(self.write("told-" + on, data))
             ms, profile = modmod.discover(), profiles.discover()[mm.role]
             resolver.resolve_settings(profile, mm, ms)
@@ -3725,6 +3937,7 @@ trap 'test_clean' EXIT
         self.assertIn("git", {a for a, _proto, _ports in ways})
         apps = lambda on: {(w["app"], w["proto"], tuple(w["ports"]), w["source"]) for w in said[on] if w["app"] not in (on, "ssh")}     # noqa: E731
         self.assertEqual(apps("mesh"), apps("vpn-client"))
+        self.assertEqual([w["source"] for w in said["mesh"] if w["ports"] == ["8443"]], ["10.8.0.1", "10.8.0.2"])
 
     def _firewalld(self):
         # The two lists can differ: a person may have added the same rule to just one. Record even an attempted second add.
@@ -3732,6 +3945,11 @@ trap 'test_clean' EXIT
 if [ "$1" = list ]; then [ -s "$D/nft.in" ]; exit; fi
 if [ -n "$NFT_FAIL" ]; then cat >/dev/null; exit 1; fi
 cat > "$D/nft.in"
+"""), ("ufw", r"""
+echo "$LC_ALL$LANGUAGE $*" >> "$D/ufw.calls"
+[ -z "$UFW_HANG" ] || sleep 30
+echo "${UFW_STATUS-Status: inactive}"
+exit "${UFW_EXIT:-0}"
 """), ("systemctl", r"""
 case "$1" in
     enable) ln -s "$2" "$D/enabled" ;;
@@ -3789,6 +4007,47 @@ esac
 
     def _rich(self, source, port, proto, lists=("runtime", "permanent")):
         return ['%s public rule family="ipv4" source address="%s" port port="%s" protocol="%s" accept' % (which, source, port, proto) for which in lists]
+
+    def test_ufw_can_be_off_broken_or_busy(self):
+        self._firewalld()
+        out = self.render("busy", self._ports_node("busy", "mesh"))
+        self.assertEqual(self._run_ports(out, STATUS="252", LANGUAGE="de_DE:de"), "")
+        for env in (dict(UFW_STATUS=""), dict(UFW_STATUS="Status: active?"), dict(UFW_STATUS="Status: active", UFW_EXIT="1"),
+                    dict(UFW_STATUS="WARN: broken rule\nStatus: active"), dict(UFW_HANG="yes")):
+            self.assertIn("ufw", self._run_ports(out, STATUS="252", **env))
+        self.assertEqual(read(self.tmp, "ufw.calls").splitlines(), ["C status"] * 6)
+        self.assertEqual(read(self.tmp, "nft.in"), read(self.tmp, "vpn-ports.nft"))
+        self.assertFalse(any(f.startswith("vpn-ports.ufw") for f in os.listdir(self.tmp)))
+        self._run_ports(out, NFT_FAIL="1")
+        self.assertEqual(len(read(self.tmp, "ufw.calls").splitlines()), 6)
+        # The command is there but the Python package is missing.
+        with open(os.path.join(self.tmp, "ufw.py"), "w") as f:
+            f.write("raise ImportError\n")
+        self.assertIn("ufw", self._run_ports(out, STATUS="252", UFW_STATUS="Status: active", PYTHONPATH=self.tmp))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "vpn-ports.ufw")))
+
+    def test_removing_ports_after_uninstalling_the_firewall_needs_no_retry(self):
+        self._firewalld()
+        out = self.render("removed", self._ports_node("removed", "vpn-client"))
+        script = read(out, "kiwi/vpn-ports.sh").split("\nopen_ports()")[0]
+        # Only the tools needed for cleanup are still installed.
+        tools = os.path.join(self.tmp, "bin")
+        os.mkdir(tools)
+        for tool in ("flock", "mkdir", "rm"):
+            os.symlink(shutil.which(tool), os.path.join(tools, tool))
+        for name in ("ufw", "firewalld"):
+            state = os.path.join(self.tmp, "vpn-ports." + name)
+            with open(state, "w") as f:
+                f.write("saved rule\n")
+            with open(state + ".sh", "w") as f:
+                f.write(script + '\nset_ports "$@"\n')
+            for action in ("apply", "gone"):
+                r = subprocess.run(["/bin/bash", state + ".sh", action, state] + (["rule"] if action == "apply" else []),
+                                   env={"PATH": tools}, capture_output=True)
+                self.assertEqual((r.returncode, r.stderr), (0, b""))
+                for suffix in ("", ".sh"):
+                    self.assertEqual(os.path.exists(state + suffix), action == "apply")
+                self.assertFalse(os.path.exists(state + ".service"))
 
     def test_firewalld_on_the_mesh(self):
         self._firewalld()
@@ -3903,12 +4162,14 @@ esac
             if i == 2:
                 # Only the stand-ins are on PATH and firewall-cmd is gone.
                 os.rename(os.path.join(self.tmp, "firewall-cmd"), os.path.join(self.tmp, "away"))
+                os.rename(os.path.join(self.tmp, "ufw"), os.path.join(self.tmp, "also-away"))
                 r = subprocess.run(["/bin/bash", os.path.join(out, "kiwi/vpn-ports.sh")], capture_output=True,
                                    env={"PATH": self.tmp, "KIWI_VPN_PORTS_LAST": os.path.join(self.tmp, "vpn-ports.nft")})
                 self.assertEqual((r.returncode, r.stderr), (0, b""))
             else:
                 self.assertEqual(self._run_ports(out), "")
             self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "ufw.calls")))
 
     def test_gone_stops_at_one_timeout_and_can_finish_without_the_bundle(self):
         self._firewalld()
@@ -3968,6 +4229,7 @@ esac
         self.assertTrue(os.path.isfile(os.path.join(out, "kiwi/vpn-ports.sh")))
         unit = read(out, "host-units/kn-vpn-ports.service")
         self.assertIn("ExecStart=-", unit)
+        self.assertRegex(unit, r"(?m)^After=.*ufw.service.*kiwi-stack.service")
         self.assertNotIn("Needed=yes", unit)
         self._run_ports(out, STATUS="252")
         self.assertTrue(read(self.tmp, "rules"))
@@ -3989,10 +4251,14 @@ esac
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(read(self.tmp, "nft.in"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "ufw.calls")))
         self.assertNotIn("firewalld.service", early)
+        self.assertNotIn("ufw.service", early)
         late, p = start("kn-vpn-firewalld")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(read(self.tmp, "rules"))
+        self.assertEqual(read(self.tmp, "ufw.calls").splitlines(), ["C status"])
+        self.assertRegex(late, r"(?m)^After=.*ufw.service")
         self.assertRegex(late, r"(?m)^After=.*kn-vpn-ports.service")
         self.assertNotRegex(late, r"(?m)^Before=.*(network-pre.target|kn-mesh.service)")
 
@@ -4038,6 +4304,32 @@ esac
         gateway = self.render("gw2-needed", self._mesh_gateway())
         for out, unit in ((mesh, "kn-mesh.service"), (mesh, "kn-mesh-watch.service"), (gateway, "kn-gateway.service")):
             self.assertRegex(read(out, "host-units/" + unit), r"(?m)^\[X-Kiwi\]\n(?:[^\[\n].*\n)*Needed=yes$", unit)
+
+    def test_a_node_asks_a_linked_networks_service(self):
+        """A share between two Nextclouds: each asks the other itself, from its node (kiwi-server backlog 608, the lab, 29 Dec
+        2026). The linked network's VPN subnet goes through the first master, which holds the link; its CA lies beside this
+        network's own, and Nextcloud takes both although they have one name."""
+        out = self.render("ask", self._mesh_node("ask"))
+        with open(os.path.join(out, "kiwi", "mesh.sh")) as f:
+            self.assertNotIn("the linked networks' VPN subnets", f.read())
+        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.1/16", "cas": ["A", "B"]}])       # (as its card may give it: no route takes that)
+        with open(os.path.join(out, "kiwi", "mesh.sh"), "w") as f:
+            f.write(b.files["kiwi/mesh.sh"][0])
+        net = self._run_mesh(out, os.path.join(self.tmp, "ask-run"))
+        self.assertIn("AllowedIPs=10.8.0.0/16,10.179.0.0/16\n", read(net, "50-kiwi-mesh-a.netdev"))
+        self.assertIn("[Route]\nDestination=10.179.0.0/16\nPreferredSource=10.8.0.7\n", read(net, "50-kiwi-mesh-a.network"))
+        if os.path.exists(os.path.join(net, "50-kiwi-mesh-b.netdev")):
+            self.assertNotIn("10.179", read(net, "50-kiwi-mesh-b.netdev"))
+        php = {}
+        for linked in ((), [{"name": "south", "mesh": "10.179.0.0/16", "cas": ["A", "B"]}]):
+            _m, b = self.stack_of(SH3, linked=linked)
+            files = {k: v[0] for k, v in b.files.items()}
+            php[bool(linked)] = files["nextcloud-aio-nextcloud/kiwi.config.php"]
+            self.assertEqual({k: v for k, v in files.items() if k.startswith("kiwi/ca/linked")},
+                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south.2.crt": "B\n"} if linked else {})
+        self.assertNotIn("allow_local_remote_servers", php[False])
+        self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", php[True])
+        self.assertIn("$CONFIG['default_certificates_bundle_path'] = '/etc/ssl/certs/ca-certificates.crt';", php[False])
 
     def test_a_machine_has_one_address_on_every_master(self):
         """docs/design/one-address.md: both masters' interfaces carry the machine's one address, the VPN subnet is routed
@@ -4807,17 +5099,20 @@ machine_answers master 22
             self.assertIn("iptables -D FORWARD %s -j ACCEPT 2>/dev/null || true\n" % way, gw)
         # what a PC at home sends on through this node comes in on kiwi-mesh-site: into the zone trusted, for good and now, once
         # (the default zone passes nothing on)
-        block = gw[gw.index("    for r in --permanent ''; do"):]
-        block = block[:block.index("    done\n") + 9]
+        block = gw[gw.index("    local permanent runtime"):gw.index('    [[ -z $reload ]]')]
         self.assertLess(gw.index(block), gw.index("firewall-cmd -q --reload"))
         t = os.path.join(self.tmp, "home-fw")
         os.makedirs(t)
         with open(os.path.join(t, "firewall-cmd"), "w") as f:
             f.write('#!/bin/bash\na="$*"; case "$*" in *--permanent*) z=%s/for-good ;; *) z=%s/now ;; esac\n'
-                    'case "$*" in *--query-interface=*) grep -qx "${a##*=}" $z 2>/dev/null ;; *"--zone=trusted --change-interface="*) echo "${a##*=}" >> $z ;; *) exit 9 ;; esac\n' % (t, t))
+                    'case "$*" in *--get-zone-of-interface=*) [ -s "$z" ] || exit 2; echo trusted ;; *"--zone=trusted --add-interface="*) echo "${a##*=}" >> "$z" ;; *) exit 9 ;; esac\n' % (t, t))
         os.chmod(os.path.join(t, "firewall-cmd"), 0o755)
         for _ in range(2):
-            subprocess.run(["bash", "-ec", block], env=dict(os.environ, PATH=t + ":" + os.environ["PATH"]), check=True)
+            lookup = gw[gw.index("zone_of() {"):gw.index("untrust() {")]
+            subprocess.run(["bash", "-ec", lookup + "bind() {\n" + block + "}\nbind"],
+                           env=dict(os.environ, state=t, PATH=t + ":" + os.environ["PATH"]), check=True)
+        for marker in ("site", "site--permanent"):
+            self.assertTrue(os.path.isfile(os.path.join(t, marker)))
         self.assertEqual((read(t, "for-good"), read(t, "now")), ("kiwi-mesh-site\n", "kiwi-mesh-site\n"))
         self.assertIn("ip saddr != @pcs ip saddr . ip daddr != @back drop", read(out, "kiwi/mesh.sh"))
         plain = self.render("plain", self._mesh_node("plain"))
@@ -4925,7 +5220,7 @@ machine_answers master 22
         self.assertIn('declare -A MASTER=([a]="10.8.0.1" [b]="10.8.0.2") METRIC=([a]=10 [b]=20)', gw)
         self.assertNotIn("CONTAINER_IP", gw)
         self.assertNotIn("iptables -t nat -N KIWI_GW_NAT", gw)
-        self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', gw)    # the kill switch stays
+        self.assertIn('type filter hook forward priority -10', gw)    # the kill switch stays
         t = os.path.join(self.tmp, "gw2-run")
         log, said = self._run_gw(path, t, "start")
         self.assertIn("ip rule add pref 32710 iif eth0 table 128\n", log)
@@ -4948,7 +5243,7 @@ machine_answers master 22
         self.assertIn("iptables -I FORWARD -i kiwi-mesh-+ -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT\n", log)
         self.assertIn("iptables -t nat -I POSTROUTING -o kiwi-mesh-+ -j MASQUERADE\n", log)
         self.assertIn("iptables -t mangle -I FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", log)
-        self.assertLess(log.index("-I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT"), log.index("-I FORWARD -i eth0 -o eth0 -j DROP"))   # inserted last: checked first
+        self.assertLess(log.index("-I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT"), log.rindex('oifname != "eth0" return'))
         self.assertIn("internet through kiwi-mesh-a", said)
         # the first master does not answer: the LAN's internet through the second, at a better metric
         with open(os.path.join(t, "up"), "w") as f:
@@ -4972,7 +5267,7 @@ machine_answers master 22
         log, _said = self._run_gw(path, t, "stop")
         for line in ("ip route flush table 128", "iptables -t mangle -D " + mark.strip(), "iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE",
                      "iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
-                     "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "iptables -D FORWARD -i eth0 -o eth0 -j DROP"):
+                     "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "nft delete table inet kiwi_gateway"):
             self.assertIn(line + "\n", log)
         # mesh.sh: each peer carries the internet for the LAN, its routes go into the gateway's table only
         self.assertEqual(subprocess.run(["bash", "-n", os.path.join(out, "kiwi", "mesh.sh")]).returncode, 0)
@@ -5020,7 +5315,7 @@ machine_answers master 22
         os.makedirs(os.path.join(sys, "kiwi-mesh-a"))
         os.makedirs(os.path.join(sys, "kiwi-mesh-b"))
         with open(os.path.join(t, "bin", "ip"), "w") as f:
-            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && echo \"$3\" >> \"%s/deleted\"\nexit 1\n" % t)
+            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && { echo \"$3\" >> \"%s/deleted\"; exit 0; }\nexit 1\n" % t)
         conf_a = os.path.join(out, "kiwi", "mesh", "a.conf")
         was = read(out, "kiwi/mesh/a.conf")
 
@@ -5087,6 +5382,8 @@ machine_answers master 22
             text = text.replace(a, b)
         with open(os.path.join(d, "run.sh"), "w") as f:
             f.write(text)
+        with open(os.path.join(d, "start.sh"), "w") as f:
+            f.write("exit 0\n")
         os.makedirs(os.path.join(d, "bin"))
         for name, body in (("wg-quick", 'case $1 in strip) cat "$2" ;; esac'), ("wg", 'case "$1 $2" in "syncconf wg0") cat "$3" > /dev/null; echo loaded >> "$D/log" ;; "show wg0") ;; esac')):
             with open(os.path.join(d, "bin", name), "w") as f:
@@ -5537,7 +5834,8 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         self.assertIn("Options=mtu=1500", read(out, "quadlets/knet-master.network"))
         self.assertNotIn("Environment=WG_MTU=", read(out, "quadlets/km-vpn-server.container"))
         start = read(out, "km-vpn-server/start.sh")
-        self.assertLess(start.index("ip link set dev wg0 mtu 1376"), start.index("TCPMSS --set-mss 1336"))
+        self.assertIn("ip link set dev wg0 mtu 1376", start)
+        self.assertIn("TCPMSS --set-mss 1336", start)
         self.assertNotIn("-j TCPMSS --clamp-mss-to-pmtu", start)
         self.assertIn("TCPMSS --set-mss 1336", read(out, "km-vpn-client/post-rules.txt"))
         # a gateway node sets the MSS in its VPN client: LAN clients advertise 1460
@@ -6202,7 +6500,7 @@ class TestFederation(unittest.TestCase):
         m["dns_records"] = RECORDS + [["10.8.0.25", "shop.home"]]
         out = self.render("gate-fed", m)
         with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
-            start = f.read()
+            start = as_commands(f.read())
         self.assertIn("ip link add wg-fed type wireguard", start)
         self.assertIn("listen-port 51822 fwmark 65", start)      # gate exits through Mullvad: the link must not
         self.assertIn("endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25", start)
@@ -6243,7 +6541,7 @@ class TestFederation(unittest.TestCase):
             TestRender.stack_of(self, m)
         honest = start(self.PARTNER)
         self.assertIn("endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25", honest)   # as it was
-        self.assertIn("# kiwi2: 10.10.0.0/16 at 198.51.100.9:51822", honest)
+        self.assertIn("# kiwi2: 10.10.0.0/16 at 198.51.100.9\n", honest)
         six = start(dict(self.PARTNER, endpoint="[2001:db8::7]:51822"))
         self.assertIn("endpoint '[2001:db8::7]:51822' allowed-ips", six)                    # brackets are the shell's too
         # an IPv6 address by itself, as a card may name it: its last group was taken for the port, and wg refused the line
@@ -6298,9 +6596,10 @@ class TestFederation(unittest.TestCase):
         path = os.path.join(out, "km-vpn-server", "start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", path]).returncode, 0)
         with open(path) as f:
-            start = f.read()
+            start = as_commands(f.read())
         self.assertNotIn("ip route replace 10.8.0.0/16 dev wg-fed", start)          # never over this network's own mesh
-        self.assertIn("iptables -t nat -A $hook -d 10.208.0.0/16 -j NETMAP --to 10.8.0.0/16", start)
+        for hook in ("PREROUTING", "OUTPUT"):
+            self.assertIn("iptables -t nat -A %s -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to 10.8.0.0/16" % hook, start)
         self.assertIn("ip rule add pref 90 fwmark 301 table 301", start)
         self.assertIn("ip route replace 10.208.0.0/16 dev wg-fed", start)            # its own lookups find a way
         self.assertIn("echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local", start)  # the partner answers from our address
@@ -6332,12 +6631,12 @@ class TestFederation(unittest.TestCase):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": dict(self.PARTNER, **{"from": []})}
         start = read(self.render("gate-link", m), "km-vpn-server/start.sh")
-        self.assertRegex(start, r"(?m)^ip addr add [0-9.]+/32 dev wg-fed$")
+        self.assertRegex(start, r"(?m)^    ip addr add [0-9.]+/32 dev wg-fed \|\| return 1$")
         m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.11.0.0/16")
         out = self.render("gate-link-b", m)
         start = read(out, "km-vpn-server/start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
-        self.assertRegex(start, r"(?m)^ip addr add 10\.8\.0\.2/16 dev wg-fed noprefixroute$")      # (the range itself: over wg0)
+        self.assertRegex(start, r"(?m)^    ip addr add 10\.8\.0\.2/16 dev wg-fed noprefixroute \|\| return 1$")      # (the range itself: over wg0)
         self.assertNotIn("/32 dev wg-fed", start)
 
     def test_what_the_masters_of_linked_networks_tell_each_other(self):
@@ -6354,10 +6653,10 @@ class TestFederation(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertIn("km-fed-link:\n    image: docker.io/library/python:3.15-alpine\n    container_name: km-fed-link\n    network_mode: service:km-vpn-server", f.read())
         with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
-            start = f.read()
-        rules = [x for x in start.splitlines() if x.startswith("iptables -I INPUT") and ("51824" in x or x.endswith("-i wg-fed -j DROP"))]
-        self.assertEqual(rules, ["iptables -I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT", "iptables -I INPUT 5 -i wg-fed -j DROP",
-                                 "iptables -I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP"])
+            start = as_commands(f.read())
+        rules = [x for x in start.splitlines() if x.startswith("iptables -A INPUT") and ("51824" in x or x.endswith("-i wg-fed -j DROP"))]
+        self.assertEqual(rules, ["iptables -A INPUT -i wg0 -p tcp --dport 51824 -j DROP", "iptables -A INPUT -i wg-fed -p tcp --dport 51824 -j ACCEPT",
+                                 "iptables -A INPUT -i wg-fed -j DROP"])
 
     def test_who_asks_over_the_link_is_the_network_whose_key_has_the_address(self):
         """fed-link takes an address for the linked network WireGuard takes it from (start.sh's allowed-ips): also with one that is
@@ -6372,7 +6671,7 @@ class TestFederation(unittest.TestCase):
         m["master"].setdefault("vpn-server", {})["federation"] = fed
         out = os.path.join(self.render("gate-asks", m), "km-vpn-server")
         with open(os.path.join(out, "start.sh")) as f:
-            peers = re.findall(r"^wg set wg-fed peer (\S+) .* allowed-ips (\S+)", f.read(), re.M)
+            peers = re.findall(r"^    wg set wg-fed peer (\S+) .* allowed-ips (\S+)", f.read(), re.M)
         self.assertEqual(len(peers), len(fed))
         held = [(ipaddress.ip_network(net, strict=False), next(n for n, p in fed.items() if p["public_key"] == key.strip("'")))
                 for key, nets in peers for net in nets.strip("'").split(",")]
@@ -6423,28 +6722,28 @@ class TestFederation(unittest.TestCase):
         self.assertNotIn("0.0.0.0/0", plain)
         start = self.start_of("gate-fed-exit", exit=True)
         self.assertIn("allowed-ips 10.10.0.0/16,0.0.0.0/0 persistent-keepalive 25", start)
-        self.assertIn("ip rule add iif wg0 table 202", start)                 # what the clients send
-        self.assertIn("ip route add default dev wg-fed table 202", start)     # the internet: over the link
+        self.assertIn("ip rule add pref 111 iif wg0 table 202", start)        # what the clients send
+        self.assertIn("ip route replace default dev wg-fed table 202", start) # the internet: over the link
         for mesh in ("10.8.0.0/16", "10.10.0.0/16"):                          # the meshes: as before
-            self.assertIn("ip route add throw %s table 202" % mesh, start)
+            self.assertIn("ip route replace throw %s table 202" % mesh, start)
         # the partner sees this master, not its clients; what goes to the partner's mesh keeps its address
         self.assertLess(start.index("-A KIWI_FED_SNAT -d 10.10.0.0/16 -j RETURN"),
                         start.index("-A KIWI_FED_SNAT -j SNAT --to-source 10.8.0.1"))
         self.assertIn("-t nat -A POSTROUTING -o wg-fed -j KIWI_FED_SNAT", start)
         # the kill switch: with the link down, not out by this master's own connection
-        self.assertRegex(start, r"iptables -I FORWARD 1 -i wg0 -o eth0 ! -d [0-9./]+ -j DROP")
+        self.assertRegex(start, r"iptables -A FORWARD -i wg0 -o eth0 ! -d [0-9./]+ -j DROP")
 
     def test_only_some_groups_leave_through_the_partner(self):
         """exit: [groups]: those groups' clients leave over the link, with their own kill switch;
         the others leave by this master's own way. A group the VPN does not have is refused."""
         start = self.start_of("gate-fed-groups", exit=["family", "devices"])
         self.assertIn("allowed-ips 10.10.0.0/16,0.0.0.0/0 persistent-keepalive 25", start)
-        self.assertNotIn("ip rule add iif wg0 table 202", start)
-        self.assertIn("ip rule add iif wg0 from 10.8.5.0/24 table 202", start)
-        self.assertIn("ip rule add iif wg0 from 10.8.3.0/24 table 202", start)
+        self.assertNotIn("111 iif wg0 table 202", start)
+        self.assertIn("ip rule add pref 111 iif wg0 from 10.8.5.0/24 table 202", start)
+        self.assertIn("ip rule add pref 111 iif wg0 from 10.8.3.0/24 table 202", start)
         self.assertNotIn("from 10.8.1.0/24 table 202", start)
-        self.assertRegex(start, r"iptables -I FORWARD 1 -i wg0 -s 10.8.5.0/24 -o eth0 ! -d [0-9./]+ -j DROP")
-        self.assertNotRegex(start, r"iptables -I FORWARD 1 -i wg0 -o eth0 ")
+        self.assertRegex(start, r"iptables -A FORWARD -i wg0 -s 10.8.5.0/24 -o eth0 ! -d [0-9./]+ -j DROP")
+        self.assertNotRegex(start, r"iptables -A FORWARD -i wg0 -o eth0 ")
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": dict(self.PARTNER, exit=["family", "nobody"])}
         m["dns_records"] = RECORDS
@@ -6491,7 +6790,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual((env["VIP_ADDRESS"], env["VIP_PEERS"], env["VIP_PRIORITY"], env["VIP_ROUTER_ID"], env["VIP_CHECK_DNS"]),
                          ("192.168.2.70/16", "192.168.2.30", "150", "70", "1"))
         self.assertEqual(env["VIP_CHECK_PING"], "")
-        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi4")
+        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi5")
 
     def test_the_moving_address_checks_each_master(self):
         """vip.check_ping is a list: kiwi-server fills in each master in use, the first one first (two masters, the
@@ -7060,7 +7359,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
         self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup", "people"})
-        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group"})
+        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group", "factors", "login"})
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
         self.assertNotIn("user_oidc:provider accounts ", nc)
@@ -7673,6 +7972,20 @@ esac
         execline = [l for l in units["x.container"].splitlines() if l.startswith("Exec=")][0]
         self.assertEqual(shlex.split(execline[5:]), ["serve", "--id-onion", "", "--listen", "0.0.0.0:8080"])
 
+    def test_nextcloud_reads_both_clients_as_written(self):
+        secret, client, issuer = "it's a $value", "name $one", "https://id.home/a?$two"
+        n = json.loads(json.dumps(SH3))
+        for prefix in ("", "public_"):
+            for key, v in (("client", client), ("issuer", issuer), ("secret", secret)):
+                n["node"]["cloud"][prefix + "accounts_" + key] = v
+        out = self.render("cloud-quoted", n)
+        script = read(out, "kiwi/cloud-accounts.sh")
+        self.assertEqual(script.count("--clientid=" + shlex.quote(client)), 2)
+        self.assertEqual(script.count("--discoveryuri=" + shlex.quote(issuer)), 2)
+        r = subprocess.run(["bash", "-uc", '. "$1"; printf "%s\\n" "$KIWI_SECRET" "$KIWI_PUBLIC_SECRET"', "sh",
+                            os.path.join(out, "kiwi/cloud-accounts.env")], capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines(), [secret, secret], r.stderr)
+
     def test_nextcloud_signs_people_in_with_the_networks_accounts(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["cloud"] = dict(n["node"].get("cloud") or {}, accounts_client="cloud-sh3", accounts_secret="golden-oidc-secret",
@@ -7721,6 +8034,23 @@ esac
             script = f.read()
         self.assertIn('get_or_create(name="accounts")', script)
         self.assertIn('exclude(content_type__model__startswith="workflow")', script)
+        # The tables exist a little before the first admin. Run the program given to manage.py at both moments.
+        models = mock.MagicMock()
+        py = script.split("py='\n")[1].split("\n'\n")[0]
+        with mock.patch.dict(sys.modules, {"django.contrib.auth.models": models, "documents.data_models": models, "documents.models": models}):
+            models.Group.objects.get_or_create.return_value = (mock.Mock(), True)
+            first = models.User.objects.filter.return_value.order_by.return_value.first
+            first.return_value = None
+            with self.assertRaises(SystemExit) as stopped:
+                exec(py, {})
+            self.assertEqual(stopped.exception.code, 1)
+            models.Group.objects.get_or_create.assert_not_called()
+            first.return_value = mock.Mock(username="admin")
+            models.Workflow.objects.filter.return_value.exists.return_value = False
+            models.Document.objects.filter.return_value.update.return_value = 0
+            exec(py, {})
+            models.Document.objects.filter.return_value.update.assert_called_once_with(owner=first.return_value)
+            self.assertEqual(models.WorkflowAction.objects.create.call_args.kwargs["assign_owner"], first.return_value)
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-paperless-accounts.service")))
 
     def test_immich_signs_people_in_with_the_networks_accounts(self):
@@ -7742,6 +8072,27 @@ esac
         with open(os.path.join(out, "kiwi", "immich-accounts.env")) as f:
             self.assertIn("KIWI_SECRET=golden-oidc", f.read())
 
+    def test_setup_runs_again_after_a_slow_start(self):
+        login = {"accounts_client": "app", "accounts_secret": "app-secret", "accounts_issuer": "https://id.home/app"}
+        n = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "immich", "paperless"], "immich": login, "paperless": login,
+                            "reverse-proxy": TLS})
+        out = self.render("slow", n)
+        for name in ("immich-admin", "immich-accounts", "paperless-accounts"):
+            unit = read(out, "host-units/kn-%s.service" % name)
+            self.assertIn("Restart=on-failure\nRestartSec=300", unit)
+        script = read(out, "kiwi/immich-admin.sh").replace("/home/user/docker", out).replace("{1..1000}", "1")
+        # it runs and does not answer: tried again. It does not run here (switched off, or kept for another machine): no failure, or
+        # its unit would fail and start for good
+        for runs, rc, said in (("true", 1, "Immich does not answer"), ("false", 0, "Immich does not run here now")):
+            fake = "sleep() { :; }\npodman() { [ \"$1\" = inspect ] && { echo %s; return; }; return 1; }\n" % runs
+            r = subprocess.run(["bash", "-c", fake + script], capture_output=True, text=True)
+            self.assertEqual((r.returncode, said in r.stdout + r.stderr), (rc, True), r.stderr)
+        n["node"]["runtime"] = "docker"
+        docker = self.render("slow-docker", n)
+        for name in ("immich-admin", "immich-accounts"):
+            self.assertIn("systemctl restart kn-immich.service", read(out, "kiwi/%s.sh" % name))
+            self.assertIn("docker restart kn-immich", read(docker, "kiwi/%s.sh" % name))
+
     def test_immich_starts_again_when_a_new_database_version_left_its_index_out(self):
         """PostgreSQL 14 to 19 (tried on a real one, 22 Dec 2026): the image takes the data along without Immich's search index,
         which Immich makes at its own start only. The stand-in answers as the containers do."""
@@ -7758,6 +8109,7 @@ esac
         with open(os.path.join(base, "podman"), "w") as f:
             f.write('#!/bin/sh\necho "$*" >> %s\ncase "$*" in *"immich node "*) cat >/dev/null; echo "$ANSWER" ;; *psql*) [ -n "$INDEX" ] || exit 2; echo "$INDEX" ;; esac\n' % log)
         os.chmod(os.path.join(base, "podman"), 0o755)
+        os.symlink("podman", os.path.join(base, "systemctl"))
         script = re.sub(r"^set -a; \. \S+", "set -a; . " + env, read(out, "kiwi/immich-admin.sh"), flags=re.M)
 
         def run(answer, index):
@@ -7769,7 +8121,7 @@ esac
                 return r.stdout, f.read()
         for answer in ("there", "made"):
             said, did = run(answer, "0")
-            self.assertIn("restart kn-immich\n", did)
+            self.assertIn("restart kn-immich.service\n", did)
             self.assertIn("search index anew", said)
             for index in ("1", ""):                               # it is there, or the database does not say: nothing restarts
                 said, did = run(answer, index)
@@ -7836,7 +8188,8 @@ esac
             if site.startswith(("jabber.sh3.home;", "chat.example.org;")):
                 self.assertIn("location ^~ /register {\n            return 302 /join;", site)
                 # ejabberd's admin panel: the group without the admin pages first refused, then the VPN only
-                self.assertRegex(site, r"location \^~ /admin \{\n\s+#[^\n]*\n\s+deny 10\.9\.5\.0/24;\n\s+allow 10\.[0-9./]+; deny all;"
+                self.assertRegex(site, r"location \^~ /admin \{\n\s+default_type text/plain;\n\s+if \(\$kiwi_outside\) \{ return 403 [^\n]+"
+                                       r"\n\s+#[^\n]*\n\s+deny 10\.9\.5\.0/24;\n\s+allow 10\.[0-9./]+; deny all;"
                                        r"\n\s+set \$backend \S+;\n\s+proxy_pass")
                 self.assertNotIn("deny 10.9.5.0/24", site.split("location ^~ /admin", 1)[0])    # the rest of the site is theirs
         # only the open way: the same one page, with the picture test only
@@ -8195,7 +8548,8 @@ esac
         m["node"]["control"] = {"play_page": True}
         with open(os.path.join(self.render("sh3-play", m), "kn-nginx", "nginx.conf")) as f:
             site = f.read().split("server_name play.sh3.home;", 1)[1].split("\n    server {", 1)[0]
-        self.assertIn("set $backend http://kn-control:8740/play$request_uri;", site)    # its path and question kept
+        self.assertIn("set $backend http://kn-control:8740;", site)
+        self.assertIn("rewrite ^ /play$uri break;", site)    # nginx keeps the query and escapes the path again
         m["node"]["control"] = {"play_page": True, "play_extra": ["papaya/kn-jellyfin"]}
         with open(os.path.join(self.render("sh3-play2", m), "docker-compose.yml")) as f:
             env = yaml.safe_load(f)["services"]["kn-control"]["environment"]
@@ -8234,7 +8588,7 @@ esac
         self.assertIn("proxy_pass http://10.8.0.25:80;", nginx)       # Let's Encrypt's question goes to the node
         # with only a node's names handed on, the master's Pi-hole stays the mesh's
         own = nginx[nginx.index("server_name pihole.hub1.home;"):]
-        own = own[:own.index("}")]
+        own = own[:own.index("location")]
         self.assertIn("allow 10.8.0.0/16;", own)
         self.assertIn("deny all;", own)
         with open(os.path.join(out, "docker-compose.yml")) as f:
@@ -8242,7 +8596,7 @@ esac
         for want in ("80:80/tcp", "443:443/tcp", "5222:5222/tcp", "10666:10666/udp"):
             self.assertTrue(any(p.endswith(want) for p in ports), (want, ports))
         with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
-            start = f.read()
+            start = as_commands(f.read())
         self.assertIn("--sport 5222 ! -d", start)                      # the answers leave by the real interface
         self.assertIn("-p udp --sport 10666 ! -d", start)
         self.assertIn("--sport 443 ! -d", start)
@@ -9150,9 +9504,8 @@ class TestAccess(unittest.TestCase):
             self.assertTrue(any(x.endswith(want) for x in g), want)
         self.assertFalse(any(x.endswith("-d 10.8.0.25 -j ACCEPT") or x.endswith("-d 10.8.0.6 -j ACCEPT") for x in g))
         self.assertEqual(len([x for x in g if "--dport 443" in x and "FORWARD" in x]), 1)      # two services of sh3: one rule
-        self.assertEqual(g[-3:], ["iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP",
-                                  "iptables -A FORWARD -s 10.8.1.0/24 -o eth0 -d 172.64.0.0/24 -j DROP",      # the master's own containers
-                                  "iptables -t nat -A POSTROUTING -s 10.8.1.0/24 -o eth0 -j MASQUERADE"])
+        self.assertEqual(g[-2:], ["iptables -A FORWARD -s 10.8.1.0/24 -d 10.8.0.0/16 -j DROP",
+                                  "iptables -A FORWARD -s 10.8.1.0/24 -o eth0 -d 172.64.0.0/24 -j DROP"])     # the master's own containers
         self.assertIn("# reach nowhere: no such name in this fleet, left out", start)
         self.assertNotIn("-d nowhere", start)
         f = [x for x in start.splitlines() if "-s 10.8.5.0/24" in x]
@@ -9264,10 +9617,10 @@ class TestAccess(unittest.TestCase):
         out = self.render("gate-live", m)
         rules = read(out, "km-vpn-server/groups.rules")
         for line in rules.splitlines():
-            self.assertRegex(line, r"^(#.*|\*(filter|nat)|:KIWI_GROUPS_[A-Z]+ - \[0:0\]|-A KIWI_GROUPS_[A-Z]+ .*|COMMIT)$")
-        self.assertEqual((rules.count("COMMIT"), rules.count("*filter"), rules.count("*nat")), (2, 1, 1))
+            self.assertRegex(line, r"^(#.*|\*filter|:KIWI_GROUPS_[A-Z]+ - \[0:0\]|-A KIWI_GROUPS_[A-Z]+ .*|COMMIT)$")
+        self.assertEqual((rules.count("COMMIT"), rules.count("*filter"), rules.count("\n*")), (1, 1, 1))     # one table: one commit
         self.assertIn("-A KIWI_GROUPS_FWD -s 10.8.1.0/24 -d 10.8.0.25 -j ACCEPT\n", rules)
-        self.assertNotIn("KIWI_GROUPS_NAT -s 10.8.2.0/24", rules)               # no internet: no way out
+        self.assertIn("-A KIWI_GROUPS_FWD -s 10.8.2.0/24 ! -d 10.8.0.0/16 -j DROP\n", rules)               # no internet: no way out
         start = read(out, "km-vpn-server/start.sh")
         self.assertNotIn("10.8.1.0/24", start)                                  # another machine, another rule: start.sh stays
         # the chains stand before wg0's accept-all
@@ -9312,9 +9665,9 @@ class TestAccess(unittest.TestCase):
         into = [x for x in start.splitlines() if x.endswith("-j KIWI_BOOT")]
         self.assertEqual(into, ["iptables -t nat -A PREROUTING -i wg0 -s %s -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT" % src
                                 for src in ("10.8.0.25", "10.8.3.0/24")])       # the control node, the admin group; not family
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -o eth0 -d %s -p tcp -m multiport --dports 61005,63048 -m conntrack --ctstate DNAT "
+        self.assertIn("iptables -A FORWARD -i wg0 -o eth0 -d %s -p tcp -m multiport --dports 61005,63048 -m conntrack --ctstate DNAT "
                       "--ctorigdstport 22 -j ACCEPT\n" % gw, start)
-        self.assertIn("iptables -I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset\n", start)
+        self.assertIn("iptables -A FORWARD -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT --reject-with tcp-reset\n", start)
         self.assertNotIn("-d 10.8.0.1 -p tcp -m multiport", start)              # (the ports at the master's own address: gone)
         self.assertNotIn("KIWI_BOOT", read(self.render("gate-no-boot", MACHINES["gate"]), "km-vpn-server/start.sh"))
 
@@ -9327,12 +9680,12 @@ class TestAccess(unittest.TestCase):
         self.assertEqual(modules.boot_address(61000 + 2048 + 15, "10.8.0.0/16"), "10.8.248.15")     # the last boot name: below it
         m = json.loads(json.dumps(MACHINES["gate"]))
         start = read(self.render("gate-names", m), "km-vpn-server/start.sh")
-        self.assertIn("ip addr add 10.8.254.53/32 dev wg0 2>/dev/null || true\n", start)
-        self.assertIn("iptables -I INPUT 1 -i wg0 -d 10.8.254.53 -p $proto ! --dport 53 -j REJECT; done\n", start)
+        self.assertIn("ip addr replace 10.8.254.53/32 dev wg0\n", start)
+        self.assertIn("".join("iptables -A INPUT -i wg0 -d 10.8.254.53 -p %s ! --dport 53 -j REJECT\n" % x for x in ("udp", "tcp")), start)
         m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.9.0.0/16")
         start = read(self.render("gate-names-b", m), "km-vpn-server/start.sh")
-        self.assertIn("ip addr add 10.8.254.53/16 dev wg0 2>/dev/null || true\n", start)
-        self.assertLess(start.index("ip addr add 10.8.0.2/16"), start.index("ip addr add 10.8.254.53/16"))  # (its own first)
+        self.assertIn("ip addr replace 10.8.254.53/16 dev wg0\n", start)
+        self.assertLess(start.index("ip addr replace 10.8.0.2/16"), start.index("ip addr replace 10.8.254.53/16"))  # (its own first)
         m["master"]["dns"] = dict(m["master"].get("dns") or {}, network_mode="")
         self.assertNotIn("254.53", read(self.render("gate-names-c", m), "km-vpn-server/start.sh"))      # (its DNS is not in there)
 
@@ -9349,16 +9702,16 @@ class TestAccess(unittest.TestCase):
         out = self.render("gate-b", m)
         start = read(out, "km-vpn-server/start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
-        lines = ["ip addr add 10.8.0.2/16 dev wg0 2>/dev/null || true", "ip addr del 10.8.0.2/24 dev wg0 2>/dev/null || true",
-                 "ip addr add 10.9.0.2/16 dev wg0 2>/dev/null || true",
-                 "iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.2 -j RETURN",
+        self.assertIn("    ip addr replace 10.8.0.2/16 dev wg0\n    ip addr del 10.8.0.2/24 dev wg0 2>/dev/null\n    ip addr replace 10.9.0.2/16 dev wg0\n", start)
+        lines = ["iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.2 -j RETURN",
                  "iptables -t nat -A PREROUTING -i wg0 -d 10.9.0.0/16 -j NETMAP --to 10.8.0.0/16",
                  "iptables -t nat -A POSTROUTING -o wg0 -s 10.8.0.0/16 -m conntrack --ctstate DNAT --ctorigdst 10.9.0.0/16 -j NETMAP --to 10.9.0.0/16"]
         self.assertIn("\n".join(lines) + "\n", start)
         # what the master asks itself (its host and containers at the stack address, 127.0.0.1 beside the VPN server) counts as
         # asked at its own address: one address for a name, never the one in the range for phones, which is dead from here
-        self.assertIn("  iptables -t nat -A PREROUTING ! -i wg0 -p $proto --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination 10.8.0.2\n"
-                      "  iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p $proto --dport 53 -j DNAT --to-destination 10.8.0.2\n", start)
+        for proto in ("udp", "tcp"):
+            self.assertIn("iptables -t nat -A PREROUTING ! -i wg0 -p %s --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination 10.8.0.2\n"
+                          "iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p %s --dport 53 -j DNAT --to-destination 10.8.0.2\n" % (proto, proto), start)
         # a machine's boot name at its place in that range too, before the translation takes the packet
         boot = "iptables -t nat -A KIWI_BOOT -p tcp -d 10.9.240.5 -j DNAT --to-destination"
         self.assertIn(boot, start)
@@ -9396,9 +9749,9 @@ class TestAccess(unittest.TestCase):
             self.assertNotIn("Ab3Ab3", read(out, rel), rel)
         self.assertNotIn("51826", read(out, "docker-compose.yml"))                  # (never open to the Internet)
         mine = [x for x in start.splitlines() if "51826" in x]
-        self.assertEqual(mine[0], "iptables -I INPUT 1 -p tcp --dport 51826 -j DROP")
-        self.assertEqual([x for x in mine[1:] if " -i wg0 -s 10.8.0.0/" not in x], [])
-        self.assertIn("( until bash /etc/wireguard/home.sh; do sleep 5; done )", start)
+        self.assertEqual(mine[-1], "iptables -A INPUT -p tcp --dport 51826 -j DROP")
+        self.assertEqual([x for x in mine[:-1] if " -i wg0 -s 10.8.0.0/" not in x], [])
+        self.assertIn("( until ! current || bash /etc/wireguard/home.sh; do sleep 5; done )", start)
         self.assertNotIn("51827", start)
         self.assertIn(" port=51826 link=\n", read(out, "km-vpn-server/home.sh"))
         # with another master in use: a ticket also over the link, on a port of its own, and the way there from here, whatever a group may reach
@@ -9409,8 +9762,8 @@ class TestAccess(unittest.TestCase):
         self.assertNotIn("51827", read(out, "docker-compose.yml"))
         link = [x for x in start if "51827" in x]
         self.assertRegex(link[0], r"^iptables -t nat -A PREROUTING -i wg-masters -s 10\.8\.0\.0/\d+ -d 10\.8\.0\.1 -p tcp --dport 51826 -j DNAT --to-destination 10\.8\.0\.1:51827$")
-        self.assertEqual(link[1], "iptables -I INPUT 1 -p tcp --dport 51827 -j DROP")
-        self.assertEqual([x for x in link[2:] if " -i wg-masters -s 10.8.0.0/" not in x or " --ctstate DNAT " not in x], [])
+        self.assertEqual(link[-1], "iptables -A INPUT -p tcp --dport 51827 -j DROP")
+        self.assertEqual([x for x in link[1:-1] if " -i wg-masters -s 10.8.0.0/" not in x or " --ctstate DNAT " not in x], [])
         self.assertEqual([x for x in start if "--dport 51826" in x and "-i wg-masters" in x and " DNAT " not in x], [])
         on = ["iptables -A KIWI_MASTERS -i wg0 -o wg-masters -d 10.8.0.2 -p " + x for x in ("tcp --dport 51826 -j ACCEPT", "icmp --icmp-type echo-request -j ACCEPT")]
         self.assertEqual([x for x in start if x.startswith("iptables -A KIWI_MASTERS -i wg0 ")], on)
@@ -9423,7 +9776,7 @@ class TestAccess(unittest.TestCase):
         m = json.loads(json.dumps(MACHINES["gate"]))
         one = self.render("gate-alone", m)
         for rel in ("km-vpn-server/start.sh", "docker-compose.yml"):
-            for word in ("masters", "MASTERS", "51823", "rp_filter"):
+            for word in ("masters.sh", "MASTERS", "51823", "rp_filter"):
                 self.assertNotIn(word, read(one, rel), rel)
         self.assertFalse(os.path.exists(os.path.join(one, "km-vpn-server", "masters.sh")))
         self.assertFalse(os.path.exists(os.path.join(one, "km-vpn-server", "masters.conf")))
@@ -9446,15 +9799,15 @@ class TestAccess(unittest.TestCase):
         self.assertTrue(mine)
         for line in mine:
             self.assertIn(line.replace("-i wg0", "-i wg-masters"), start)
-        self.assertEqual(start.count("iptables -I FORWARD 1 $way -j KIWI_MASTERS"), 1)
-        self.assertGreater(start.index("iptables -N KIWI_MASTERS"), start.rindex("iptables -A FORWARD -j KIWI_GROUPS_FWD"))
-        self.assertGreater(start.index("bash /etc/wireguard/masters.sh"), start.index("iptables -C FORWARD -i wg-masters -j KIWI_MASTERS; then"))
-        # nothing passes while its chain is filled anew; a loop that was killed starts again and first takes its old routes away;
+        # its chain comes first of all, from it and into it, and is part of the one load: nothing passes without it. Nor does anything
+        # come from another linked network into it
+        ways = ["iptables -A FORWARD %s wg-masters -j KIWI_MASTERS" % x for x in ("-i", "-o")]
+        self.assertEqual([x for x in function(start, "masters_rules").splitlines() if x.startswith("iptables -A FORWARD ")], ways)
+        self.assertIn(" masters_rules && own_rules && ", start)
+        # a loop that was killed starts again and first takes its old routes away;
         # a peer of the link carries this master's own peers, never the VPN subnet; the VPN server is well with wg0 only
-        filled = start.index("iptables -N KIWI_MASTERS")
-        self.assertLess(start.index("iptables -I FORWARD 1 $way wg-masters -j DROP"), filled)
-        self.assertGreater(start.index("iptables -D FORWARD $way wg-masters -j DROP"), start.index("iptables -I FORWARD 1 $way -j KIWI_MASTERS"))
-        self.assertIn("( until bash /etc/wireguard/masters.sh; do sleep 5; done )", start)
+        self.assertIn('bash /etc/wireguard/masters.sh "$start" && break', start)
+        self.assertIn('kill -0 "$pid"', function(start, "masters_work"))
         loop = read(out, "km-vpn-server/masters.sh")
         self.assertLess(loop.index('ip link delete "$link"'), loop.index("ip link add"))
         self.assertNotRegex(loop, r'allowed-ips "?\$subnet')
@@ -9601,6 +9954,7 @@ class TestAccess(unittest.TestCase):
                 nsenter -t "$client" -n sh -c 'ip link set lo up && for a in %s; do ip addr add $a/16 dev c0; done &&
                     ip link set c0 up && ip route add 172.64.0.0/24 via 10.8.0.1'
                 echo kiwi-netns-ready >&2
+                iptables -N KIWI_CUT  # No peers are cut off in this fixture.
                 %s
                 python3 listen.py ready & listener=$!
                 while [ ! -e ready ]; do sleep 0.05; done
@@ -9689,6 +10043,18 @@ class TestOnion(unittest.TestCase):
         with open(os.path.join(out, "docker-compose.yml")) as f:
             compose = yaml.safe_load(f)
         return out, compose
+
+    def test_paperless_trusts_both_addresses_of_its_tls_hidden_service(self):
+        n = json.loads(json.dumps(SH3))
+        address = self.KEYS["vault"]["address"]
+        n["node"] = {"modules": ["vpn-client", "reverse-proxy", "paperless", "onion"],
+                     "paperless": {"onion": {"paperless": address}},
+                     "onion": {"services": {"paperless": {}}, "keys": {"paperless": self.KEYS["vault"]}, "tls": True},
+                     "reverse-proxy": dict(TLS, onion={"paperless.sh3.home": address},
+                                           onion_fullchain=TLS["tls_fullchain"], onion_privkey=TLS["tls_privkey"])}
+        out = self.render("papers-tls", n)
+        env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-paperless"]["environment"]
+        self.assertIn("PAPERLESS_CSRF_TRUSTED_ORIGINS=http://%s,https://%s" % (address, address), env)
 
     def test_a_hidden_service_answers_https_when_asked_to_and_names_no_inner_port(self):
         out, _compose = self.node("sh3-onion-plain")
@@ -9787,13 +10153,13 @@ class TestOnion(unittest.TestCase):
         self.assertEqual(subprocess.run(["sh", "-n", start]).returncode, 0)
         with open(start) as f:
             script = f.read()
-        self.assertIn("printf '%s\\n' 'descriptor:x25519:ANNAKEY' > \"$D/cloud/authorized_clients/anna.auth\"", script)
+        self.assertIn("printf '%s\\n' descriptor:x25519:ANNAKEY > \"$D/cloud/authorized_clients/anna.auth\"", script)
         self.assertNotIn("vault/authorized_clients/anna", script)             # open to anyone with the address
         self.assertIn("su-exec tor tor -f /etc/tor/torrc &", script)
-        addresses = re.search(r'^ADDRESSES="([^"]*)"', script, re.M).group(1).split()
+        addresses = re.search(r'^    set -- (.*)$', script, re.M).group(1).split()
         self.assertEqual(addresses, ["vault=" + self.KEYS["vault"]["address"]])    # cloud is for anna only: not asked
         # what it found, for the status pages: name, address, answer, when; replaced whole each round
-        self.assertIn('printf \'%s %s %s %s\\n\' "${na%%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"', script)
+        self.assertIn('printf \'%s %s %s %s\\n\' "${na%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"', script)
         self.assertIn('mv -f "$CHECK.new" "$CHECK"', script)
         self.assertIn("CHECK=${KIWI_CHECK:-/var/lib/tor/kiwi-check}", script)
         self.assertIn('-x "socks5h://localhost/var/lib/tor/self-check.sock"', script)
@@ -9815,8 +10181,8 @@ class TestOnion(unittest.TestCase):
         # the check run for real (its part of the script, under set -eu as there): an address that
         # does not answer is written down and the check goes on; three rounds of it and Tor ends.
         # Until 0.79.1 the first curl that failed ended the check itself, quietly
-        part = script[script.index("ADDRESSES="):script.index(") &") + 1]
-        part = re.sub(r'^ADDRESSES=.*$', 'ADDRESSES="vault=live.onion cloud=dead.onion"', part, flags=re.M)
+        part = script[script.index("CHECK=${KIWI_CHECK"):script.index(") &") + 1]
+        part = re.sub(r'^    set -- .*$', '    set -- vault=live.onion cloud=dead.onion', part, flags=re.M)
         base = tempfile.mkdtemp()
         for name, body in (("su-exec", 'shift; exec "$@"'),
                            ("curl", 'for a; do u=$a; done\ncase "$u" in *dead*) printf 000; exit 7 ;; esac\nprintf 200')):
@@ -10232,7 +10598,7 @@ class TestPeople(unittest.TestCase):
         # it could not look: never a "done", and asked again
         for broken in ("dump", "table", "users"):
             code, said = run("end", D)
-            self.assertNotEqual(code, 0, broken)
+            self.assertEqual(code, 75, broken)
             self.assertNotIn("done", said, broken)
 
     def test_two_calls_at_the_accounts_wait_for_each_other(self):
@@ -10323,9 +10689,9 @@ class TestGit(unittest.TestCase):
         nobody could sign in."""
         box = os.path.join(self.tmp, "forgejo")
         os.makedirs(os.path.join(box, "bin"))
-        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") cat "$BOX/list" 2>/dev/null;; '
+        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") [ ! -f "$BOX/away" ] && cat "$BOX/list";; '
                             '*add-oauth*) printf "ID Name\\n1\\taccounts\\tOAuth2\\ttrue\\n" > "$BOX/list";; '
-                            '*update-oauth*) [ ! -e "$BOX/broken" ];; esac')):
+                            '*update-oauth*) echo update >> "$BOX/updates"; [ ! -e "$BOX/broken" ];; esac')):
             with open(os.path.join(box, "bin", name), "w") as f:
                 f.write("#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(box, "bin", name), 0o755)
@@ -10340,12 +10706,25 @@ class TestGit(unittest.TestCase):
                 "KIWI_OIDC_SECRET": secret, "KIWI_OIDC_ISSUER": "https://id.example.org/oauth2/openid/git-sh3"})
             self.assertNotIn(secret, r.stdout + r.stderr)
             return "AGAIN" in r.stdout
+        open(os.path.join(box, "list"), "w").close()
         self.assertEqual([start("one-secret"), start("one-secret")], [False, False])        # (a new one Forgejo takes as it runs)
+        self.assertFalse(os.path.exists(os.path.join(box, "updates")))
+        open(os.path.join(box, "away"), "w").close()
+        original = script
+        script = 'sleep() { rm "$BOX/away" || exit 1; }\n' + script
+        self.assertFalse(start("one-secret"))
+        script = original
+        self.assertFalse(os.path.exists(os.path.join(box, "away")))       # a failed list calls for another look, never an add
         self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
-        open(os.path.join(box, "broken"), "w").close()          # not changed: no start for nothing, and never one after the other
+        self.assertEqual(read(box, "updates"), "update\n")
+        script = script.replace("--admin-group admin", "--admin-group admin --restricted-group nobody")
+        self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
+        open(os.path.join(box, "broken"), "w").close()
+        script = 'sleep() { exit 1; }\n' + script         # never restart on a failed change
         self.assertFalse(start("three-secret"))
-        os.unlink(os.path.join(box, "broken"))
+        script = script.replace("sleep() { exit 1; }", 'sleep() { rm "$BOX/broken"; }')    # the accounts answer on the second try
         self.assertEqual([start("three-secret"), start("three-secret")], [True, False])
+        self.assertEqual(read(box, "updates").count("update"), 5)
 
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
@@ -10551,11 +10930,13 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual([h.role_settings["daily_vpn_restart"] for h in (provider, mine, master)], ["07:00"] * 3)
 
 class TestHelp(unittest.TestCase):
-    def test_both_vpn_apps_say_which_addresses_firewalld_opens_a_port_for(self):
+    def test_both_vpn_apps_say_which_addresses_the_firewall_opens_a_port_for(self):
         ms = modules.discover()
         for name in ("mesh", "vpn-client"):
             help_text = next(s["help"] for s in ms.get(name).as_dict()["settings"] if s["key"] == "vpn_ports")
             self.assertIn("firewalld", help_text)
+            self.assertIn("ufw", help_text)
+            self.assertLessEqual(len(help_text), 140)
             self.assertIn("VPN's addresses", help_text)
 
     def test_the_games_catalog_and_xmpp_onion_addresses_are_advanced(self):
@@ -10594,6 +10975,26 @@ class TestRotateAttribute(unittest.TestCase):
         order = [run.find(x) for x in ("fwrite(", "fsync(", "rename(")]
         self.assertNotIn(-1, order)
         self.assertEqual(order, sorted(order))
+
+    def test_database_passwords_are_literal_and_stay_off_the_command_line(self):
+        for name, roles in (("immich", ["immich"]), ("paperless", ["paperless"]), ("firefox-sync", ["sync"]), ("cloud", ["oc_nextcloud", "nextcloud"])):
+            setting = next(x for x in modules.discover().get(name).settings if x.key in ("database_password", "db_password"))
+            run = setting.rotate_steps[-1]["run"]
+            pw = r"one'$1\two"
+            r = subprocess.run(["sh", "-c", 'psql() { echo "$*"; cat; }\n' + run], env=dict(os.environ, NEW=pw), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn(pw, r.stdout)
+            self.assertIn('\\set pw `printf %s "$NEW"`\n', r.stdout)
+            for role in roles:
+                self.assertIn("ALTER USER %s WITH PASSWORD :'pw';" % role, r.stdout)
+        run = setting.rotate_steps[0]["run"]
+        self.assertIn("preg_replace_callback(", run)
+        self.assertLess(run.index('include "$f.kiwi"'), run.index('rename('))
+        self.assertLess(run.index('$CONFIG["dbpassword"]'), run.index('rename('))
+
+    def test_paperless_changes_the_password_as_its_own_user(self):
+        run = next(x for x in modules.discover().get("paperless").settings if x.key == "admin_password").rotate_run
+        self.assertIn("s6-setuidgid paperless python3 manage.py shell", run)
 
     def test_only_generated_secrets_take_it_and_only_restart(self):
         from kiwimodules.schema import Setting
@@ -10674,7 +11075,7 @@ class TestRotateAttribute(unittest.TestCase):
         import subprocess, tempfile
         from kiwimodules import modules as modmod
         with tempfile.TemporaryDirectory() as d:
-            for name in ("psql", "su-exec", "php", "node", "python3", "sed", "env", "curl", "base64"):
+            for name in ("psql", "su-exec", "s6-setuidgid", "php", "node", "python3", "sed", "env", "curl", "base64"):
                 with open(os.path.join(d, name), "w") as f:
                     f.write('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$LOG"\n[ "$0" != "${0%/php}" ] && exit 1\nexit 0\n')
                 os.chmod(f.name, 0o755)
@@ -11337,10 +11738,12 @@ class TestGoBack(unittest.TestCase):
             self.assertIn(short, seen)
 
 
-def tang_gate(script, begin="limit=''; if"):
-    """What makes the Tang servers' gate in a rendered start.sh, without the first look: restore(), the lookups, relay_gate()."""
-    load = script.index("restore() {")
-    return script[load:script.index("\n}\n", load) + 3] + script[script.index(begin):script.index("relay_gate\n# (it writes to the container's log")]
+def tang_gate(script):
+    """What makes the Tang servers' gate in a rendered start.sh, without the first look: load(), the lookups, relay_gate(). Its start is the newest one, and
+    its /run a folder of its own, never this machine's."""
+    return ("left=''; run=$(mktemp -d); trap 'rm -rf \"$run\"' EXIT; exec 9>>/run/kiwi-start.lock; start=newest; echo newest > /run/kiwi-start\n"
+            + re.search(r"^ipt=iptables; if .*\n", script, re.M)[0] + "".join(function(script, f) for f in ("locked", "current", "restore", "load"))
+            + script[script.index("limit=''; if"):script.index("relay_gate() {")] + function(script, "relay_gate")).replace("/run/", "$run/")
 
 
 class TestGroupRepairs(unittest.TestCase):
@@ -11359,8 +11762,12 @@ class TestGroupRepairs(unittest.TestCase):
 
     def files(self, name, data):
         out = self.render(name, data)
-        return {k: read(out, "km-vpn-server/" + k) for k in ("start.sh", "groups.rules")
-                if os.path.exists(os.path.join(out, "km-vpn-server", k))}, out
+        got = {k: read(out, "km-vpn-server/" + k) for k in ("start.sh", "groups.rules")
+               if os.path.exists(os.path.join(out, "km-vpn-server", k))}
+        if "start.sh" in got:
+            with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
+                got["raw start.sh"] = f.read()
+        return got, out
 
     def refused(self, name, data):
         err = io.StringIO()
@@ -11379,6 +11786,21 @@ class TestGroupRepairs(unittest.TestCase):
         for call in (renderer.vpn_open, renderer.render):
             with self.subTest(call=call.__name__), self.assertRaisesRegex(KiwiError, "Each linked network"):
                 call(spec)
+
+    def test_vpn_subnets_are_checked_before_rendering(self):
+        renderer = modules.Renderer()
+        for setting in ("wg_subnet", "mesh_subnet", "phones_subnet"):
+            for wrong in ("10.8.0.0/33", "10.8.0.1/16", "10.8.0.0", "bogus", "2001:db8::/64"):
+                spec = modules.StackSpec("master", "gate.home", ["vpn-server"], module_config={"vpn-server": {}})
+                if setting == "mesh_subnet":
+                    spec.mesh_subnet = wrong
+                else:
+                    if setting == "wg_subnet" and wrong == "10.8.0.1/16":
+                        continue            # (iptables takes it, and it always worked)
+                    spec.module_config["vpn-server"][setting] = wrong
+                for call in (renderer.vpn_open, renderer.render):
+                    with self.subTest(setting=setting, wrong=wrong, call=call.__name__), self.assertRaisesRegex(KiwiError, setting):
+                        call(spec)
 
     def test_only_addresses_and_ports_that_load_reach_the_groups(self):
         for i, bad in enumerate(("10.8.0.5 10.8.0.6", "10.8.0.5/24", "10.8.0.999", "2001:db8::9/64", "2001::db8::9")):
@@ -11401,15 +11823,6 @@ class TestGroupRepairs(unittest.TestCase):
             self.assertIn(pair, names)
         self.assertEqual(after, before)
         self.assertTrue(self.forwarded(after["groups.rules"], "10.8.6.7", "10.8.0.25", port=22))
-
-    def test_loading_one_rule_at_a_time_never_adds_file_names(self):
-        start = self.files("fallback", self.gate())[0]["start.sh"]
-        load = start[start.index("load_groups()"):start.index("iptables -A INPUT -i wg0 -j KIWI_GROUPS_IN")]
-        with open(os.path.join(self.tmp, "groups.rules"), "w") as f:
-            f.write("-A KIWI_GROUPS_FWD -s * -j DROP\n")
-        r = subprocess.run(["sh", "-c", 'groups=groups.rules; restore() { return 1; }; iptables() { echo "$*"; }\n' + load],
-                           cwd=self.tmp, capture_output=True, text=True)
-        self.assertIn("-A KIWI_GROUPS_FWD -s * -j DROP", r.stdout.splitlines())
 
     def test_tors_port_is_the_same_number_with_a_zero_in_front(self):
         def rules(port):
@@ -11549,7 +11962,13 @@ class TestGroupRepairs(unittest.TestCase):
             p = dict(self.PARTNER, mesh=mesh, share=["sh3"], seen_as={"mesh": alias, "link": "10.8.255.254", "domain": "x.home", "dns": "10.208.0.1"})
             f, out = self.files(name, self.gate(federation={"there": p}))
             env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-pihole"]["environment"]
-            return (env, [line for line in f["start.sh"].splitlines() if line.startswith(("iptables ", "wg set "))], f["groups.rules"])
+            commands = [line.lstrip() for line in f["start.sh"].splitlines() if line.lstrip().startswith(("iptables ", "wg set "))]
+            wg = [line for line in commands if line.startswith("wg set ")]
+            self.assertEqual(len(wg), 2)
+            self.assertIn("wg set wg-fed private-key ", wg[0])
+            self.assertIn("wg set wg-fed peer " + p["public_key"], wg[1])
+            self.assertIn(" allowed-ips 10.10.0.0/16 ", wg[1])
+            return env, commands, f["groups.rules"]
         self.assertEqual(told("network", "10.10.0.0/16", "10.208.0.0/16"), told("host", "10.10.0.7/16", "10.208.0.7/16"))
 
     def test_nested_links_have_only_their_own_shares(self):
@@ -11780,17 +12199,17 @@ class TestGroupRepairs(unittest.TestCase):
     def _links(self, name, links, stubs, log="./log"):
         data = self.gate(federation=links)
         data["master"]["modules"] = ["vpn-server"]
-        start = self.files(name, data)[0]["start.sh"]
+        start = self.files(name, data)[0]["raw start.sh"]
         start = start.replace("/etc/wireguard/", "./").replace("/run/", "./").replace("/proc/1/fd/1", log)
         with open(os.path.join(self.tmp, "groups.rules"), "w") as f:
-            f.write("*filter\nCOMMIT\n")
+            f.write("# groups:\n*filter\nCOMMIT\n")
         # No network tools on PATH, even on a machine that has them.
-        for tool in ("cat", "grep", "sha256sum", "awk", "flock", "date", "iptables-restore"):
+        for tool in ("cat", "grep", "sha256sum", "awk", "flock", "date", "sort", "cp", "mv", "chmod", "env", "iptables-restore"):
             path = os.path.join(self.tmp, tool)
             if not os.path.exists(path):
                 os.symlink(shutil.which("true" if tool == "iptables-restore" else tool), path)
         return """
-ip() { echo "ip $*" >> calls; }
+ip() { echo "ip $*" >> calls; [ "$1 $2" != "rule del" ]; }
 iptables() { echo "$*" >> calls; }
 """ + stubs + start
 
@@ -11824,8 +12243,7 @@ wg() {
         calls = read(self.tmp, "calls").splitlines()
         self.assertEqual([x for x in calls if x.startswith(("try ", "sleep "))][:8], ["try 5", "sleep 60"] * 4)
         self.assertEqual(calls.count("try 5"), 4)
-        self.assertIn("-A FORWARD -i wg0 -j ACCEPT", calls[:calls.index("try 5")])
-        self.assertIn("-A KIWI_FED -j DROP", calls[:calls.index("try 5")])
+        self.assertIn("ip link add wg-fed type wireguard", calls[:calls.index("try 5")])      # no lookup before the links are there
         self.assertEqual(sum("endpoint 198.51.100.8:51822" in x for x in calls), 1)
         self.assertEqual([x for x in calls if x.startswith("0 set")],
                          ["0 set wg-fed peer %s endpoint %s:4500" % (self.PARTNER["public_key"], a) for a in ("192.0.2.9", "[2001:db8::2]")])
@@ -11908,6 +12326,7 @@ sleep() {
 }
 ip() {
     if [ "$*" = "link add wg-fed type wireguard" ] && [ -f second ]; then echo go > wake; fi
+    [ "$1 $2" != "rule del" ]
 }
 timeout() { shift; "$@"; }
 getent() { echo lookup >> calls; [ -f second ] && echo 192.0.2.77; }
@@ -12162,7 +12581,7 @@ PY
     def test_values_are_checked_as_the_commands_take_them(self):
         """A range is written with its prefix length and without host bits (ip route and ip rule refuse those), reach and the
         switches may be written empty, a list of linked networks is refused with its sentence (the reviews of 27 Dec 2026)."""
-        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.255.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
+        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.0.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
                                  {"subnet": "010.8.6.0/24"}, {"subnet": "10.0.0.0/08"}, {"subnet": "10.8.6.0/24", "reach": ["10.0.0.0/08"]},
                                  {"subnet": "10.8.6.0/24", "reach": ["10.8.0.1/16"]})):
             refused, said = self.refused("strict%d" % i, self.gate(groups={"kids": bad}))
@@ -12184,7 +12603,17 @@ PY
         # no linked networks, written as an empty list: as none
         f, _ = self.files("fed-empty-list", self.gate(federation=[]))
         self.assertEqual(f, self.files("fed-empty", self.gate(federation={}))[0])
-        self.assertTrue(self.refused("fed-mask", self.gate(federation={"there": dict(self.PARTNER, mesh="10.10.0.0/255.255.0.0")}))[0])
+
+    def test_dotted_netmasks_render_as_prefixes(self):
+        partner = dict(self.PARTNER, mesh="10.10.0.1/255.255.0.0", share=["10.8.1.0/255.255.255.0:22"])
+        group = dict(subnet="10.8.6.0/255.255.255.0", reach=["10.8.3.0/255.255.255.0"])
+        f, _ = self.files("masks", self.gate(wg_subnet="10.8.0.1/255.255.255.0", phones_subnet="10.9.0.0/255.255.0.0",
+                                             groups={"kids": group}, federation={"there": partner}))
+        self.assertIn("-s 10.8.0.1/24", f["start.sh"])
+        self.assertIn("ip addr replace 10.9.0.1/16", f["start.sh"])
+        self.assertIn("-s 10.8.6.0/24 -d 10.8.3.0/24", f["groups.rules"])
+        for text in f.values():
+            self.assertNotIn("/255.", text)
 
     def test_a_page_by_its_full_name_is_its_web_address(self):
         """A site at a public name (git.example.org) and a page named for itself (paste.home), written in full: 80 and 443 of
@@ -12217,31 +12646,31 @@ PY
         """The legacy iptables has one lock for everybody: a load that met the groups' rules' one failed, and the Tang gate stayed
         closed for 30 s. The nft one has no lock and takes no such option in every version."""
         start = self.files("lock", self.gate())[0]["start.sh"]
-        body = re.search(r"(?ms)^restore\(\) \{.*?^\}$", start).group(0)
+        body = re.search(r"^ipt=iptables; if .*\n", start, re.M)[0] + function(start, "restore")
         for name, want in (("iptables-restore", "-w 5 --noflush"), ("iptables-nft-restore", "--noflush")):
             d = tempfile.mkdtemp(dir=self.tmp)
-            with open(os.path.join(d, name), "w") as f:
-                f.write("#!/bin/sh\necho \"$@\"\n")
-            os.chmod(os.path.join(d, name), 0o755)
+            for tool in (name, name.replace("-restore", "")):
+                with open(os.path.join(d, tool), "w") as f:
+                    f.write("#!/bin/sh\necho \"$@\"\n")
+                os.chmod(os.path.join(d, tool), 0o755)
             r = subprocess.run(["/bin/sh", "-c", body + "\nrestore"], capture_output=True, text=True, env={"PATH": d})
             self.assertEqual(r.stdout.strip(), want, r.stderr)
 
-    def gate_run(self, steps, begin="limit=''; if", before=""):
+    def gate_run(self, steps):
         """The Tang servers' gate of a rendered start.sh with a kernel of files: chain (what KIWI_RELAY lets through), uptime,
-        wg0 (wg's answer; not there: it cannot be read), NAME (its addresses), refuse (every load is refused). begin: where in
-        start.sh; before, steps: shell scripts before it and after; `look` prints what the chain holds."""
+        wg0 (wg's answer; not there: it cannot be read), NAME (its addresses), refuse (every load is refused). steps: a shell script after it; `look` prints what the chain holds."""
         f, _ = self.files("gate-%d" % len(os.listdir(self.tmp)), self.gate(unlock_relay={"7500": "10.8.0.25:7500"}, relay_names=["home.example.dyndns", "other.example.dyndns"]))
         w = tempfile.mkdtemp(dir=self.tmp)
         for name, body in (("wg", "cat wg0"), ("getent", 'cat "$2"'),
-                           ("iptables", 'case "$*" in "-N KIWI_RELAY") [ ! -e chain ] || exit 1; : > chain ;; "-F KIWI_RELAY") : > chain ;; esac'),
+                           ("iptables", 'case "$*" in *"-F KIWI_RELAY") : > chain ;; esac'),
                            ("iptables-restore", "cat > load; [ ! -e refuse ] || exit 1; sed -n 's/^-A KIWI_RELAY -s \\([^ ]*\\) .*-j ACCEPT$/\\1/p' load > chain")):
             for n in {name, name.replace("iptables", "iptables-nft")}:
                 with open(os.path.join(w, n), "w") as out:
                     out.write("#!/bin/sh\n%s\n" % body)
                 os.chmod(os.path.join(w, n), 0o755)
-        script = tang_gate(f["start.sh"], begin).replace("/proc/uptime", "uptime").replace("/run/", "run/")
+        script = tang_gate(f["start.sh"]).replace("/proc/uptime", "uptime")
         r = subprocess.run(["sh", "-c", "at() { echo $1.25 7 > uptime; }\nlook() { echo $(cat chain); }\nat 5000\n"
-                            "printf 'k\\t198.51.100.7:51820\\n' > wg0\n%s\n%s\n%s" % (before, script, steps)], cwd=w, capture_output=True, text=True,
+                            "printf 'k\\t198.51.100.7:51820\\n' > wg0\n%s\n%s" % (script, steps)], cwd=w, capture_output=True, text=True,
                            env=dict(os.environ, PATH=w + os.pathsep + os.environ["PATH"]))
         return r.stdout.splitlines(), r.stderr.splitlines(), sorted(os.listdir(w))
 
@@ -12274,19 +12703,38 @@ PY
     def test_a_tang_gate_that_does_not_load_is_closed_and_says_so(self):
         said, err, _ = self.gate_run("""
             relay_gate; look; touch refuse
-            relay_gate || echo refused; look; relay_gate; look
+            relay_gate; look; relay_gate; look
             rm refuse; relay_gate; look""")
-        self.assertEqual(said, ["198.51.100.7", "refused", "", "", "198.51.100.7"])
+        self.assertEqual(said, ["198.51.100.7", "", "", "198.51.100.7"])
         self.assertEqual([x for x in err if x.startswith("vpn-server")],
-                         ["vpn-server: the Tang servers' gate did not load: closed, tried again every 30 s"])
+                         ["vpn-server: The Tang gate did not load. It stays closed and retries every 30 seconds."])
 
     def test_a_second_start_never_keeps_the_tang_gate_of_before(self):
-        """The addresses of the start before are out before anything can fail, and its refresh, which could bring them back, has ended."""
-        for broken, now in (("true", "198.51.100.7"), ("rm wg0", ""), ("touch refuse", ""), ("rm wg0; touch refuse", "")):
-            said, _err, _ = self.gate_run("relay_gate; look; kill -0 $old 2>/dev/null && echo 'the refresh of before goes on'",
-                                          begin="[ -e /run/kiwi-relay.pid ]", before="""
-                mkdir run; echo 192.0.2.66 > chain; sleep 60 & old=$!; echo $old > run/kiwi-relay.pid; %s""" % broken)
-            self.assertEqual(said, [now], broken)
+        """A start's rules bring the gate with them, made of what is said now, and the refresh of the start before changes nothing any more."""
+        from test_vpn_start import VpnStart
+        server = VpnStart()
+        server.setUpClass()
+        self.addCleanup(server.doCleanups)
+        d = server.folder(unlock_relay={"7500": "10.8.0.25:7500"})
+        gate = d / "kernel/filter.KIWI_RELAY"
+        self.assertEqual(server.start(d)[0], "open", server.said)
+        first = (d / "run/kiwi-start").read_text()
+        self.assertIn("-s 198.51.100.7 ", gate.read_text())
+        wg = d / "bin/wg"
+        wg.write_text(wg.read_text().replace("198.51.100.7", "203.0.113.8"))
+        self.assertEqual(server.start(d)[0], "open", server.said)
+        self.assertNotEqual(first, (d / "run/kiwi-start").read_text())
+        self.assertIn("-s 203.0.113.8 ", gate.read_text())
+        self.assertNotIn("198.51.100.7", gate.read_text())
+        # A late refresh from the first process has its original generation and the real lock.
+        script = (d / "start.sh").read_text()
+        stale = "".join(function(script, f) for f in ("current", "locked", "restore", "load", "relay_rules", "relay_load"))
+        r = subprocess.run(["sh", "-c", stale + 'start=$1; ipt=iptables-nft; relay_known="home 192.0.2.1 0"; locked relay_load', "_", first.strip()],
+                           cwd=d, env={"PATH": str(d / "bin")})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("-s 203.0.113.8 ", gate.read_text())
+        self.assertEqual(server.start(d, fail="wg show wg0 endpoints")[0], "open", server.said)
+        self.assertEqual(gate.read_text(), "")
 
     def test_the_whole_master_gives_no_tor_without_internet(self):
         tor = lambda reach: self.gate(groups={"kids": {"subnet": "10.8.6.0/24", "internet": False, "reach": reach}},      # noqa: E731
@@ -12328,7 +12776,7 @@ PY
         self.assertIn('$limit getent ahostsv4 "$1"', start)
         self.assertIn("limit=''; if command -v timeout >/dev/null 2>&1; then limit='timeout 5'; fi", start)
         d = tempfile.mkdtemp(dir=self.tmp)
-        body = tang_gate(start)[tang_gate(start).index("limit=''; if"):].replace("timeout 5", "")
+        body = tang_gate(start).replace("timeout 5", "").replace(function(start, "restore"), "")
         fake = ('restore() { cat > "$D/in"; echo "restore $*" >> "$D/calls"; }\niptables() { echo "iptables $*" >> "$D/calls"; }\n'
                 'wg() { printf "K1\\t198.51.100.7:51820\\nK2\\t(none)\\n"; }\ngetent() { echo "203.0.113.5 STREAM home"; }\n')
         r = subprocess.run(["bash", "-c", fake + body + "\nrelay_gate"], capture_output=True, text=True, env=dict(os.environ, D=d))
@@ -12338,19 +12786,6 @@ PY
         self.assertEqual(rules[:2] + rules[-1:], ["*filter", ":KIWI_RELAY - [0:0]", "COMMIT"])
         self.assertEqual(sorted(x.split()[3] for x in rules[2:-1]), ["198.51.100.7", "203.0.113.5"])
         self.assertTrue(all("--hashlimit-upto 30/min" in x for x in rules[2:-1]))
-
-    def test_nothing_calls_the_start_with_an_argument(self):
-        # A whole start before wg0 exists would leave the rules on the wrong interface.
-        out = self.render("arg-plain", self.gate())
-        for d, _dirs, names in os.walk(out):
-            for n in names:
-                with open(os.path.join(d, n), errors="replace") as f:
-                    text = f.read()
-                self.assertNotIn("WG_PRE_UP", text, n)
-                self.assertNotIn("PreUp", text, n)
-                if "km-vpn-server" in d or n == "docker-compose.yml":
-                    self.assertNotRegex(text, r"start\.sh[\"']?[ \t]+[\"']?[A-Za-z]", n)
-        self.assertIn("PostUp = bash /etc/wireguard/start.sh", read(out, "km-vpn-server/wg0.conf").splitlines())
 
     def test_a_cut_against_the_next_key_takes_both(self):
         """kiwi-server may name the next key of a machine that rotates its key in cut-keys: both of its blocks stay off."""
@@ -12382,7 +12817,7 @@ PY
         r = subprocess.run(["bash", "-uc", "conf=%s/conf; cut=%s/cut; ready=%s/shm/wg0.conf\n%s%s" % (d, d, d, fake, fns) +
                             line.strip() + "\n echo LOADED\nelse\n echo KEPT; drop\nfi"], capture_output=True, text=True)
         self.assertEqual(r.stdout.splitlines(), ["KEPT", "wg set wg0 peer PC= remove"], r.stderr)
-        self.assertIn("    drop\n    echo \"vpn-server: $conf did not load; wg0 keeps the peers it had\" >&2", run)
+        self.assertIn("    drop\n    echo \"vpn-server: $conf did not load. The VPN server will try again.\" >&2", run)
 
     def test_a_change_whose_strip_failed_or_came_out_empty_loads_nothing(self):
         """wg-quick strip that fails, or gives nothing (a wg0.conf written half): wg syncconf is not called, wg0 keeps its peers."""

@@ -197,6 +197,32 @@ class TestStandalone(unittest.TestCase):
         _, b = self.stack_of(data)
         self.assertIn("INTERNAL_SECRET=given-talk_internal_secret", b.compose["services"]["nextcloud-aio-talk"]["environment"])
 
+    def test_sftp_alone_needs_no_vpn_address(self):
+        data = {"name": "sh3", "role": "node", "node": {"modules": ["sftp"], "sftp": {"sftp_password": "my-password"}}}
+        _, b = self.stack_of(data)
+        self.assertIn("2224:22", b.compose["services"]["kn-sftp"]["ports"])
+
+    def test_sftp_keeps_each_field_on_one_line(self):
+        data = self.node("sftp", sftp_password="my-password")
+        for user in ("bad:name", "bad/name", "two words", "root"):
+            data["node"]["sftp"]["sftp_user"] = user
+            self.check_fails(data, "sftp_user")
+        for pw in ("no:more", "two\nlines", "two\rlines"):
+            data["node"]["sftp"] = {"sftp_password": pw}
+            self.assertNotIn(pw, self.check_fails(data, "sftp_password"))
+        for pw in ("ok $value", "$6$salt$hash:e"):
+            data["node"]["sftp"] = {"sftp_user": "User.2", "sftp_password": pw}
+            _, b = self.stack_of(data)
+            self.assertEqual(b.files["kn-sftp/users.conf"][0].strip(), "User.2:%s:1000" % pw)
+
+    def test_restic_uses_the_network_ca_only_when_given(self):
+        data = dict(self.node("backup", server="https://backup.example.org"), seed="secrets/seed")
+        for cert in (None, "ca.pem"):
+            _, b = self.stack_of(dict(data, ca_cert=cert))
+            script = b.files["kiwi/backup.sh"][0]
+            self.assertEqual("--cacert /kiwi-ca/kiwiCA.crt" in script, bool(cert))
+            self.assertEqual(":/kiwi-ca:ro" in script, bool(cert))
+
     def test_a_restore_keeps_the_talk_secrets_while_talk_is_off(self):
         data = dict(self.node("cloud", talk=False), seed="secrets/seed")
         data["node"]["modules"].append("backup")

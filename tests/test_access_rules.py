@@ -17,7 +17,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "lib"))
+sys.path.insert(0, str(ROOT / "tests"))
 from kiwimodules import modules  # noqa: E402
+from vpn_start import as_commands, function  # noqa: E402
 
 MESH = "10.8.0.0/16"
 STACK = "172.20.0.0/24"
@@ -57,12 +59,16 @@ class AccessRules(unittest.TestCase):
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
+        if path.startswith("gateway/"):
+            context.update(self.renderer.ms.get("gateway").derived)
+        if path.startswith("reverse-proxy/"):
+            context["running"] = {"fail2ban": {}}
         context.update(changes)
         context["mesh_ips"] = sorted({ip for ip, _ in context["dns_records"]})
         return self.renderer.render_text((ROOT / "modules" / (path + ".j2")).read_text(), context, path)
 
     def start(self, **kw):
-        return self.render("vpn-server/start.sh", **kw)
+        return as_commands(self.render("vpn-server/start.sh", **kw))
 
     def groups(self, **kw):
         return self.render("vpn-server/groups.rules", **kw)
@@ -76,7 +82,11 @@ class AccessRules(unittest.TestCase):
         # The capability probe is separate. Once it succeeds, any failure to
         # load a rule or to find it in the resulting chains fails the test.
         if self.netns:
-            p = subprocess.run(["unshare", "-Urn", "sh", "-ec", script], env=self.env,
+            # start.sh's own chains: a load makes them, a command does not
+            made = "".join(f"iptables -t {t} -N {c} 2>/dev/null || true\n" for t, c in sorted(
+                {(t or "filter", c) for t, c in re.findall(r"(?m)^iptables (?:-t (\w+) )?-A (KIWI_\w+)", script)}
+                | {(t or "filter", c) for t, c in re.findall(r"(?m)^iptables (?:-t (\w+) )?-A .* -j (KIWI_\w+)", script)}) if f"-N {c}\n" not in script)
+            p = subprocess.run(["unshare", "-Urn", "sh", "-ec", made + script], env=self.env,
                                capture_output=True, text=True, timeout=20)
             self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
 
@@ -85,17 +95,12 @@ class AccessRules(unittest.TestCase):
                                     "normal": group(2), "web": group(3, reach=["apps"], admin=True)},
                             isolated_subnet="10.8.4.0/24", isolated_allow=["10.8.6.7"], has_vpn_client=True)
         self.assertEqual(lines(rules, ("*", ":", "COMMIT")), [
-            "*filter", ":KIWI_GROUPS_IN - [0:0]", ":KIWI_GROUPS_FWD - [0:0]", "COMMIT",
-            "*nat", ":KIWI_GROUPS_NAT - [0:0]", "COMMIT"])
-        filt, nat = rules.split("*nat\n")
-        self.assertNotIn("KIWI_GROUPS_NAT", filt)
-        self.assertEqual(lines(nat, "-A "), [f"-A KIWI_GROUPS_NAT -s 10.8.{i}.0/24 -o eth0 -j MASQUERADE"
-                                             for i in (2, 3, 4)])
+            "*filter", ":KIWI_GROUPS_IN - [0:0]", ":KIWI_GROUPS_FWD - [0:0]", "COMMIT"])      # one table, one commit
 
         def forward(i):
             src = f"-s 10.8.{i}.0/24"
             return [s[len("-A KIWI_GROUPS_FWD "):].replace(src + " ", "")
-                    for s in lines(filt, "-A KIWI_GROUPS_FWD ") if src in s]
+                    for s in lines(rules, "-A KIWI_GROUPS_FWD ") if src in s]
 
         master = ["-d 10.8.0.1 -j ACCEPT"]
         alone = master + [f"-p icmp --icmp-type echo-{kind} -d {MESH} -j DROP" for kind in ("request", "reply")]
@@ -111,7 +116,6 @@ class AccessRules(unittest.TestCase):
                     "iptables -A FORWARD -j KIWI_GROUPS_FWD\n"
                     "iptables-restore --noflush <<'END'\n" + self.groups(groups={"normal": group(2)}) + "END\n"
                     "iptables -C FORWARD -j KIWI_GROUPS_FWD\n"
-                    "iptables -t nat -C KIWI_GROUPS_NAT -s 10.8.2.0/24 -o eth0 -j MASQUERADE\n"
                     "iptables -S KIWI_GROUPS_FWD | grep -q 10.8.1.0 && exit 1\ntrue")
 
     def test_named_ports_and_addresses(self):
@@ -135,25 +139,20 @@ class AccessRules(unittest.TestCase):
 
     def test_group_hooks_and_admin_fallback(self):
         start = self.start(admin_from_mesh=False, exposed={"names": {"web.example.org": NODE}})
-        self.ordered(start, f"-A FORWARD -s {MESH} -d {STACK} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-                     f"-A FORWARD -s {MESH} -d {STACK} -j DROP", "groups=/etc/wireguard/groups.rules", 'load_groups() { restore < "$groups"; }',
-                     "if ! load_groups", "for c in KIWI_GROUPS_IN KIWI_GROUPS_FWD; do iptables -N",
-                     "iptables -t nat -N KIWI_GROUPS_NAT", "iptables -t nat $rule", "iptables $rule",
+        self.ordered(start, f"-A POSTROUTING -s {MESH} -o eth0 -j MASQUERADE", f"-A POSTROUTING -s {STACK} -o wg0 -j MASQUERADE",
+                     f"-A FORWARD -s {MESH} -d {STACK} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+                     f"-A FORWARD -s {MESH} -d {STACK} -j DROP",
                      "-A INPUT -i wg0 -j KIWI_GROUPS_IN", "-A FORWARD -j KIWI_GROUPS_FWD",
-                     "-t nat -A POSTROUTING -j KIWI_GROUPS_NAT", 'kill "$(cat /run/kiwi-groups.pid)"',
-                     'have=$(sha256sum < "$groups")', "while sleep 5", 'now=$(sha256sum < "$groups"', '[ "$now" = "$have" ] && continue', "if load_groups; then have=$now", "echo $! > /run/kiwi-groups.pid",
                      f"-i wg0 -s {NODE} -p tcp --dport 80 -j ACCEPT",
                      *[f"-A INPUT -i wg0 -p tcp --dport {p} -j DROP" for p in (80, 443, 8081)],
-                     "-A POSTROUTING -s 10.8.0.0/24 -o eth0 -j MASQUERADE",
                      "-A INPUT -p udp -m udp --dport 51820 -j ACCEPT", "-A INPUT -p tcp -m tcp --dport 80 -j ACCEPT",
-                     "-A FORWARD -i wg0 -j ACCEPT", "-A FORWARD -o wg0 -j ACCEPT",
-                     f"-A POSTROUTING -s {STACK} -o wg0 -j MASQUERADE", f"ip route replace {MESH} dev wg0")
+                     "-A FORWARD -i wg0 -j ACCEPT", "-A FORWARD -o wg0 -j ACCEPT", "\nRULES\n",
+                     f"ip route replace {MESH} dev wg0", "load_groups", "while sleep 5", "locked change load_groups")
         self.assertNotIn("-A INPUT -i wg0 -p tcp", self.start(admin_from_mesh=True))
         rules = self.groups(groups={"quiet": group(1, reach=[], internet=False)})
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END\n" +
-                    "\n".join(lines(start, "iptables ")) + "\niptables -S FORWARD 3 | grep -q KIWI_GROUPS_FWD\n"
-                    "iptables -S INPUT 1 | grep -q KIWI_GROUPS_IN\n"
-                    "iptables -t nat -S POSTROUTING 1 | grep -q KIWI_GROUPS_NAT")
+                    "\n".join(lines(start, "iptables ")) + "\niptables -S FORWARD 1 | grep -q KIWI_CUT\niptables -S INPUT 1 | grep -q KIWI_CUT\n"
+                    "iptables -S FORWARD 4 | grep -q KIWI_GROUPS_FWD\niptables -S INPUT 4 | grep -q KIWI_GROUPS_IN")
 
     def test_admin_and_boot_sources(self):
         start = self.start(dns_records=RECORDS + [(MASTER, "control.home")], unlock_tunnels=[61005],
@@ -161,26 +160,27 @@ class AccessRules(unittest.TestCase):
         self.assertIn("-A INPUT -i wg0 -p tcp --dport 8181 -j DROP", start)
         small = self.start(mesh_subnet="10.8.0.0/24", unlock_tunnels=[61005])
         self.assertNotIn("KIWI_BOOT", small)
-        self.assertNotIn("-p $proto ! --dport 53", small)
+        self.assertNotIn(" ! --dport 53", small)
         external = self.start(module_config={"dns": dict(network_mode="bridge", web_port=8181)})
         self.assertNotIn("--dport 8181 ", external)
-        self.assertIn("for proto in udp tcp; do iptables -I INPUT 1 -i wg0 -d 10.8.254.53 -p $proto ! --dport 53 -j REJECT", start)
+        for proto in ("udp", "tcp"):
+            self.assertIn(f"iptables -A INPUT -i wg0 -d 10.8.254.53 -p {proto} ! --dport 53 -j REJECT\n", start)
         phones = self.start(phones_subnet="10.9.0.0/16", phones_ip="10.9.0.1")
-        self.ordered(phones, "for proto in udp tcp; do", "PREROUTING ! -i wg0 -p $proto --dport 53",
-                     "OUTPUT -d 127.0.0.0/8 -p $proto --dport 53")
+        self.ordered(phones, *[x for proto in ("udp", "tcp") for x in (f"PREROUTING ! -i wg0 -p {proto} --dport 53",
+                                                                    f"OUTPUT -d 127.0.0.0/8 -p {proto} --dport 53")])
         self.assertFalse([x for x in lines(start, "iptables ") if x.endswith("-j KIWI_BOOT")])
 
     def test_boot_and_ticket_scope(self):
         start = self.start(home_key="enabled", other_master=dict(address="10.8.0.2"), admin_from_mesh=True,
                            unlock_tunnels=list(range(61001, 61017)))
         for iface, port, match in (("wg0", 51826, ""), ("wg-masters", 51827, "-m conntrack --ctstate DNAT ")):
-            head = f"iptables -I INPUT 1 -i {iface} -s {MESH} -p tcp --dport {port}"
-            self.ordered(start, f"iptables -I INPUT 1 -p tcp --dport {port} -j DROP",
-                         f"{head} ! --syn {match}-j ACCEPT", f"{head} --syn {match}-m hashlimit "
-                         "--hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT")
-        self.ordered(start, "iptables -t nat -N KIWI_BOOT", "-s 10.8.0.0/24 -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT",
-                     "-I FORWARD 1 -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT",
-                     "-I FORWARD 2 -i wg0 -d 10.8.240.0/20 -j REJECT --reject-with icmp-port-unreachable")
+            head = f"iptables -A INPUT -i {iface} -s {MESH} -p tcp --dport {port}"
+            self.ordered(start, f"{head} --syn {match}-m hashlimit "
+                         "--hashlimit-upto 60/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_home -j ACCEPT",
+                         f"{head} ! --syn {match}-j ACCEPT", f"iptables -A INPUT -p tcp --dport {port} -j DROP")
+        self.ordered(start, "-s 10.8.0.0/24 -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT",
+                     "-A FORWARD -i wg0 -d 10.8.240.0/20 -p tcp -j REJECT",
+                     "-A FORWARD -i wg0 -d 10.8.240.0/20 -j REJECT --reject-with icmp-port-unreachable")
         for batch in (range(61001, 61016), [61016]):
             ports = ",".join(map(str, batch))
             self.ordered(start, f"-o eth0 -d 172.20.0.1 -p tcp -m multiport --dports {ports} "
@@ -193,13 +193,14 @@ class AccessRules(unittest.TestCase):
         # A custom image can have nft commands alongside a legacy default. Our image has already tried the kernel.
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
-            for name in ("cat", "flock", "sha256sum"):
+            for name in ("cat", "flock", "sha256sum", "awk", "grep", "date", "mv", "cp", "chmod", "rm", "sort", "bash"):
                 (path / name).symlink_to(shutil.which(name))
             for name in ("ip", "sleep", "wg-quick", "iptables", "iptables-restore", "iptables-nft", "iptables-nft-restore", "kiwi-iptables"):
-                (path / name).write_text('#!/bin/sh\necho "${0##*/} $*" >> calls\ncase ${0##*/} in wg-quick|sleep) exit 1 ;; esac\n')
+                (path / name).write_text('#!/bin/sh\necho "${0##*/} $*" >> calls\ncase "${0##*/} $*" in wg-quick*|sleep*|"ip rule del"*) exit 1 ;; esac\n')
                 (path / name).chmod(0o755)
             (path / "wg0.conf").write_text("[Interface]\n")
-            (path / "groups.rules").write_text("*filter\nCOMMIT\n")
+            (path / "groups.rules").write_text("# groups:\n*filter\nCOMMIT\n")
+            (path / "start.sh").write_text("echo start.sh $* >> calls\n")
 
             def run(script):
                 (path / "calls").write_text("")
@@ -207,9 +208,9 @@ class AccessRules(unittest.TestCase):
                 subprocess.run(["/bin/bash", "-c", script], cwd=d, env={"PATH": d}, timeout=5)
                 return (path / "calls").read_text().splitlines()
 
-            self.assertEqual(run(self.render("vpn-server/run.sh")), ["kiwi-iptables ", "wg-quick up ./wg0.conf"])
+            self.assertEqual(run(self.render("vpn-server/run.sh")), ["kiwi-iptables ", "start.sh closed", "wg-quick up ./wg0.conf"])
             for command, restore in (("iptables", "iptables-restore -w 5 --noflush"), ("iptables-nft", "iptables-nft-restore --noflush")):
-                calls = [x for x in run(self.start()) if x.startswith("iptables")]
+                calls = [x for x in run(self.render("vpn-server/start.sh")) if x.startswith("iptables")]
                 self.assertIn(restore, calls)
                 self.assertTrue(all(x == restore or x.startswith(command + " ") for x in calls))
                 (path / "kiwi-iptables").unlink(missing_ok=True)
@@ -241,17 +242,16 @@ class AccessRules(unittest.TestCase):
         start = self.start(has_vpn_client=True, has_xmpp=True, public_names=["chat.example.org"],
                            module_config={"xmpp": dict(xmpp_domain="example.org")},
                            unlock_relay={"7500": NODE + ":7501"}, local_rings={"home": 7502})
-        self.ordered(start, "-N KIWI_RELAY", "--dport 7500 -j DNAT --to-destination 10.8.0.9:7501",
-                     "-o wg0 -d 10.8.0.9 -p tcp --dport 7501 -j SNAT --to-source 10.8.0.1",
+        self.ordered(start, "--dport 7500 -j DNAT --to-destination 10.8.0.9:7501",
+                     "-o wg0 -d 10.8.0.9 -p tcp --dport 7501 -j SNAT --to-source 10.8.0.1", "--dport 7500 -j CONNMARK --set-mark 65",
                      "--dport 7501 -m conntrack --ctstate NEW -j KIWI_RELAY",
-                     "--dport 7501 -m conntrack --ctstate NEW -j DROP", "--dport 7500 -j CONNMARK --set-mark 65",
+                     "--dport 7501 -m conntrack --ctstate NEW -j DROP",
                      "--dport 7502 -m conntrack --ctstate NEW -j KIWI_RELAY",
                      "--dport 7502 -m conntrack --ctstate NEW -j DROP",
-                     "-i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark",
-                     "/^Name:/", 'split(a, o, ".") != 4', "--hashlimit-mode srcip --hashlimit-name kiwi_relay", "while sleep 30; do relay_gate; done",
-                     "echo $! > /run/kiwi-relay.pid", "-A FORWARD -o wg0 -j ACCEPT",
-                     "ip route del default", "ip route add default via 172.20.0.3",
-                     "ip rule add fwmark 65 table novpn", "ip route add default via 172.20.0.1 dev eth0 table novpn")
+                     "-i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark", "-A FORWARD -o wg0 -j ACCEPT",
+                     "/^Name:/", 'split(a, o, ".") != 4', "--hashlimit-mode srcip --hashlimit-name kiwi_relay",
+                     "ip route replace default via 172.20.0.1 dev eth0 table 201", "ip rule add pref 110 fwmark 65 table 201",
+                     "ip route replace default via 172.20.0.3", "while sleep 5", "|| relay_gate")
         prefix = "iptables -t mangle -A OUTPUT -p "
         self.assertEqual(lines(start, prefix), [
             prefix + f"{proto} --sport {port}{dest} -j MARK --set-mark 65"
@@ -263,32 +263,41 @@ class AccessRules(unittest.TestCase):
         self.kernel("\n".join(s for s in lines(start, "iptables ") if "KIWI_RELAY" in s
                               or "750" in s or "CONNMARK" in s or s.startswith(prefix)))
 
+    def test_docker_web_ports_are_only_for_the_bridge_and_reply_through_it(self):
+        for names in (dict(public_names=["chat.example.org"]), dict(exposed={"names": {"box.example.org": NODE}})):
+            start = self.start(runtime="docker", has_vpn_client=True, **names)
+            for port in (10080, 10443):
+                self.ordered(start, f"-A INPUT ! -i eth0 -p tcp --dport {port} -j DROP", "-A INPUT -i wg0 -j KIWI_GROUPS_IN")
+                self.assertIn(f"-A OUTPUT -p tcp --sport {port} ! -d {MESH} -j MARK --set-mark 65", start)
+            self.kernel("\n".join(s for s in lines(start, "iptables ") if "10080" in s or "10443" in s))
+        for start in (self.start(runtime="docker", has_vpn_client=True), self.start(public_names=["chat.example.org"])):
+            self.assertNotRegex(start, "10080|10443")
+
     def test_federation_entry_and_exit(self):
         partner = {"endpoint": "198.51.100.9", "public_key": "KEY", "mesh": "10.10.0.0/16",
                    "from": [], "share": ["notes", "box:22"], "internet": True}
         start = self.start(federation={"away": partner})
-        self.ordered(start, "ip link del wg-fed", "ip link add wg-fed", "ip link set wg-fed mtu 1380 up", "-N KIWI_FED ", "-I FORWARD 1 -i wg-fed -j KIWI_FED",
+        self.ordered(start, "-A FORWARD -i wg-fed -j KIWI_FED",
                      "-A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-                     "-I INPUT 1 -i wg-fed -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-                     "-I INPUT 2 -i wg-fed -p udp --dport 53 -j ACCEPT",
-                     "-I INPUT 3 -i wg-fed -p tcp --dport 53 -j ACCEPT",
-                     "-I INPUT 4 -i wg-fed -p tcp --dport 51824 -j ACCEPT", "-I INPUT 5 -i wg-fed -j DROP",
-                     "-I INPUT 1 -i wg0 -p tcp --dport 51824 -j DROP",
-                     "ip route replace 10.10.0.0/16 dev wg-fed",
                      *[f"-A KIWI_FED -s 10.10.0.0/16 -d {NODE} -p tcp --dport {p} -j ACCEPT" for p in (443, 22)],
-                     "-N KIWI_FED_OUT ", "-A KIWI_FED_OUT -j ACCEPT", "-A KIWI_FED -s 10.10.0.0/16 -j KIWI_FED_OUT",
-                     "-A KIWI_FED -j DROP")
+                     "-A KIWI_FED_OUT -j ACCEPT", "-A KIWI_FED -s 10.10.0.0/16 -j KIWI_FED_OUT", "-A KIWI_FED -j DROP")
+        self.ordered(start, "-A INPUT -i wg0 -p tcp --dport 51824 -j DROP",
+                     "-A INPUT -i wg-fed -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+                     "-A INPUT -i wg-fed -p udp --dport 53 -j ACCEPT",
+                     "-A INPUT -i wg-fed -p tcp --dport 53 -j ACCEPT",
+                     "-A INPUT -i wg-fed -p tcp --dport 51824 -j ACCEPT", "-A INPUT -i wg-fed -j DROP")
+        self.ordered(start, "ip link del wg-fed", "ip link add wg-fed", "ip link set wg-fed mtu 1380 up", "ip route replace 10.10.0.0/16 dev wg-fed")
         self.assertEqual(lines(start, "iptables -A KIWI_FED_OUT "), [
             f"iptables -A KIWI_FED_OUT -d {net} -j RETURN" for net in PRIVATE + ["127.0.0.0/8", "224.0.0.0/3"]]
             + ["iptables -A KIWI_FED_OUT -j ACCEPT"])
         exit_script = self.start(federation={"away": dict(partner, internet=False, exit=True)})
-        self.ordered(exit_script, "while ip rule del iif wg0 table 202", "ip rule add iif wg0 table 202",
-                     "ip route add default dev wg-fed table 202", "echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter",
-                     f"ip route add throw {STACK} table 202", "-t nat -N KIWI_FED_SNAT",
-                     "-d 10.10.0.0/16 -j RETURN", "-j SNAT --to-source 10.8.0.1",
-                     "-o wg-fed -j KIWI_FED_SNAT", f"-i wg0 -o eth0 ! -d {STACK} -j DROP")
+        self.ordered(exit_script, f"-i wg0 -o eth0 ! -d {STACK} -j DROP", "-t nat -A KIWI_FED_SNAT -d 10.10.0.0/16 -j RETURN",
+                     "KIWI_FED_SNAT -j SNAT --to-source 10.8.0.1", "-o wg-fed -j KIWI_FED_SNAT")
+        self.ordered(exit_script, f"ip route replace throw {STACK} table 202",
+                     "ip route replace default dev wg-fed table 202", "ip rule add pref 111 iif wg0 table 202")
+        self.assertIn("echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter", exit_script)
         for script in (start, exit_script):
-            self.kernel("\n".join(lines(script.split("ip link set wg-fed")[1], "iptables ")) +
+            self.kernel("\n".join(lines(function(script, "fed_rules"), "iptables ")) +
                         "\niptables -S KIWI_FED 1 | grep -q ESTABLISHED")
 
         isolated = self.start(federation={"away": dict(partner, internet=False, exit=["isolated"])},
@@ -306,11 +315,11 @@ class AccessRules(unittest.TestCase):
                 start = self.start(federation={"away": link}, translated=translated, other_master=other,
                                    groups={"family": group(5)}, has_vpn_client=client)
                 commands = lines(start, "iptables ")
-                jump = commands.index("iptables -I FORWARD 1 -i wg-fed -j KIWI_FED")
-                self.assertLess(jump, commands.index("iptables -I INPUT 5 -i wg-fed -j DROP"))
+                jump = commands.index("iptables -A FORWARD -i wg-fed -j KIWI_FED")
+                self.assertLess(jump, commands.index("iptables -A INPUT -i wg-fed -j DROP"))
                 self.assertLess(jump, commands.index("iptables -A KIWI_FED -j DROP"))
-                if other:
-                    self.assertLess(jump, commands.index("iptables -A KIWI_MASTERS ! -d " + MESH + " -j DROP"))
+                if other:       # the link to the other master first: nothing of a linked network goes into it
+                    self.assertLess(commands.index("iptables -A FORWARD -o wg-masters -j KIWI_MASTERS"), jump)
                 fed = lines(start, "iptables -A KIWI_FED ")
                 self.assertEqual(fed[-1], "iptables -A KIWI_FED -j DROP")
                 self.assertEqual(fed.count(fed[-1]), 1)
@@ -340,27 +349,25 @@ class AccessRules(unittest.TestCase):
         self.assertIn("-s 10.8.2.0/24 -d 10.8.0.8 -p tcp --dport 443 -j ACCEPT", rules)
         self.assertIn("-s 10.8.1.0/24 -d 10.8.0.9 -p tcp --dport 443 -j ACCEPT", rules)
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END\n" +
-                    "\n".join(lines(start.split("ip link set wg-fed")[1], "iptables ")))
+                    "\n".join(lines(function(start, "fed_rules"), "iptables ")))
 
     def test_translated_link_marks(self):
         p = {"endpoint": "198.51.100.9", "public_key": "KEY", "mesh": MESH,
              "seen_as": dict(mesh="10.208.0.0/16", link="10.8.255.254"), "as": "10.8.255.1"}
         start = self.start(federation={"away": p}, translated=True)
-        self.ordered(start, "-i wg0 -p udp --dport 5353 -j DROP", "-i wg0 -p tcp --dport 5353 -j DROP",
-                     "ip route add default dev wg-fed table 301", "ip rule add pref 90 fwmark 301 table 301",
-                     "ip rule add pref 100 lookup local && ip rule del pref 0 lookup local",
-                     "echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter",
-                     "for hook in PREROUTING OUTPUT", "-A $hook -d 10.208.0.0/16 -j CONNMARK --set-mark 301",
-                     f"-A $hook -d 10.208.0.0/16 -j NETMAP --to {MESH}",
+        self.ordered(start, "-i wg0 -p tcp --dport 5353 -j DROP", "-i wg0 -p udp --dport 5353 -j DROP",
+                     *[x for hook in ("PREROUTING", "OUTPUT") for x in (f"-t mangle -A {hook} -d 10.208.0.0/16 -j CONNMARK --set-mark 301",
+                                                                       f"-t nat -A {hook} -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to {MESH}")],
                      f"-i wg-fed -s {MESH} -m conntrack --ctstate NEW -j CONNMARK --set-mark 301",
                      "-A PREROUTING ! -i wg-fed -m connmark --mark 301 -j MARK --set-mark 301",
                      "-A OUTPUT -m connmark --mark 301 -j MARK --set-mark 301",
-                     "-o wg0 -m connmark --mark 301 -j SNAT --to-source 10.8.255.1")
+                     "-o wg0 -m connmark --mark 301 -j SNAT --to-source 10.8.255.1",
+                     "ip route replace default dev wg-fed table 301", "ip rule add pref 90 fwmark 301 table 301",
+                     "ip rule add pref 100 lookup local", "ip rule del pref 0 lookup local",
+                     "echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter")
         rules = self.groups(federation={"away": p}, groups={"default": group(1)})
         self.assertIn(f"-s 10.8.1.0/24 -o wg-fed -d {MESH} -m connmark ! --mark 301 -j DROP", rules)
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END\n" +
-                    "for hook in PREROUTING OUTPUT; do\n" +
-                    "\n".join(lines(start, "iptables -t mangle -A $hook")) + "\ndone\n" +
                     "\n".join(lines(start, ("iptables -t mangle -A PREROUTING", "iptables -t mangle -A OUTPUT"))))
 
     def test_a_group_inside_another_keeps_its_translated_link(self):
@@ -384,23 +391,20 @@ class AccessRules(unittest.TestCase):
             "-i wg-masters ! -o wg0 -j DROP", "-o wg-masters ! -i wg0 -j DROP",
             f"! -s {MESH} -j DROP", f"! -d {MESH} -j DROP", "-d 10.8.240.0/20 -j DROP",
             "-o wg-masters -d 10.8.0.2 -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT")])
-        self.ordered(start, 'for way in "-o wg-masters" "-i wg-masters"', "while iptables -D FORWARD $way -j KIWI_MASTERS", "-I FORWARD 1 $way -j KIWI_MASTERS",
-                     f"-A POSTROUTING -s {STACK} -o wg-masters -j MASQUERADE",
-                     *[f"-A PREROUTING -i eth0 -s {net} -j DROP" for net in (MESH, "10.9.0.0/16")],
-                     "-I INPUT 1 -p tcp --dport 51825 -j DROP",
-                     "-I INPUT 1 -i wg-masters -s 10.8.0.2 -d 10.8.0.1 -p tcp --dport 51825 -j ACCEPT",
-                     "-i wg-masters -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark $link_mark",
-                     *[f"-i wg0 -d {net} -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark $wg0_mark"
+        self.ordered(start, *[f"-A {hook} -i eth0 -s {net} -j DROP" for net in (MESH, "10.9.0.0/16") for hook in ("INPUT", "FORWARD")])
+        self.ordered(start, *[f"iptables -A FORWARD {way} wg-masters -j KIWI_MASTERS" for way in ("-i", "-o")],
+                     "-A INPUT -i wg-masters -s 10.8.0.2 -d 10.8.0.1 -p tcp --dport 51825 -j ACCEPT",
+                     "-i wg-masters -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark 0xc10000/0xff0000",
+                     *[f"-i wg0 -d {net} -m conntrack --ctdir ORIGINAL -j CONNMARK --set-xmark 0xc20000/0xff0000"
                        for net in (MESH, "10.9.0.0/16")],
-                     "for hook in PREROUTING OUTPUT",
-                     *[f"-A $hook -m conntrack --ctdir REPLY -m connmark --mark ${m} -j MARK --set-xmark ${m}"
-                       for m in ("link_mark", "wg0_mark")],
-                     "-A OUTPUT -d 10.8.0.2 -p tcp --dport 51825 -j MARK --set-xmark $link_mark",
-                     "ip rule add pref 80 fwmark $link_mark table 203", "ip rule add pref 81 fwmark $wg0_mark table 204",
-                     f"ip route replace {MESH} dev wg0 table 204", "if iptables -C KIWI_MASTERS -o wg-masters ! -i wg0 -j DROP",
-                     "&& iptables -C FORWARD -o wg-masters", "&& iptables -C FORWARD -i wg-masters", "bash /etc/wireguard/masters.sh")
-        block = start[start.index("for way in -i -o;"):start.index("while ip rule del pref 80")]
-        self.kernel(block + "\niptables -S INPUT 1 | grep -q ACCEPT\niptables -S INPUT 2 | grep -q DROP")
+                     *[f"-A {hook} -m conntrack --ctdir REPLY -m connmark --mark {m} -j MARK --set-xmark {m}"
+                       for hook in ("PREROUTING", "OUTPUT") for m in ("0xc10000/0xff0000", "0xc20000/0xff0000")],
+                     "-A OUTPUT -d 10.8.0.2 -p tcp --dport 51825 -j MARK --set-xmark 0xc10000/0xff0000",
+                     "-A INPUT -p tcp --dport 51825 -j DROP",
+                     "ip rule add pref 80 fwmark 0xc10000/0xff0000 table 203", "ip rule add pref 81 fwmark 0xc20000/0xff0000 table 204",
+                     f"ip route replace {MESH} dev wg0 table 204", "bash /etc/wireguard/masters.sh")
+        self.kernel("\n".join(lines(function(start, "masters_rules"), "iptables ")) +
+                    "\niptables -S INPUT 1 | grep -q ACCEPT\niptables -S INPUT 2 | grep -q DROP")
 
     def test_client_forwarding(self):
         def client(**kw):
@@ -449,7 +453,7 @@ class AccessRules(unittest.TestCase):
                           mesh_subnets=[MESH, "10.9.0.0/16"])
         self.assertEqual(lines(two, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
             f"{source} -d {MASTER} -j RETURN", f"{source} -d {MASTER.replace('10.8.', '10.9.', 1)} -j RETURN", f"{source} -j DROP")])
-        self.assertEqual(lines(two, 'iptables -I FORWARD -i "$PUB_IFACE" -d')[1:3], [
+        self.assertEqual([x for x in lines(two, 'iptables -I FORWARD') if x.endswith('-j KIWI_GW_LAN')][:2], [
             'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
             'iptables -I FORWARD -i "$PUB_IFACE" -d 10.9.0.0/16 -j KIWI_GW_LAN'])
         default = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[])
@@ -461,7 +465,7 @@ class AccessRules(unittest.TestCase):
             self.ordered(gw, "endpoints_del() {", "iptables -D $r", "--comment kiwi-gw-endpoint",
                          'ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port"',
                          'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port"',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', "endpoints_add",
+                         'guard "$(endpoints)"', "endpoints_add",
                          "if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then")
             cleanup = gw.split("rules_del() {")[1].split("\n}")[0]
             self.assertIn("iptables -D $r", cleanup.split("done <")[0])
@@ -469,13 +473,17 @@ class AccessRules(unittest.TestCase):
                          "iptables -F KIWI_GW_LAN", "iptables -X KIWI_GW_LAN",
                          'iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
+                         'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
                          'iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN',
                          'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW '
-                         '-m conntrack ! --ctstate DNAT -j DROP')
+                         'endpoints_add || exit 1')
+            self.ordered(gw, "hook forward priority -10", "ct state new ct status & dnat == 0 drop",
+                         "udp dport $port return", "echo 'drop'")
+            self.ordered(gw, "echo '*mangle'", "-I FORWARD 1 -j KIWI_GW_GUARD",
+                         "--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", "--dport $port -j RETURN", "-j DROP")
             self.assertEqual(lines(gw, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
-                f"{source} -d {NODE} -p tcp --dport 443 -j RETURN", f"{source} -d {NODE} -p udp --dport 53 -j RETURN",
+                f"{source} -m conntrack --ctorigdst {NODE} -p tcp --dport 443 -j RETURN",
+                f"{source} -m conntrack --ctorigdst {NODE} -p udp --dport 53 -j RETURN",
                 f"{source} -d {MASTER} -j RETURN", f"{source} -j DROP", "192.168.4.0/24 -j RETURN")])
             if via == "vpn-client":
                 self.ordered(gw, "iptables -t nat -N KIWI_GW_NAT", '-A KIWI_GW_NAT -s "$DOCKER_SUBNET" -j RETURN',
@@ -491,14 +499,17 @@ class AccessRules(unittest.TestCase):
                 if " -I " in cmd and "KIWI_GW_LAN" not in cmd:
                     self.assertIn(cmd.replace(" -I ", " -D "), cleanup)
             self.ordered(cleanup, "-t nat -F KIWI_GW_NAT", "-t nat -X KIWI_GW_NAT")
-            remove = cleanup.split("endpoints_del")[1].split("ip route flush")[0]
-            self.kernel("bash -ec " + shlex.quote("\n".join(variables + commands) + """
-iptables -S FORWARD 3 | grep -q KIWI_GW_LAN
+            remove = cleanup.replace("endpoints_del", ":").split("ip route flush")[0]
+            guard = gw[gw.index("guard() {"):gw.index("\n}", gw.index("guard() {")) + 2]
+            self.kernel("bash -ec " + shlex.quote("\n".join(variables + ['BRIDGE=br0', guard] + commands) + """
+guard "192.0.2.2 51820"
+iptables -S FORWARD 1 | grep -q KIWI_GW_LAN
 iptables -S KIWI_GW_LAN 4 | grep -q DROP
 remove() {
 """ + remove + """
 }
 remove
+""" + self.renderer.ms.get("gateway").derived["guard_remove"] + """
 for table in filter nat mangle; do
     if iptables -t "$table" -S | grep -Eq '^-(A|N) '; then exit 1; fi
 done
@@ -613,7 +624,8 @@ iptables -t mangle -S KIWI_HOME 3 | grep -q DROP
         self.assertNotIn("listen 8043;", via)
         block = hidden.split("server_name chat.onion;")[1]
         self.assertEqual(self.acl(block.split("location /admin")[0]), [])
-        self.assertEqual(self.acl(block), ["deny 10.8.3.0/24", "deny 10.9.3.0/24", "deny all", "allow all"])
+        self.ordered(block, "location /admin {", "return 403", "location /feed {", "allow all;")
+        self.assertEqual(self.acl(block), ["allow all"])
         self.assertIn("listen 8044 ssl;", hidden)
         self.ordered(block, "listen 8043 default_server;", "listen 8044 ssl default_server;", "server_name _;", "return 444;")
 

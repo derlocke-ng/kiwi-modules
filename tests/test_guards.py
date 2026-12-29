@@ -105,8 +105,17 @@ class Guards(unittest.TestCase):
         self.assertFalse(told("apple pie", "a"))
         self.assertFalse(told("", "a", ""))
 
+    def test_dollars_in_a_secret_stay_in_the_private_environment_file(self):
+        token = "$argon2id$v=19$m=65536,t=3,p=4$two$$dollars"
+        _, bundle = self.machine("vault", settings={"admin_token": token})
+        for rel, text in self.readable(bundle):
+            self.assertNotIn(token, text, rel)
+        text, mode = bundle.files["kiwi/env/kn-vault.env"]
+        self.assertEqual(mode, 0o600)
+        self.assertIn("ADMIN_TOKEN=" + token, text.splitlines())
+
     def test_paperless_keeps_its_login_out_of_the_unit(self):
-        for sec in ("abc1234", "x'y\"z12345"):
+        for sec in ("a$b", "abc1234", "x'y\"z12345"):
             m, bundle = self.machine("paperless", settings={"accounts_client": "paperless", "accounts_secret": sec,
                                                             "accounts_issuer": "https://id.sh3.home/oauth2/openid/paperless"})
             unit = next(t for n, t in bundle.quadlets.items() if "paperless" in n and "PAPERLESS_APPS" in t)

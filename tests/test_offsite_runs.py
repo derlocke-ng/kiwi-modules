@@ -270,6 +270,65 @@ class OffsiteRuns(unittest.TestCase):
             os.remove(p)
         return here
 
+    def test_review_empty_store(self):
+        self.store("sh3.home", ["a"])
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.data + "/sh3.home")
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertEqual(self.held("sh3.home"), ["a"])
+
+    def test_review_remote_data(self):
+        self.store("sh3.home", ["a"])
+        self.assertEqual(self.copy(), 0, self.said)
+        shutil.rmtree(self.there + "/sh3.home/data")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-a"))
+        self.fake_file("rt", RCLONE.replace('elif cmd == "size":', '''elif cmd == "size" and words[0].endswith("/data"):
+    print('{"bytes":0}'); sys.exit(1)
+elif cmd == "size":'''))
+        self.assertEqual(self.copy(), 1, self.said)
+
+    def test_review_offsite_marks(self):
+        self.store("sh3.home", list("abcde"))
+        for mark in ("offsite-last", "offsite-shrunk"):
+            with self.subTest(mark=mark):
+                path = self.dir + "/" + mark
+                with open(path, "w") as f:
+                    f.write("old\n")
+                self.command("sync", '[[ $1 != */%s.new ]]' % mark)
+                self.assertEqual(self.copy(), 1, self.said)
+                with open(path) as f:
+                    self.assertEqual(f.read(), "old\n")
+                self.assertEqual(self.state()["result"], "failed")
+                self.command("sync", "exit 0")
+                if mark == "offsite-last":
+                    self.assertEqual(self.copy(), 0, self.said)
+                    self.store("sh3.home", ["a"])
+
+    def test_review_sftp(self):
+        self.command("ssh-keyscan", """
+            flock -n "$FAKE/../docker/kn-backup-server/offsite.lock" true && exit 1
+            [[ ${!#} == 2001:db8::1 ]] || exit 1
+            if [[ $2 == 22 ]]; then echo "2001:db8::1 key"; else echo "[2001:db8::1]:$2 key"; fi
+        """)
+        for port in ("", ":23"):
+            with open(self.dir + "/offsite.env", "w") as f:
+                f.write("OFFSITE_URL='sftp://me@[2001:db8::1]%s/kiwi'\nOFFSITE_USER=u\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n" % port)
+            self.assertEqual(self.copy("list"), 0, self.said)
+        with open(self.dir + "/offsite-known_hosts") as f:
+            self.assertEqual(f.read().splitlines(), ["2001:db8::1 key", "[2001:db8::1]:23 key"])
+
+    def test_review_offsite_stop(self):
+        with open(self.script) as f:
+            script = f.read()
+        with open(self.script, "w") as f:
+            f.write(script.replace("ready=yes", "ready=yes; kill -TERM $$"))
+        self.assertEqual(self.copy(), 143, self.said)
+        self.assertFalse(glob.glob(self.tmp + "/run.*"))
+        self.assertEqual(self.state()["result"], "failed")
+        self.assertFalse(os.path.exists(self.fake + "/log"))
+
     def test_what_was_pruned_here_stays_there_for_a_month(self):
         today = datetime.datetime.now(datetime.timezone.utc).date()
         self.store("sh3.home", list("abcdefgh"))
@@ -890,7 +949,8 @@ class OffsiteRuns(unittest.TestCase):
         with open(self.fake + "/log") as f:
             log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy ")) and not ln.startswith(("sync offsite-listed.", "sync offsite-state."))]
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
-        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3, log)
+        done = [["sync", "offsite-last.new"], ["sync", "kn-backup-server"]]
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["copy", "/data"]] * 3 + done, log)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))
