@@ -67,7 +67,7 @@ logins:
 nginx:
   server_name: "{{ id_host }}"
   # its name on the VPN stays, and sends the browser on to the name it was given
-  alias: "{{ 'id.' ~ hostname if accounts_hostname else '' }}"
+  alias: "{{ 'id.' ~ hostname if id_host != 'id.' ~ hostname else '' }}"
   site: id
   # never on the Internet and never over Tor: the network's admins and the logins of its computers are in here
   internal: true
