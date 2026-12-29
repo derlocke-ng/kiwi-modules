@@ -311,6 +311,17 @@ class TestBackupOpen(unittest.TestCase):
         p.communicate(timeout=30)
         self.assertEqual((p.returncode, [c for c in self.ran() if c["args"][0] == "run"]), (66, []))
 
+    def test_mount_unit_only(self):
+        with open(self.script) as f:
+            script = f.read().replace("/etc/systemd/system/", self.tmp + "/")
+        with open(self.script, "w") as f:
+            f.write('systemctl() { if [[ $1 == show ]]; then echo "$data"; fi; }\n' + script)
+        open(os.path.join(self.tmp, "store.mount"), "w").close()
+        r = self.open("snapshots")
+        self.assertEqual(r.returncode, 66, r.stderr)
+        self.assertIn((self.data + " (store.mount)").encode(), r.stderr)
+        self.assertFalse(self.ran())
+
     def test_its_image_is_one_of_the_stacks(self):
         """Pulled at the apply and kept by the prune: when a backup is opened, nothing has to answer but this server."""
         found = [f for f in os.listdir(self.out) if os.path.isfile(os.path.join(self.out, f)) and any(

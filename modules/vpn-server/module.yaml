@@ -193,7 +193,7 @@ settings:
     label: Range for phones
     help: "A second master in use: the range at which a phone with the plain WireGuard app reaches the network through this master, which translates it to the VPN subnet. That app can tell two masters apart by range only. kiwi-server fills it in. Empty: none."
     default: ""
-    pattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}'
+    pattern: '([0-9]{1,3}\.){3}[0-9]{1,3}/([0-9]{1,2}|([0-9]{1,3}\.){3}[0-9]{1,3})'
   - key: relay_names
     type: list
     group: Advanced

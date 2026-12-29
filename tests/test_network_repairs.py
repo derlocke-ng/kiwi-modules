@@ -305,6 +305,28 @@ ip6tables() { rules v6 "$@"; }
         self.assertEqual(list(Path(self.tmp).glob("key.*")), [])
         self.assertEqual(list(Path(self.tmp).glob("tmp.*")), [])
 
+    def test_mesh_retries_key_and_reload(self):
+        out = render.TestRender.render(self, "one", dict(render.SH3, node={"modules": ["mesh"]}))
+        run = Path(self.tmp, "run")
+        apply = render.TestRender._run_mesh
+        net = Path(apply(self, out, str(run)))
+        (run / "sys/kiwi-mesh-a").mkdir(parents=True)
+        (net / "kiwi-mesh-a.key").write_text("old")
+        stand = {"ip": 'echo "$*" >> "$T/ip"; [[ "$1 $2" == "link delete" || "$1 $2" == "rule add" ]]',
+                 "networkctl": 'echo "$*" >> "$T/ctl"; [[ $1 != reload || ! -e $T/full ]]'}
+        fail = '[[ ${@: -1} != *.network.* ]] && cp "${@: -2:1}" "${@: -1}"'
+        env = dict(KIWI_MESH_SYS=str(run / "sys"))
+        apply(self, out, str(run), dict(stand, install=fail), code=1, **env)
+        self.assertNotEqual((net / "kiwi-mesh-a.key").read_text(), "old")
+        self.assertNotIn("link delete kiwi-mesh-a", (run / "ip").read_text())
+        (run / "full").touch()
+        apply(self, out, str(run), stand, code=1, **env)
+        self.assertIn("link delete kiwi-mesh-a", (run / "ip").read_text())
+        (run / "full").unlink()
+        for _ in range(2):
+            apply(self, out, str(run), stand, **env)
+        self.assertEqual((run / "ctl").read_text().split().count("reload"), 2)
+
     def test_mesh_retire_b(self):
         data = dict(render.SH3, node={"modules": ["mesh"]})
         out = render.TestRender.render(self, "one", data)

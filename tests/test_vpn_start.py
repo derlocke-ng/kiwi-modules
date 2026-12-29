@@ -776,6 +776,42 @@ exec %s "$@"
             self.assertEqual("ip route replace 10.11.0.0/16 dev wg-fed" in calls, fail != "peer FAR")
         self.assertEqual(self.start(d, fail="link add wg-fed")[0], "open wg-fed")           # (what all of them need)
 
+    def test_retry_only_the_failed_partner(self):
+        far = dict(PARTNER, public_key="FAR", mesh="10.11.0.0/16", dns="10.11.0.1", endpoint="198.51.100.10")
+        for fail in ("route replace 10.10.0.0/16", "peer KEY", "endpoint 198.51.100.9", "route replace throw", "rule add pref 90"):
+            first = self.TRANSLATED["away"] if "pref 90" in fail else dict(PARTNER, exit=["kids"])
+            d = self.folder(federation={"away": first, "far": far})
+            state, calls = self.start(d, fail=fail, pause="""
+                if [ "$1" = 12 ]; then
+                    cp kernel/filter.KIWI_FORWARD before
+                    cp kernel/nat.KIWI_OUTPUT translations
+                    echo retry >> calls
+                    : > fail
+                fi
+                [ "$1" -lt 14 ]""")
+            self.assertEqual(state, "open", self.said)
+            before = (d / "before").read_text()
+            self.assertIn("-i wg-fed -j KIWI_FED", before)
+            if first.get("exit"):
+                self.assertIn("-i wg0 -s 10.8.6.0/24 -o eth0 ! -d 172.20.0.0/24 -j DROP", before)
+                self.assertIn("pref 111 iif wg0 from 10.8.6.0/24 table 202", (d / "policy").read_text())
+            else:
+                self.assertNotIn("NETMAP", (d / "translations").read_text())
+                self.assertIn("NETMAP", (d / "kernel/nat.KIWI_OUTPUT").read_text())
+            good = "ip route replace 10.11.0.0/16 dev wg-fed"
+            self.assertIn(good, calls[:calls.index("retry")])
+            self.assertEqual(calls.count(good), 1)
+            self.assertEqual(calls.count("ip link del wg-fed"), 1)
+            self.assertEqual(sum("peer KEY " in x for x in calls), 2)
+
+    def test_retry_exit_routes(self):
+        for fail in ("rule add pref 110", "route replace default via 172.20.0.3"):
+            d = self.folder(has_vpn_client=True)
+            state, calls = self.start(d, fail=fail, pause='[ "$1" != 12 ] || : > fail; [ "$1" -lt 26 ]')
+            self.assertEqual(state, "open", self.said)
+            self.assertEqual(sum(fail in x for x in calls), 2)
+            self.assertEqual(calls.count("ip route del default via 172.20.0.1"), 1)
+
     def test_no_internet_for_a_linked_network_by_the_wrong_way(self):
         """Without the way through the VPN client its Internet ends as the clients' does; what is shared with it, and the containers' way to the nodes, go on."""
         for fail, refuse, state in (("rule add pref 110", "", "open without=exit,internet"), ("route replace default via 172.20.0.3", "", "open without=internet"),
@@ -839,7 +875,8 @@ exec %s "$@"
         """10.8.0.1/24, as a wg0.conf has it: every command here takes it, so it is no error."""
         for name, taken in (("wg_subnet", True), ("phones_subnet", False)):         # (the phones' range is translated: no host bits there)
             rule = next(v["when"] for v in access.modules.ModuleSet().modules["vpn-server"].meta["validate"] if name in v["when"])
-            for value, wrong in (("10.8.0.1/24", not taken), ("10.8.0.0/24", False), ("10.8.0.0/255.255.255.0", True), ("10.8.0.1", True), ("fd00::/64", True)):
+            for value, wrong in (("10.8.0.1/24", not taken), ("10.8.0.0/24", False), ("10.8.0.0/255.255.255.0", False),
+                                 ("10.8.0.1/255.255.255.0", not taken), ("10.8.0.0/255.0.255.0", True), ("10.8.0.1", True), ("fd00::/64", True)):
                 self.assertEqual(bool(access.modules._jinja().compile_expression(rule)(**{name: value})), wrong, (name, value))
 
     def test_a_group_of_one_address_opens_again(self):

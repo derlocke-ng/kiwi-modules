@@ -5305,7 +5305,7 @@ machine_answers master 22
         os.makedirs(os.path.join(sys, "kiwi-mesh-a"))
         os.makedirs(os.path.join(sys, "kiwi-mesh-b"))
         with open(os.path.join(t, "bin", "ip"), "w") as f:
-            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && echo \"$3\" >> \"%s/deleted\"\nexit 1\n" % t)
+            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && { echo \"$3\" >> \"%s/deleted\"; exit 0; }\nexit 1\n" % t)
         conf_a = os.path.join(out, "kiwi", "mesh", "a.conf")
         was = read(out, "kiwi/mesh/a.conf")
 
@@ -9944,6 +9944,7 @@ class TestAccess(unittest.TestCase):
                 nsenter -t "$client" -n sh -c 'ip link set lo up && for a in %s; do ip addr add $a/16 dev c0; done &&
                     ip link set c0 up && ip route add 172.64.0.0/24 via 10.8.0.1'
                 echo kiwi-netns-ready >&2
+                iptables -N KIWI_CUT  # No peers are cut off in this fixture.
                 %s
                 python3 listen.py ready & listener=$!
                 while [ ! -e ready ]; do sleep 0.05; done
@@ -12570,7 +12571,7 @@ PY
     def test_values_are_checked_as_the_commands_take_them(self):
         """A range is written with its prefix length and without host bits (ip route and ip rule refuse those), reach and the
         switches may be written empty, a list of linked networks is refused with its sentence (the reviews of 27 Dec 2026)."""
-        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.255.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
+        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.0.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
                                  {"subnet": "010.8.6.0/24"}, {"subnet": "10.0.0.0/08"}, {"subnet": "10.8.6.0/24", "reach": ["10.0.0.0/08"]},
                                  {"subnet": "10.8.6.0/24", "reach": ["10.8.0.1/16"]})):
             refused, said = self.refused("strict%d" % i, self.gate(groups={"kids": bad}))
@@ -12592,7 +12593,17 @@ PY
         # no linked networks, written as an empty list: as none
         f, _ = self.files("fed-empty-list", self.gate(federation=[]))
         self.assertEqual(f, self.files("fed-empty", self.gate(federation={}))[0])
-        self.assertTrue(self.refused("fed-mask", self.gate(federation={"there": dict(self.PARTNER, mesh="10.10.0.0/255.255.0.0")}))[0])
+
+    def test_dotted_netmasks_render_as_prefixes(self):
+        partner = dict(self.PARTNER, mesh="10.10.0.1/255.255.0.0", share=["10.8.1.0/255.255.255.0:22"])
+        group = dict(subnet="10.8.6.0/255.255.255.0", reach=["10.8.3.0/255.255.255.0"])
+        f, _ = self.files("masks", self.gate(wg_subnet="10.8.0.1/255.255.255.0", phones_subnet="10.9.0.0/255.255.0.0",
+                                             groups={"kids": group}, federation={"there": partner}))
+        self.assertIn("-s 10.8.0.1/24", f["start.sh"])
+        self.assertIn("ip addr replace 10.9.0.1/16", f["start.sh"])
+        self.assertIn("-s 10.8.6.0/24 -d 10.8.3.0/24", f["groups.rules"])
+        for text in f.values():
+            self.assertNotIn("/255.", text)
 
     def test_a_page_by_its_full_name_is_its_web_address(self):
         """A site at a public name (git.example.org) and a page named for itself (paste.home), written in full: 80 and 443 of

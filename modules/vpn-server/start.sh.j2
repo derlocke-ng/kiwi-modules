@@ -61,10 +61,12 @@ fi
 # Rules are lines "TABLE RULE" here, each in chains of our own; KIWI_INPUT is the one INPUT jumps to first, and so on. The last line
 # is `whole`: what has none was cut off, and is not loaded.
 # What gives something or only refines stands in a part: from `part NAME` to `part`. One that the kernel refuses is left out ($left),
-# and what stands behind `else` counts instead. What refuses stands in no part, always in the filter table
+# and what stands behind `else` counts instead. A peer block also needs that partner's routes.
+# What refuses stands in no part, always in the filter table
 left=''
 leave() { case " $left " in *" $1 "*) ;; *) left="$left $1"; echo "vpn-server: The firewall left out $1." >&2 ;; esac; }
 is_left() { case " $left " in *" $1 "*) ;; *) return 1 ;; esac; }
+but() { for i in $left; do case $i in $1) ;; *) printf ' %s' "$i" ;; esac; done; }
 restore() {     # (the legacy one waits for the lock of another that writes, 5 s at most)
     if [ "$ipt" = iptables ]; then iptables-restore -w 5 --noflush; else "$ipt-restore" --noflush; fi
 }
@@ -86,6 +88,8 @@ load() {        # TABLE CHAIN...: stdin's rules for this table in one commit. CH
         reject && / -j REJECT/ { sub(/ -j REJECT.*/, " -j DROP") }
         marks && part == "wg-masters" && / -j CONNMARK | -m connmark / { next }
         marks && / -o wg-fed .* -m connmark / { next }
+        $1 == "peer" { missing = NF > 1 && index(left, " peer:" $2 " "); next }
+        missing { next }
         $1 == "part" { part = $2; other = 0; next }
         $1 == "else" { other = 1; next }
         $1 == table && other == (part != "" && index(left, " " part " ") > 0) { sub(/^[a-z]+ /, ""); line[++n] = $0; names = names " " $0 }
@@ -499,7 +503,7 @@ filter -A KIWI_INPUT -p tcp --dport {{ p }} -j DROP
 filter -A KIWI_FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 filter -A KIWI_FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
 {% set docker_web = runtime == 'docker' and (public_names or (exposed or {}).get('names')) %}
-{% for port in [10080, 10443] if docker_web %}
+{% for port in [docker_http, docker_https] if docker_web %}
 # Docker's target for a published web port must not be another way in from the VPN.
 filter -A KIWI_INPUT ! -i eth0 -p tcp --dport {{ port }} -j DROP
 {% endfor %}
@@ -575,7 +579,7 @@ part marks
 mangle -A KIWI_OUTPUT -p udp --sport 51820 -j MARK --set-mark 65
 {# 443: a public site's replies to the internet; its replies to the mesh stay on wg0. And other ports strangers reach here:
    Jabber in this network, and what is handed on to a node #}
-{% set open = [('tcp', 80)] + ([('tcp', 443)] if public_names or (exposed or {}).get('names') else []) + ([('tcp', 10080), ('tcp', 10443)] if docker_web else []) %}
+{% set open = [('tcp', 80)] + ([('tcp', 443)] if public_names or (exposed or {}).get('names') else []) + ([('tcp', docker_http), ('tcp', docker_https)] if docker_web else []) %}
 {% set xm = module_config.get('xmpp', {}) %}
 {% if has_xmpp and xm.get('xmpp_domain') and not xm.get('separate') %}{% set _ = open.extend([('tcp', 5222), ('tcp', 5223), ('tcp', 5269)]) %}{% endif %}
 {% for p in (exposed or {}).get('ports') or [] %}{% set _ = open.append((p.proto or 'tcp', p.port)) %}{% endfor %}
@@ -770,6 +774,7 @@ filter -A KIWI_INPUT -i wg-fed -j DROP
 {% set mesh = p.mesh | network %}
 {% set ranges = mesh | link_ranges(federation) %}
 {% set mark = 300 + loop.index %}
+peer {{ mesh }}
 # {{ (pname ~ ': ' ~ p.mesh ~ ' at ' ~ p.endpoint ~ (', seen here as ' ~ seen if seen else '')) | replace('\n', ' ') | replace('\r', ' ') }}
 {% if seen %}
 {% set seen = seen | network %}
@@ -813,6 +818,7 @@ filter -A KIWI_FED -s {{ src }} -d {{ ip }} {{ '-p tcp --dport ' ~ (port or '443
 {% endfor %}
 {% endif %}
 {% endfor %}
+peer
 {% endfor %}
 {% for pname, p in federation.items() if p.internet %}
 {% if loop.first %}
@@ -826,6 +832,7 @@ part internet
 filter -A KIWI_FED_OUT -j ACCEPT
 part wg-fed
 {% endif %}
+peer {{ p.mesh | network }}
 # {{ pname | replace('\n', ' ') | replace('\r', ' ') }} leaves through this master: it arrives as its master's address (it hides who of
 # its clients asks), and goes out like this master's own clients
 {% for src in p.mesh | link_ranges(federation, p.dns) %}
@@ -836,6 +843,7 @@ part internet
 nat -A KIWI_POSTROUTING -s {{ src }} -o eth0 -j MASQUERADE
 {% endfor %}
 part wg-fed
+peer
 {% endfor %}
 filter -A KIWI_FED -j DROP
 {% if exits %}
@@ -856,7 +864,14 @@ RULES
 # Single commands, and one that fails says so in the log. What cannot do without one goes by way: it is left out then. The policy rules have
 # places of their own, and one that is there stays: 80 and 81 the link to the other master, 90 a translated link, 100 the local table behind
 # those, 110 the real interface. 111, a linked network as the exit, is made anew: another group may have it now
-way() { name=$1; shift; "$@" || { echo "vpn-server: The command '$*' failed." >&2; leave "$name"; return 1; }; }       # PART COMMAND...
+way() {         # PART COMMAND...
+    name=$1; shift
+    "$@" || {
+        echo "vpn-server: The command '$*' failed." >&2
+        [ "$name" = peer ] || leave "$name"   # fed_peers names the failed partner
+        return 1
+    }
+}
 rule() { said=$(ip rule add pref "$@" 2>&1) || case $said in *exists*) ;; *) echo "$said" >&2; return 1 ;; esac; }
 own_ways() {    # what the names and the way to the admins need, before anything else
     # The interface route can cover just the server's /24. Answers to the other groups must go through wg0 too.
@@ -874,20 +889,24 @@ own_ways() {    # what the names and the way to the admins need, before anything
     ip addr replace {{ names_ip }}/{{ (mesh_subnet | string).split('/')[1] if phones_subnet else '32' }} dev wg0
 {% endif %}
 {% if has_vpn_client %}
-    # the server's own ports, WireGuard's first of all, answer on the real interface
-    way exit ip route replace default via {{ docker_gateway }} dev eth0 table 201
-    way exit rule 110 fwmark 65 table 201
+    real_way
 {% endif %}
     # MTU: wg0 carries what the client configs say; left alone, wg-quick
     # sizes it from the stack network (bridge - 80).
     ip link set dev wg0 mtu {{ wg_mtu }}
 }
 {% if has_vpn_client %}
+real_way() {
+    # the server's own ports, WireGuard's first of all, answer on the real interface
+    way exit ip route replace default via {{ docker_gateway }} dev eth0 table 201
+    way exit rule 110 fwmark 65 table 201
+}
 exit_way() {    # the double hop: everything else leaves through the VPN client, once those ports have their own way. Without it the clients have no Internet
     if is_left exit || is_left marks; then leave internet
     elif way internet ip route replace default via {{ vpn_client_ip }}; then
         real=''
         ip route del default via {{ docker_gateway }} 2>/dev/null
+    else retry_route=1
     fi
 }
 {% endif %}
@@ -906,6 +925,8 @@ fed_ways() {
 {% endif %}
     way wg-fed ip addr add {{ server_ip }}/{{ (mesh_subnet | string).split('/')[1] ~ ' dev wg-fed noprefixroute' if phones_subnet else '32 dev wg-fed' }} || return 1
     way wg-fed ip link set wg-fed mtu {{ wg_mtu }} up || return 1
+    fed_ready=1
+}
 {% set named_links = [] %}
 {% for pname, p in federation.items() %}
 {# an IPv6 address stands in brackets, and only a colon behind them is a port's #}
@@ -917,48 +938,66 @@ fed_ways() {
 {# Give even a partner whose name does not answer its range now. Otherwise a wider link could take it. #}
 {% set literal = ep.startswith('[') or ep.partition(':')[0] is ipv4 %}
 {% if not literal %}{% set _ = named_links.append((p.public_key, ep)) %}{% endif %}
-    wg set wg-fed peer {{ p.public_key | shquote }}{{ ' endpoint ' ~ (ep | shquote) if literal else '' }} allowed-ips {{ (mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25 &&
-    ip route replace {{ (seen or mesh) | network | shquote }} dev wg-fed{{ ' || { leave wg-fed; return 1; }' if seen or p.exit }}
-{% if seen %}
-    way wg-fed ip route replace default dev wg-fed table {{ mark }} || return 1
-    way wg-fed rule 90 fwmark {{ mark }} table {{ mark }} || return 1
-    way wg-fed rule 91 fwmark {{ mark }} unreachable || return 1
+peer_{{ loop.index }}() {
+{% if p.exit %}
+    while ip rule del iif wg0 table 202 2>/dev/null; do :; done
+    ip route flush table 202 2>/dev/null
 {% endif %}
-{% endfor %}
-{% if maps %}
+    wg set wg-fed peer {{ p.public_key | shquote }}{{ ' endpoint ' ~ (ep | shquote) if literal else '' }} allowed-ips {{ (mesh ~ (',0.0.0.0/0' if p.exit else '')) | shquote }} persistent-keepalive 25 &&
+    way peer ip route replace {{ (seen or mesh) | network | shquote }} dev wg-fed{{ ' || return 1' if seen or p.exit }}
+{% if seen %}
+    way peer ip route replace default dev wg-fed table {{ mark }} || return 1
+    way peer rule 90 fwmark {{ mark }} table {{ mark }} || return 1
+    way peer rule 91 fwmark {{ mark }} unreachable || return 1
     # the partner's DNS has this master's own address: the local table must not answer for a marked
     # packet first, so it moves behind the marks. The new place first: without that table nothing here answers
     local_rule() { ip rule show pref 100 | grep -Eq '(^pref 100|from all)[[:space:]]+lookup local[[:space:]]*$'; }
-    local_rule || way wg-fed rule 100 lookup local || return 1
-    local_rule || { leave wg-fed; return 1; }
+    local_rule || way peer rule 100 lookup local || return 1
+    local_rule || return 1
     ip rule del pref 0 lookup local 2>/dev/null
     # its master answers from {{ server_ip }}, this one's own address: taken in from the link
     echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local 2>/dev/null
 {% endif %}
+{% if p.exit %}
+    # A linked network is this one's exit: what its clients send to the internet leaves over the link and comes out at that one's
+    # master. The link is there anyway, so this master is not a client of the other's VPN server, needs no second tunnel and no
+    # login there. What comes in from the clients looks in table 202 first: the internet through the link, everything of the
+    # meshes and of this machine as before (throw: on to the main table)
+{% for net in [mesh_subnet, docker_subnet] + (federation.values() | map(attribute='mesh') | map('network') | list) %}
+    way peer ip route replace throw {{ net | shquote }} table 202 || return 1
+{% endfor %}
+    way peer ip route replace default dev wg-fed table 202 || return 1
+{% for source in exit_from %}
+    # only these groups; the other clients leave by this master's own way
+    way peer rule 111 iif wg0 from {{ source }} table 202 || return 1
+{% else %}
+    way peer rule 111 iif wg0 table 202 || return 1
+{% endfor %}
+{% endif %}
+{% if seen or p.exit %}
+    return 0
+{% endif %}
+}
+{% endfor %}
+fed_peers() {
+    # Never rebuild the shared interface or reset another peer's endpoint on a retry.
+    working=''
+{% for p in federation.values() %}
+    if [ "$1" = all ] || is_left peer:{{ p.mesh | network }}; then
+        if peer_{{ loop.index }}; then
+            left=$(but peer:{{ p.mesh | network }})
+            working=1
+        else
+            leave peer:{{ p.mesh | network }}
+        fi
+    else working=1; fi
+{% endfor %}
 {% if translated or exits %}
     # what comes in on the link comes from addresses this master would itself reach another way (a partner's real ones, the
     # Internet's): a strict reverse-path check would drop it
     echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter 2>/dev/null
 {% endif %}
-{% if exits %}
-    # A linked network is this one's exit: what its clients send to the internet leaves over the link and comes out at that one's
-    # master. The link is there anyway, so this master is not a client of the other's VPN server, needs no second tunnel and no
-    # login there. What comes in from the clients looks in table 202 first: the internet through the link, everything of the
-    # meshes and of this machine as before (throw: on to the main table)
-    while ip rule del iif wg0 table 202 2>/dev/null; do :; done
-    ip route flush table 202 2>/dev/null
-{% for net in [mesh_subnet, docker_subnet] + (federation.values() | map(attribute='mesh') | map('network') | list) %}
-    way wg-fed ip route replace throw {{ net | shquote }} table 202 || return 1
-{% endfor %}
-    way wg-fed ip route replace default dev wg-fed table 202 || return 1
-{% for source in exit_from %}
-    # only these groups; the other clients leave by this master's own way
-    way wg-fed rule 111 iif wg0 from {{ source }} table 202 || return 1
-{% else %}
-    way wg-fed rule 111 iif wg0 table 202 || return 1
-{% endfor %}
-{% endif %}
-    fed_ready=1
+    [ -n "$working" ] || leave wg-fed
 }
 {% endif %}
 {% if other_master %}
@@ -1043,7 +1082,7 @@ tables() {
     put filter $filter_chains
 }
 open_up() {
-    anew='' real=''
+    anew='' real='' retry_route=''
 {% if other_master %}
     masters_ways
 {% endif %}
@@ -1056,7 +1095,10 @@ open_up() {
         if [ "$again" = again ] && [ -n "$previous_start" ] && [ "$(cat /run/kiwi-fed 2>/dev/null)" = "$previous_start" ] && ip link show wg-fed >/dev/null 2>&1; then
             fed_ready=1
         else fed_ways; fi
-        [ -z "$fed_ready" ] || echo "$start" > /run/kiwi-fed
+        if [ -n "$fed_ready" ]; then
+            echo "$start" > /run/kiwi-fed
+            fed_peers all
+        fi
     fi
 {% endif %}
     rules=$(all_rules) || return 1
@@ -1075,14 +1117,13 @@ stands() {
     if [ "$shut" = all ]; then names=all
     else names=$(printf '%s\n' "$groups" | awk -v left=" $left " '/^# group / {net = $4; gsub(/[():]/, "", net); if (index(left, " group:" net " ")) {printf "%s%s", c, $3; c = ","}}'); fi
     set -- ${names:+"groups=$names"}
-    for i in $left; do case $i in group:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
+    for i in $left; do case $i in group:*|peer:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
     set -- "$@" ${without:+"without=$without"}
     publish=1
     state open "$*" && publish=''
 }
 
 # ---- what goes on after it ------------------------------------------------------------------------------------------------------
-but() { for i in $left; do case $i in $1) ;; *) printf ' %s' "$i" ;; esac; done; }
 change() {
     state starting '' || return 1
     "$@"; result=$?
@@ -1104,7 +1145,9 @@ try_again() {       # Only add missing parts. The working rules, links and defau
     old=$left
     for part in $anew; do case $part in wg-*) ;; *) left=$(but "$part") ;; esac; done
 {% if has_vpn_client %}
-    case " $anew " in *" marks "*) left=$(but internet) ;; esac
+    if is_left exit; then left=$(but exit); real_way; retry_route=1; fi
+    case " $anew " in *" marks "*) retry_route=1 ;; esac
+    if [ -n "$retry_route" ] && ! is_left exit && ! is_left marks; then left=$(but internet); fi
 {% endif %}
 {% for i in linked %}
     if is_left {{ i }}{{ ' && [ -z "$no_connmark" ]' if maps and i == 'wg-fed' }}; then
@@ -1112,11 +1155,24 @@ try_again() {       # Only add missing parts. The working rules, links and defau
         {{ '[ -n "$fed_ready" ] || ' if i == 'wg-fed' }}{{ i[3:] }}_ways
     fi
 {% endfor %}
+{% if federation %}
+    if [ -n "$fed_ready" ]; then
+        case " $old " in
+            *" peer:"*) fed_peers retry ;;
+            *" wg-fed "*) fed_peers all ;;
+        esac
+    fi
+{% endif %}
     if [ "$old" = "$left" ]; then return; fi
     if ! rules=$(all_rules) || ! marks; then left=$old; return 1; fi
     if ! nat; then left=$old; marks; return 1; fi
 {% if has_vpn_client %}
-    case " $old " in *" internet "*) is_left internet || exit_way ;; esac
+    case " $old " in *" internet "*)
+        if ! is_left internet; then
+            exit_way
+            if is_left internet && ! nat; then left=$old; nat && marks; return 1; fi
+        fi ;;
+    esac
 {% endif %}
     if ! put filter $filter_chains; then
         left=$old
@@ -1127,6 +1183,9 @@ try_again() {       # Only add missing parts. The working rules, links and defau
         return 1
     fi
     anew=''
+{% if has_vpn_client %}
+    is_left internet || retry_route=''
+{% endif %}
 {% for i in linked %}
     case " $old " in *" {{ i }} "*) is_left {{ i }} || {{ i[3:] }}_work ;; esac
 {% endfor %}
@@ -1143,7 +1202,12 @@ watch() {
 {% if unlock_relay or local_rings %}
         [ $((n % 6)) != 0 ] || relay_gate
 {% endif %}
-        if [ $((n % 12)) = 0 ] && { [ -n "$anew" ] || is_left wg-fed || is_left wg-masters; }; then locked change try_again; fi
+        if [ $((n % 12)) = 0 ]; then
+            case " $left " in
+                *" wg-fed "*|*" wg-masters "*|*" peer:"*|*" exit "*) locked change try_again ;;
+                *) [ -z "$anew$retry_route" ] || locked change try_again ;;
+            esac
+        fi
     done
 }
 {% if home_key %}
