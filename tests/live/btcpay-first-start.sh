@@ -4,10 +4,12 @@
 #   tests/live/btcpay-first-start.sh [WORKDIR] [EARLIER-CHECKOUT]     (the checkout is the folder it is run from; podman, python3 with PyYAML and Jinja2)
 # Checked: with a public name nobody outside ever sees the page to register; the admin of the settings gets in; a restore without the mark, and
 # an admin without a password in the settings, are found; no admin and no password: closed; the database asks a neighbour for the password.
+# A database of PostgreSQL 13 is upgraded by the image, keeps its data and has the password of the settings afterwards.
 # With an earlier checkout: a BTCPay it made goes on after the update, with its admin and its data.
 set -eu
 src=$PWD; D=${1:-/work/btcpay-first}; old=${2:-}; mkdir -p "$D"; D=$(mktemp -d "$D/run-XXXXXX"); n=kiwi-pay-$$; bad=0
-end() { podman rm -f -i -v -t 5 $n-btcpay $n-btcpay-nbxplorer $n-btcpay-bitcoind $n-btcpay-db $n-net >/dev/null 2>&1 || true; }
+# (one after the other: `podman rm` of several at once waited 20 seconds for each, and left the one whose network they share)
+end() { for c in btcpay btcpay-nbxplorer btcpay-bitcoind btcpay-db 13 net; do podman rm -f -i -v -t 5 $n-$c >/dev/null 2>&1 || true; done; }
 trap end EXIT
 cat > "$D/render.py" <<'P'
 """render.py CHECKOUT DIR PREFIX SETTINGS: the files of the app into DIR, and a podman line for each container."""
@@ -37,7 +39,7 @@ for name in ("db", "bitcoind", "nbxplorer", ""):
 P
 podman run -d --name $n-net docker.io/library/alpine:3.22 sleep infinity >/dev/null
 ip=$(podman inspect $n-net --format '{{.NetworkSettings.IPAddress}}'); mark=$D/kn-btcpay/btcpay/kiwi-admin
-down() { podman rm -f -i -v -t 20 $n-btcpay $n-btcpay-nbxplorer $n-btcpay-bitcoind $n-btcpay-db >/dev/null; }
+down() { for c in btcpay btcpay-nbxplorer btcpay-bitcoind btcpay-db; do podman rm -f -i -v -t 20 $n-$c >/dev/null; done; }
 up() { down; python3 "$D/render.py" "$1" "$D" $n "${2:-{\}}" > "$D/run.sh"; bash "$D/run.sh"; }      # CHECKOUT [SETTINGS]
 fresh() { down; rm -rf "${D:?}/kn-btcpay"; }
 page() { curl -s -m 5 -o /dev/null -w '%{redirect_url}' "http://$ip:49392/" || true; }
@@ -63,6 +65,11 @@ down; rm "$mark"; up "$src" '{"admin_password": ""}'; say "an admin, and no pass
 up "$src" '{"db_password": "other\"p;2"}';          say "another password for the database" "$(seen 120) $(db 'db-pass;1') $(db 'other"p;2')" "closed login no 1"
 fresh; up "$src" '{"admin_password": ""}';          say "no admin and no password: closed" "$(seen 60)" "closed"
 say "and it says why" "$(podman logs $n-btcpay 2>&1 | grep -c 'Set btcpay.admin_password')" 1
+down; rm -rf "${D:?}/kn-btcpay"; mkdir -p "$D/kn-btcpay/postgres"
+podman run -d --name $n-13 -e POSTGRES_PASSWORD=before -v "$D/kn-btcpay/postgres:/var/lib/postgresql/data:z" docker.io/library/postgres:13 >/dev/null
+until podman exec $n-13 psql -h 127.0.0.1 -U postgres -qc 'create table kept as select 7 as n' 2>/dev/null; do sleep 1; done
+podman stop -t 30 $n-13 >/dev/null; up "$src";      say "a database of PostgreSQL 13" "$(seen 120) $(db before) $(db 'db-pass;1')" "closed login no 1"
+say "and it has its data, in the new version" "$(podman exec $n-btcpay-db psql -U postgres -Atc "select n, current_setting('server_version_num')::int / 10000 from kept")" "7|18"
 if [ -n "$old" ]; then
     fresh; up "$old"; echo "      the earlier version showed a stranger: $(seen 120)"; sleep 3
     up "$src";                                      say "its admin after the update" "$(seen 120) $(me Admin-päss😀1) $(db '')" "closed login 200 no"

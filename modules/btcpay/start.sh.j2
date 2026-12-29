@@ -23,8 +23,10 @@ ask() { # METHOD PATH BODY [HEADER]: the status of BTCPay's answer, empty for no
 }
 login() { # does the admin of the settings get in?
     local plain=${pw:1:-1} one
-    # The JSON string as bash reads it: tojson writes no single quote, and an emoji in two halves.
-    while [[ $plain =~ \\u(d[89ab]..)\\u(d[c-f]..) ]]; do
+    # The JSON string as bash reads it: tojson writes no single quote, and an emoji in two halves. A \ of the password itself (\\) goes
+    # first: what follows it is no such half.
+    plain=${plain//'\\'/'\x5c'}
+    while [[ $plain =~ \\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2}) ]]; do
         printf -v one '\\U%08x' $(( ((0x${BASH_REMATCH[1]} - 0xd800) << 10) + 0x${BASH_REMATCH[2]} - 0xdc00 + 0x10000 ))
         plain=${plain/"${BASH_REMATCH[0]}"/"$one"}
     done
@@ -53,13 +55,19 @@ admin() { # 0: there is an admin. 1: there is none, and BTCPay does not take the
     done
 }
 {% if strangers %}
+stop() { # BTCPay is asked to end, and after half a minute it is ended: the page has to open
+    kill -TERM "$server" 2>/dev/null
+    for _ in {1..150}; do kill -0 "$server" 2>/dev/null || break; sleep 0.2; done
+    kill -KILL "$server" 2>/dev/null
+    wait "$server"
+}
 if [ ! -e "$mark" ]; then
     say "strangers can reach this page, so it opens once there is an admin"
     BTCPAY_BIND=127.0.0.1:49392 /app/docker-entrypoint.sh &
     server=$!
-    trap 'kill -TERM "$server" 2>/dev/null; wait "$server"; exit 0' TERM INT
+    trap 'stop; exit 0' TERM INT
     admin; there=$?
-    kill -TERM "$server" 2>/dev/null; wait "$server"
+    stop
     [ "$there" != 2 ] || exit 1
     if [ "$there" = 1 ]; then
         say "BTCPay has no admin and stays closed: strangers can reach its page, and the first account made there becomes the admin. Set btcpay.admin_password (6 characters or more), or take away the public name or the Tor address."

@@ -1,4 +1,5 @@
 """What reaches the apps, what they keep and how they start again."""
+import contextlib
 import fcntl
 import json
 import os
@@ -46,12 +47,24 @@ class Apps(unittest.TestCase):
                 self.assertTrue(os.path.exists(tmp + "/kiwi-admin"), said)      # (so its login worked, with the same password)
                 self.assertNotIn(password.split("\n")[0], said)
 
+    def test_a_backslash_in_the_admins_password_is_one(self):
+        b = self.stack({"btcpay": dict(admin_password="as below")})
+        env = dict(s.replace("$$", "$").split("=", 1) for s in b.compose["services"]["kn-btcpay"]["environment"])
+        # the last two: the password's own \\ud8.. before a half of an emoji is no half of one
+        for word in ("a\\ud83d\\ude00 b\\\\\U0001f600", "\\ud8zz\\\\ \\x5c\\", "\\ud83d\udc00 more", "\\ud8zz\udc00 more"):
+            with self.subTest(word=ascii(word)), tempfile.TemporaryDirectory() as tmp:
+                said, state = self.run_payment(b.files["kn-btcpay/start.sh"][0], dict(env, KIWI_ADMIN_PASSWORD=json.dumps(word)), tmp)
+                self.assertEqual(state["asked"][0]["password"], word)
+                self.assertTrue(os.path.exists(tmp + "/kiwi-admin"), said)
+                self.assertNotIn("ud8", said)
+
     PAY = r"""
-import base64, http.server, json, os, sys
+import base64, http.server, json, os, signal, sys
 tmp = sys.argv[1]
 addr, port = os.environ["BTCPAY_BIND"].split(":")
 state = json.load(open(tmp + "/state")) if os.path.exists(tmp + "/state") else {}
 state.setdefault("binds", []).append(addr); state.setdefault("asked", [])
+if state.get("stubborn"): signal.signal(signal.SIGTERM, signal.SIG_IGN)
 def save(): json.dump(state, open(tmp + "/new", "w")); os.replace(tmp + "/new", tmp + "/state")
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -65,7 +78,7 @@ class H(http.server.BaseHTTPRequestHandler):
         if len(ask["password"]) < 6: return self.answer(422)
         state["admin"] = [ask["email"], ask["password"]]; self.answer(201)
     def do_GET(self):
-        login = base64.b64decode(self.headers["Authorization"].split()[1]).decode()
+        login = base64.b64decode(self.headers["Authorization"].split()[1]).decode("utf-8", "surrogatepass")
         self.answer(200 if login == ":".join(state["admin"]) and not state.get("no_login") else 401)
 save()
 http.server.HTTPServer((addr, int(port)), H).serve_forever()
@@ -80,7 +93,7 @@ http.server.HTTPServer((addr, int(port)), H).serve_forever()
         if state is not None:
             Path(tmp, "state").write_text(json.dumps(state))
         script = (script.replace("/app/docker-entrypoint.sh", "%s %s/pay.py %s" % (sys.executable, tmp, tmp)).replace("49392", port)
-                  .replace("/datadir", tmp).replace("sleep 5", "sleep 0.1"))
+                  .replace("/datadir", tmp).replace("sleep 5", "sleep 0.1").replace("{1..150}", "{1..5}"))
         self.assertTrue(script.startswith("#!/bin/bash\n"))
         with open(tmp + "/said", "w") as out:
             p = subprocess.Popen(["bash", "-c", script], stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
@@ -124,6 +137,7 @@ http.server.HTTPServer((addr, int(port)), H).serve_forever()
                     binds, mark, said = self.pay(password=word, **what)
                     self.assertEqual((binds, mark), (["127.0.0.1"], False))
                     self.assertIn("btcpay.admin_password", said)
+                self.assertEqual(self.pay(dict(stubborn=True), **what)[:2], (both, True))    # one that does not end when it is asked
                 binds, mark, said = self.pay(dict(no_login=True), **what)                    # all the same there is an admin now, and it is asked again
                 self.assertEqual((binds, mark), (both, True))
                 self.assertIn("did not let the new admin in", said)
@@ -152,6 +166,51 @@ http.server.HTTPServer((addr, int(port)), H).serve_forever()
                 if rt == "podman":
                     self.assertNotIn("Password", b.quadlets[svc + ".container"])
             self.assertNotIn(password, str(b.files["kn-btcpay/db.sh"]))
+
+    def run_database(self, server, minute=60, password="pass-of-today;'1", entry="docker-entrypoint.sh"):
+        """db.sh with a stand-in for PostgreSQL: a socket, a port at 127.0.0.1 and an account's password, each a file SERVER makes and changes."""
+        script = self.stack({"btcpay": dict(db_password=password)}).files["kn-btcpay/db.sh"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = script.replace("/scripts/", tmp + "/")
+            for name, body in ((entry, server), ("psql", """
+case "$*" in
+    *"-h 127.0.0.1 "*) [ -e "$T/port" ] || { echo "psql: error: connection refused" >&2; exit 2; }
+        [ "$PGPASSWORD" = "$(cat "$T/role")" ] || { echo "psql: error: password authentication failed" >&2; exit 2; } ;;
+    *) [ -e "$T/socket" ] || exit 2; grep -q "ALTER USER postgres PASSWORD :'pw';" && printf %s "$POSTGRES_PASSWORD" > "$T/role"; echo >> "$T/set" ;;
+esac""")):
+                Path(tmp, name).write_text("#!/bin/bash\n" + body + "\n")
+                os.chmod(os.path.join(tmp, name), 0o755)
+            with open(tmp + "/said", "w") as out:
+                p = subprocess.Popen(["bash", "-c", script.replace(" -ge 60 ", " -ge %d " % minute).replace("pause=5", "pause=0.2"), "db.sh", "postgres"],
+                                     stdout=out, stderr=out, start_new_session=True,
+                                     env=dict(os.environ, T=tmp, PATH=tmp + ":" + os.environ["PATH"], POSTGRES_PASSWORD=password))
+                try:
+                    code = p.wait(20)
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(p.pid, 9)                 # (a container ends with its first process, and the loop with it)
+            said = Path(tmp, "said").read_text()
+            self.assertNotIn("pass-of-today", said)
+            return code, said, *(Path(tmp, x).read_text() if os.path.exists(tmp + "/" + x) else "" for x in ("role", "set"))
+
+    def test_the_payment_database_has_the_password_in_the_server_that_stays(self):
+        # the first server is only for an upgrade, and what it had is lost: the role comes back as it was before
+        code, said, role, tried = self.run_database("""
+echo before > "$T/role"; touch "$T/socket"; sleep 0.7; rm "$T/socket"
+echo before > "$T/role"; sleep 0.3; touch "$T/socket" "$T/port"; sleep 1.5; wc -l < "$T/set" > "$T/then"; sleep 0.8; [ "$(wc -l < "$T/set")" = "$(cat "$T/then")" ]""")
+        self.assertEqual((code, said, role), (0, "", "pass-of-today;'1"))       # (and it stops once the login works)
+
+    def test_an_upgrade_of_the_payment_database_has_a_folder_to_write_to(self):
+        # pg_upgrade writes where it is started, and that was /: read only for everybody under podman
+        code, said, role, tried = self.run_database('echo "$PWD $*"', entry="migrate-docker-entrypoint.sh")
+        self.assertEqual((code, said), (0, "/tmp postgres\n"))
+
+    def test_a_payment_database_that_never_takes_its_password_says_so_once(self):
+        code, said, role, tried = self.run_database('sleep 3', minute=1)
+        self.assertRegex(said, r"\Akiwi: after a minute .* Last answer: psql: error: connection refused\n\Z")
+        code, said, role, tried = self.run_database('echo started >&2', password="")
+        self.assertEqual((code, tried), (1, ""))
+        self.assertRegex(said, r"\Akiwi: btcpay.db_password is empty.*\n\Z")
 
     def test_review_firefox_password(self):
         password = "a@:/#?%'$x: #"
