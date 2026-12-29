@@ -4,6 +4,7 @@ Use the renderer's template contexts so a single switch can be varied without
 changing the other modules. Where possible also install the rendered rules in
 a fresh network namespace. Never run a whole host startup script.
 """
+import ipaddress
 from itertools import product
 import os
 from pathlib import Path
@@ -37,6 +38,244 @@ def lines(text, prefix):
     return [s.strip() for s in text.splitlines() if s.strip().startswith(prefix)]
 
 
+
+class Chain:
+    """The rules of groups.rules as the kernel walks them: from the top, the first that fits (new connections only)."""
+    def __init__(self, text):
+        self.rules, self.of = {"IN": [], "FWD": []}, {}
+        for line in text.splitlines():
+            if not line.startswith("-A KIWI_GROUPS_"):
+                continue
+            words, rule, no = line.split(), {}, False
+            for i, w in enumerate(words[2:], 2):
+                if w == "!":
+                    no = True
+                elif w.startswith("-") and i + 1 <= len(words) and w not in ("-m", "--syn"):
+                    rule[w], no = (words[i + 1], no), False
+                elif w == "--syn":
+                    rule[w], no = (True, no), False
+            self.rules[words[1].rpartition("_")[2]].append(rule)
+
+    def lets(self, src, dst, port=0, out="wg0", proto="tcp", mark=0):
+        """Does a new connection get through these rules? What falls off their end does."""
+        chain = "IN" if dst == MASTER else "FWD"
+        if (chain, src) not in self.of:         # (its own rules only: most of them are about others)
+            self.of[chain, src] = [r for r in self.rules[chain] if "--ctstate" not in r and (
+                "-s" not in r or ipaddress.ip_address(src) in ipaddress.ip_network(r["-s"][0]))]
+        seen = {"-p": proto, "--dport": str(port), "-o": out, "--mark": str(mark), "--icmp-type": "echo-request", "--syn": True}
+        for rule in self.of[chain, src]:
+            for key, (value, no) in rule.items():
+                if key in ("-j", "-s"):
+                    continue
+                if key == "-d":
+                    fits = ipaddress.ip_address(dst) in ipaddress.ip_network(value)
+                else:
+                    fits = seen[key] == value
+                if fits == no:
+                    break
+            else:
+                return rule["-j"][0] != "DROP"
+        return True
+
+
+class SeveralGroups(unittest.TestCase):
+    """A device in several VPN groups (kiwi-server backlog 685): what they give is added up, what one blocks is blocked."""
+    NODE2 = "10.8.0.11"
+    LINKS = {"plain": dict(mesh="10.30.0.0/16", public_key="A" * 44, endpoint="a.example:51822"),
+             "moved": dict(mesh="10.8.0.0/16", public_key="B" * 44, endpoint="b.example:51822", domain="moved", dns="10.8.0.1",
+                           seen_as=dict(mesh="10.40.0.0/16", domain="moved", dns="10.40.0.1", link="10.8.255.254"))}
+    GIVES = {
+        "nothing": dict(reach=[], peers=False, internet=False), "net": dict(reach=[], peers=False),
+        "apps": dict(reach=["apps"]), "alone": dict(reach=["all"], peers=False, internet=False),
+        "all": dict(reach=["all"]), "admin": dict(reach=["all"], admin=True), "pages": dict(reach=[], admin=True, internet=False, peers=False),
+        "box": dict(reach=["box", "gate:22"], peers=False), "notes": dict(reach=["notes.box", "other:8000"], internet=False),
+        "links": dict(reach=["plain", "moved"], peers=False, internet=False), "range": dict(reach=["10.8.0.8/30", "nodes"], internet=False)}
+    BLOCKS = {
+        "b-all": ["all"], "b-box": ["box"], "b-port": ["box:22", "gate:22"], "b-apps": ["apps"], "b-nodes": ["nodes"], "b-master": ["gate"],
+        "b-net": ["internet"], "b-peers": ["peers"], "b-admin": ["admin"], "b-links": ["plain", "moved"], "b-address": ["10.8.0.8/30"]}
+
+    def render(self, **kw):
+        kw.setdefault("federation", self.LINKS)
+        self.assertTrue(modules._vpn_links(kw["federation"], MESH), "module.yaml refuses this fixture")
+        records = RECORDS[:2] + [(NODE, "notes.box.home"), (self.NODE2, "other.home")]
+        got = AccessRules.render(AccessRules, "vpn-server/groups.rules", dns_records=records, has_xmpp=True, **kw)
+        return Chain(got), got
+
+    @classmethod
+    def setUpClass(cls):
+        AccessRules.setUpClass()
+
+    def packets(self):
+        for port in (53, 80, 443, 22, 5222, 9050):
+            yield MASTER, port, "wg0", "tcp", 0
+        for ip in (NODE, self.NODE2, "10.8.77.7"):
+            for port in (22, 80, 443, 8000):
+                yield ip, port, "wg0", "tcp", 0
+            yield ip, 0, "wg0", "icmp", 0
+        yield "10.30.0.9", 443, "wg-fed", "tcp", 0
+        yield NODE, 443, "wg-fed", "tcp", 302               # the partner whose addresses are ours too
+        for to in ("1.1.1.1", "172.20.0.9", "192.168.1.1"):
+            yield to, 443, "eth0", "tcp", 0
+
+    def test_two_groups_are_the_sum_less_what_one_blocks(self):
+        """Every pair of the groups above: a device in both reaches exactly what one of them gives and none blocks."""
+        groups, n = {}, 10
+        for name, g in list(self.GIVES.items()) + [(b, dict(self.GIVES["admin"], block=w)) for b, w in self.BLOCKS.items()]:
+            groups[name], n = dict(g, subnet="10.8.%d.0/24" % n), n + 1
+        groups.update({b + "-only": dict(reach=[], peers=False, internet=False, block=w, subnet="10.8.%d.0/24" % (n + i))
+                       for i, (b, w) in enumerate(self.BLOCKS.items())})
+        pairs = [(a, b) for a in self.GIVES for b in self.GIVES if a < b] + [(a, b + "-only") for a in self.GIVES for b in self.BLOCKS]
+        names = {"d%d" % i: list(p) for i, p in enumerate(pairs)}
+        ips = {d: "10.8.10.%d" % (i + 1) for i, d in enumerate(names)}          # (all of them in the range of "nothing")
+        for exits in (True, False):
+            chain, _ = self.render(groups=groups, member_of=names, device_ips=ips, has_vpn_client=exits)
+            first = {g: "10.8.%d.200" % (10 + i) for i, g in enumerate(groups)}
+            for d, (a, b) in names.items():
+                for to, port, out, proto, mark in self.packets():
+                    def lets(src):
+                        return chain.lets(src, to, port, out, proto, mark)
+                    # (a linked network that a group names is not the Internet: blocked by its own name. "all" gives it with the Internet only)
+                    blocked = b.endswith("-only") and not lets(first[b[:-5]]) and not (a + b == "linksb-net-only" and out == "wg-fed")
+                    want = (lets(first[a]) or lets(first[b])) and not blocked
+                    if port == 53 and to == MASTER:
+                        want = True
+                    self.assertEqual(lets(ips[d]), want, "%s + %s to %s:%s %s %s, vpn-client %s" % (a, b, to, port, proto, out, exits))
+
+    def test_a_block_counts_in_one_group_too(self):
+        chain, text = self.render(groups={"office": group(1, reach=["all"], block=["box", "other:22"])})
+        self.assertEqual([chain.lets("10.8.1.5", *x) for x in ((NODE, 443), (self.NODE2, 22), (self.NODE2, 443), ("1.1.1.1", 443, "eth0"))],
+                         [False, False, True, True])
+        self.assertIn("blocked box, other:22", text)
+
+    def test_no_group_is_nothing_and_a_device_from_before_keeps_everything(self):
+        chain, _ = self.render(groups={"family": group(5, reach=["apps"])}, no_group_subnet="10.8.239.0/24",
+                               member_of={"off": []}, device_ips={"off": "10.8.0.40"})
+        for src in ("10.8.239.7", "10.8.0.40"):
+            self.assertEqual([chain.lets(src, *x) for x in ((MASTER, 53), (MASTER, 443), (NODE, 443), ("10.8.5.9", 22), ("1.1.1.1", 443, "eth0"))],
+                             [True, False, False, False, False], src)
+        self.assertTrue(chain.lets("10.8.0.41", NODE, 22))
+
+    def test_the_way_to_the_internet_of_the_first_group_that_names_one(self):
+        """A linked network is the exit of some groups: a device in them goes by it, one whose other group names a master first does not."""
+        links = {"plain": dict(self.LINKS["plain"], exit=["staff"])}
+        groups = {"family": group(5, reach=["apps"]), "staff": group(6, reach=["apps"]), "far": group(7, reach=["apps"], exit="gate2")}
+        got = modules.vpn_devices(groups, {"a": ["family", "staff"], "b": ["far", "staff"], "c": ["staff", "far"]},
+                                  {"a": "10.8.5.4", "b": "10.8.6.1", "c": "10.8.6.3"}, links)
+        self.assertEqual([got["device." + d]["exit"] for d in "abc"], ["", "gate2", ""])
+        left = [ipaddress.ip_network(x) for x in got["staff"]["leaves"]]
+        inside = {a: any(ipaddress.ip_address(a) in x for x in left) for a in ("10.8.5.4", "10.8.6.1", "10.8.6.3", "10.8.6.200", "10.8.5.5")}
+        self.assertEqual(inside, {"10.8.5.4": True, "10.8.6.1": False, "10.8.6.3": True, "10.8.6.200": True, "10.8.5.5": False})
+        start = AccessRules.render(AccessRules, "vpn-server/start.sh", groups=groups, federation=links, member_of={"b": ["far", "staff"]},
+                                   device_ips={"b": "10.8.6.1"})
+        self.assertIn("rule 111 iif wg0 from 10.8.6.0/32 table 202", start)
+        self.assertNotIn("from 10.8.6.0/24 table 202", start)
+
+    def test_start_sh_changes_only_for_who_is_an_admin(self):
+        """start.sh is no live file: another text restarts everybody's VPN. A device's groups are in it only where it needs them."""
+        groups = {"family": group(5, reach=["apps"]), "staff": group(6, reach=["box"]), "devices": group(3, reach=["all"], admin=True)}
+
+        def start(**member_of):
+            return AccessRules.render(AccessRules, "vpn-server/start.sh", groups=groups, member_of=member_of, unlock_tunnels=["61005"],
+                                      device_ips={"a": "10.8.5.4", "b": "10.8.3.4", "c": "10.8.0.40"})
+        plain = start()
+        self.assertEqual(start(a=["family", "staff"]), plain)
+        self.assertEqual(start(b=["devices", "staff"]), plain)
+        up = start(a=["family", "devices"])
+        self.assertIn("filter -A KIWI_SHUT_WHO -s 10.8.5.4/32 -j KIWI_SHUT_MAY", up)
+        self.assertIn("filter -A KIWI_SHUT_MAY -s 10.8.5.4/32 -d 10.8.0.0/16 -j ACCEPT", up)
+        self.assertIn("nat -A KIWI_PREROUTING -i wg0 -s 10.8.5.4/32 -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", up)
+        down = lines(start(b=["family"]), ("filter -A KIWI_SHUT_MAY -s 10.8.3.", "nat -A KIWI_BOOT"))
+        self.assertEqual(down[0], "filter -A KIWI_SHUT_MAY -s 10.8.3.4/32 -j DROP")
+        self.assertIn("nat -A KIWI_BOOT -s 10.8.3.4/32 -j RETURN", down)
+        self.assertLess(down.index("nat -A KIWI_BOOT -s 10.8.3.4/32 -j RETURN"), next(i for i, x in enumerate(down) if "DNAT" in x))
+        self.assertIn("filter -A KIWI_GROUPS_FWD -i wg0 -s 10.8.0.40/32 -j KIWI_SHUT", start(c=["family"]))     # (from before, in no group)
+
+    def test_device_and_block_settings_are_checked_before_render(self):
+        for settings, reason in [
+                (dict(device_ips=["bad"]), "mapping"),
+                (dict(device_ips={"a": NODE + "/32"}), "device_ips"),
+                (dict(member_of={"a": [], "b": []}, device_ips={"a": NODE, "b": NODE}), "device_ips"),
+                (dict(member_of={"a": []}, device_ips={"a": NODE}, groups={"device.a": group(3)}), "device.a"),
+                (dict(no_group_subnet="bad"), "no_group_subnet"),
+                (dict(groups={"a": group(3)}, no_group_subnet="10.8.3.0/25"), "no_group_subnet"),
+                (dict(groups={"a": group(3, block=["box:022"])}), "block"),
+                (dict(groups={"a": group(3, block=["gate:53"])}), "DNS")]:
+            spec = modules.StackSpec("master", "gate.home", ["vpn-server"], domain="home", dns_records=RECORDS,
+                                     module_config={"vpn-server": settings})
+            with self.subTest(settings=settings), self.assertRaisesRegex(modules.KiwiError, reason):
+                AccessRules.renderer.vpn_open(spec)
+
+    def test_a_removed_machine_and_a_device_without_an_address_stop_no_apply(self):
+        """kiwi-server checks a member before it knows its address, and a machine can go while a group still blocks it."""
+        chain, _ = self.render(groups={"a": group(3, block=["gone", "gone:22", "gone.home", "box:22"])}, member_of={"late": ["a"]}, device_ips={})
+        self.assertFalse(chain.lets("10.8.3.1", NODE, 22))
+        self.assertTrue(chain.lets("10.8.3.1", NODE, 23))
+
+    def test_a_port_block_covers_both_protocols_here_and_on_a_node(self):
+        groups = dict(full=group(3), careful=group(4, reach=[], block=["box:19132", "gate:19132"]))
+        chain, _ = self.render(groups=groups, member_of={"a": list(groups)}, device_ips={"a": "10.8.3.1"})
+        for dst, proto in product((MASTER, NODE), ("tcp", "udp")):
+            with self.subTest(dst=dst, proto=proto):
+                self.assertFalse(chain.lets("10.8.3.1", dst, 19132, proto=proto))
+                self.assertTrue(chain.lets("10.8.3.1", dst, 19133, proto=proto))
+
+    def test_block_peers_keeps_nodes_and_addresses_outside_the_mesh(self):
+        for net in (NODE + "/32", "10.8.0.8/30", "10.0.0.0/8"):
+            with self.subTest(net=net):
+                chain, _ = self.render(groups={"a": group(3, reach=[net], block=["peers"], internet=False)})
+                self.assertTrue(chain.lets("10.8.3.1", NODE, 22))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.0.10", 22))
+                self.assertEqual(chain.lets("10.8.3.1", "10.5.0.1", 22), net == "10.0.0.0/8")
+
+    def test_a_blocked_internet_wins_over_an_address_of_another_group(self):
+        for reach in ("1.1.1.1", "1.1.1.0/24", "0.0.0.0/0"):
+            for block in (["internet"], ["internet", "peers"]):
+                with self.subTest(reach=reach, block=block):
+                    groups = dict(ext=group(3, reach=[reach, "192.168.9.0/24"], internet=False), no=group(4, reach=[], block=block))
+                    chain, _ = self.render(groups=groups, member_of={"d": list(groups)}, device_ips={"d": "10.8.3.5"})
+                    self.assertTrue(chain.lets("10.8.3.6", "1.1.1.1", 443))
+                    self.assertFalse(chain.lets("10.8.3.5", "1.1.1.1", 443))
+                    self.assertTrue(chain.lets("10.8.3.5", "192.168.9.7", 443))      # (a LAN behind a machine is not the Internet)
+                    self.assertEqual(chain.lets("10.8.3.5", "10.8.0.10", 22), "peers" not in block)
+
+    def test_a_translated_link_does_not_take_local_peers(self):
+        for mesh in (MESH, "10.8.0.0/15"):
+            with self.subTest(mesh=mesh):
+                link = dict(self.LINKS["moved"], mesh=mesh, seen_as=dict(self.LINKS["moved"]["seen_as"], mesh=mesh.replace("10.8.", "10.40.")))
+                chain, _ = self.render(groups={"a": group(3, reach=["apps"])}, federation={"moved": link})
+                self.assertTrue(chain.lets("10.8.3.1", "10.8.1.1", 22))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.1.1", 22, "wg-fed", mark=301))
+                if mesh.endswith("/15"):
+                    self.assertFalse(chain.lets("10.8.3.1", "10.9.1.1", 22, "wg-fed", mark=301))
+
+    def test_all_without_internet_does_not_grant_an_unnamed_translated_link(self):
+        groups = dict(local=group(3, internet=False), net=group(4, reach=[]), named=group(5, reach=["moved"], internet=False))
+        chain, _ = self.render(groups=groups, member_of={"a": ["local", "net"]}, device_ips={"a": "10.8.3.1"})
+        for src in ("10.8.3.1", "10.8.3.2", "10.8.4.1", "10.8.5.1"):
+            self.assertEqual(chain.lets(src, NODE, 443, "wg-fed", mark=302), src == "10.8.5.1", src)
+
+    def test_a_link_exit_with_no_sources_is_not_everyone(self):
+        for name, net in (("one", "10.8.6.1/32"), ("isolated", "10.8.6.0/31")):
+            with self.subTest(name=name):
+                settings = dict(isolated_subnet=net) if name == "isolated" else dict(groups={name: dict(subnet=net)})
+                script = AccessRules.render(AccessRules, "vpn-server/start.sh", **settings, member_of={"off": []},
+                                            device_ips={"off": "10.8.6.1"}, federation={"plain": dict(self.LINKS["plain"], exit=[name])})
+                selected = ["10.8.6.0/32"] if name == "isolated" else []
+                self.assertEqual(lines(script, "way peer rule 111"), [f"way peer rule 111 iif wg0 from {s} table 202 || return 1" for s in selected])
+                exit_rules = script.split("# a linked network is the exit:")[1].split("# clients never reach")[0]
+                self.assertEqual(lines(exit_rules, "filter -A KIWI_FORWARD -i wg0"),
+                                 [f"filter -A KIWI_FORWARD -i wg0 -s {s} -o eth0 ! -d {STACK} -j DROP" for s in selected])
+
+    def test_the_settings_are_checked(self):
+        rules = {r["error"][:9]: r["when"] for r in __import__("yaml").safe_load(
+            (ROOT / "modules/vpn-server/module.yaml").read_text())["validate"] if r["error"].startswith("member_of")}
+        bad = AccessRules.renderer.env.compile_expression(rules["member_of"])
+        groups = {"family": {}, "staff": {}}
+        for value, wrong in (({}, False), (None, False), ({"a": []}, False), ({"a": ["family", "staff"]}, False), ({"a": ["gone"]}, True),
+                             ({"a": "family"}, True), ({"a": ["family", "family"]}, True), ({"a b": []}, True), (["a"], True)):
+            self.assertEqual(bool(bad(member_of=value, groups=groups)), wrong, value)
+
+
 class AccessRules(unittest.TestCase):
     maxDiff = None
 
@@ -59,11 +298,12 @@ class AccessRules(unittest.TestCase):
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
-        if path.startswith("gateway/"):
-            context.update(self.renderer.ms.get("gateway").derived)
         if path.startswith("reverse-proxy/"):
             context["running"] = {"fail2ban": {}}
         context.update(changes)
+        if path.startswith("gateway/"):
+            for k, v in self.renderer.ms.get("gateway").derived.items():
+                context[k] = self.renderer.render_text(v, dict(dict(vpn_subnet="", lan_groups=[]), **context), k).strip()
         context["mesh_ips"] = sorted({ip for ip, _ in context["dns_records"]})
         return self.renderer.render_text((ROOT / "modules" / (path + ".j2")).read_text(), context, path)
 
@@ -451,13 +691,12 @@ class AccessRules(unittest.TestCase):
         # The second master's range: the same machine at the same place there, and what was not given is dropped there too
         two = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[f"{source} to {MASTER} any", f"{source} drop"], pub_iface="lan0",
                           mesh_subnets=[MESH, "10.9.0.0/16"])
-        self.assertEqual(lines(two, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
+        self.assertEqual(lines(two, "-A KIWI_GW_LAN"), ["-A KIWI_GW_LAN -s " + r for r in (
             f"{source} -d {MASTER} -j RETURN", f"{source} -d {MASTER.replace('10.8.', '10.9.', 1)} -j RETURN", f"{source} -j DROP")])
-        self.assertEqual([x for x in lines(two, 'iptables -I FORWARD') if x.endswith('-j KIWI_GW_LAN')][:2], [
-            'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
-            'iptables -I FORWARD -i "$PUB_IFACE" -d 10.9.0.0/16 -j KIWI_GW_LAN'])
+        self.assertIn('VPN_RANGES="10.8.0.0/16 10.9.0.0/16"', two)
         default = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[])
         self.assertIn(f'VPN_SUBNET="{MESH}"', default)
+        self.assertIn('VPN_RANGES=""', default)
         self.assertNotIn("-A KIWI_GW_LAN", default)
         for via in ("mesh", "vpn-client"):
             gw = self.render("gateway/gw.sh", modules=[via], lan_groups=entries, pub_iface="lan0",
@@ -468,20 +707,20 @@ class AccessRules(unittest.TestCase):
                          'guard "$(endpoints)"', "endpoints_add",
                          "if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then")
             cleanup = gw.split("rules_del() {")[1].split("\n}")[0]
-            self.assertIn("iptables -D $r", cleanup.split("done <")[0])
-            self.ordered(gw, 'VPN_SUBNET="10.8.0.0/17"', 'iptables -D $r', '-j KIWI_GW_LAN',
-                         "iptables -F KIWI_GW_LAN", "iptables -X KIWI_GW_LAN",
+            # The groups are held in mangle, before every ACCEPT in FORWARD, and the VPN is closed until they are: before the waits
+            self.ordered(gw, 'VPN_SUBNET="10.8.0.0/17"', 'VPN_RANGES="10.8.0.0/17 10.8.0.0/16"',
+                         'guard "$(endpoints)" || exit 1', "\nlan_groups || exit 1\n", "for _ in $(seq 60); do", "\nremember || exit 1\n",
                          'iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
-                         'iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
                          'endpoints_add || exit 1')
+            self.assertNotIn("KIWI_GW_LAN", cleanup)
+            self.assertNotIn("KIWI_GW_IN", cleanup)
             self.ordered(gw, "hook forward priority -10", "ct state new ct status & dnat == 0 drop",
                          "udp dport $port return", "echo 'drop'")
             self.ordered(gw, "echo '*mangle'", "-I FORWARD 1 -j KIWI_GW_GUARD",
                          "--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", "--dport $port -j RETURN", "-j DROP")
-            self.assertEqual(lines(gw, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
+            self.assertEqual(lines(gw, "-A KIWI_GW_LAN"), ["-A KIWI_GW_LAN -s " + r for r in (
                 f"{source} -m conntrack --ctorigdst {NODE} -p tcp --dport 443 -j RETURN",
                 f"{source} -m conntrack --ctorigdst {NODE} -p udp --dport 53 -j RETURN",
                 f"{source} -d {MASTER} -j RETURN", f"{source} -j DROP", "192.168.4.0/24 -j RETURN")])
@@ -490,26 +729,34 @@ class AccessRules(unittest.TestCase):
                              '-A KIWI_GW_NAT -s "$VPN_SUBNET" -j RETURN', "--ctstate DNAT -j RETURN",
                              "-A KIWI_GW_NAT -j MASQUERADE", '-I POSTROUTING -o "$BRIDGE" -j KIWI_GW_NAT')
             # -I inserts at the head. Check the effective order in the kernel.
-            variables = lines(gw, ('PUB_IFACE="', 'DOCKER_SUBNET="', 'VPN_SUBNET="', 'BRIDGE="', 'OWN_MESH_IP="', 'PROXY_IP="'))
+            variables = lines(gw, ('PUB_IFACE="', 'DOCKER_SUBNET="', 'VPN_SUBNET="', 'VPN_RANGES="', 'BRIDGE="', 'OWN_MESH_IP="', 'PROXY_IP="'))
             install = gw[gw.index("iptables -I INPUT "):]
             commands = lines(install, "iptables ")
             # Each built-in hook must be detachable, including when switching
             # between the mesh and the container on a later apply.
             for cmd in commands:
-                if " -I " in cmd and "KIWI_GW_LAN" not in cmd:
+                if " -I " in cmd:
                     self.assertIn(cmd.replace(" -I ", " -D "), cleanup)
             self.ordered(cleanup, "-t nat -F KIWI_GW_NAT", "-t nat -X KIWI_GW_NAT")
             remove = cleanup.replace("endpoints_del", ":").split("ip route flush")[0]
             guard = gw[gw.index("guard() {"):gw.index("\n}", gw.index("guard() {")) + 2]
-            self.kernel("bash -ec " + shlex.quote("\n".join(variables + ['BRIDGE=br0', guard] + commands) + """
-guard "192.0.2.2 51820"
-iptables -S FORWARD 1 | grep -q KIWI_GW_LAN
-iptables -S KIWI_GW_LAN 4 | grep -q DROP
+            gone = gw[gw.index("    nft delete table inet kiwi_gateway 2>/dev/null"):gw.index('    echo "[kiwi-gw] routing removed"')]
+            groups = gw[gw.index("lan_list() {"):gw.index("\n}", gw.index("lan_again() {")) + 2]
+            there = gw[gw.index("jumps() {"):gw.index("\n}", gw.index("jumps() {")) + 2]
+            self.kernel("bash -ec " + shlex.quote("\n".join(
+                variables + ['BRIDGE=br0 state=$(mktemp -d) shut=""', "endpoints() { echo 192.0.2.2 51820; }", there, guard, groups, "lan_groups"] + commands) + """
+grep -q '^open [0-9]*$' "$state/firewall.state"
+lan_groups      # a restart
+rm -r "$state"
+iptables -t mangle -S FORWARD 1 | grep -q KIWI_GW_IN
+[ "$(iptables -t mangle -S FORWARD | grep -c KIWI_GW_IN)" = 1 ]
+iptables -t mangle -S KIWI_GW_LAN 4 | grep -q DROP
+case $(lan_mark) in "all-$(lan_sum)") ;; *) exit 1 ;; esac
 remove() {
 """ + remove + """
 }
 remove
-""" + self.renderer.ms.get("gateway").derived["guard_remove"] + """
+""" + gone + """
 for table in filter nat mangle; do
     if iptables -t "$table" -S | grep -Eq '^-(A|N) '; then exit 1; fi
 done

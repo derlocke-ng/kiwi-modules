@@ -648,10 +648,12 @@ exec %s "$@"
                 if word == "-m":
                     continue
                 if word in ("-s", "-d"):
-                    got = ipaddress.ip_address(have[word]) in ipaddress.ip_network(value)
+                    got = ipaddress.ip_address(have[word]) in ipaddress.ip_network(value, strict=False)
                 else:
                     got = have.get(word, "").startswith(value[:-1]) if value.endswith("+") else have.get(word) == value
                 fits, wanted = fits and got == wanted, True
+            if fits and value == "RETURN":
+                return None
             if fits:
                 said = "DROP" if value == "REJECT" else value if value in ("ACCEPT", "DROP") else self.verdict(rules, value, packet)
                 if said:
@@ -661,15 +663,237 @@ exec %s "$@"
     def packet(src, dst, port="22", **more):
         return dict({"-s": src, "-d": dst, "-p": "tcp", "--dport": port}, **more)
 
+    def test_a_previous_file_cannot_widen_a_device_while_starting(self):
+        old = self.files()
+        d = self.folder(member_of={"one": ["ops", "limit"]}, device_ips={"one": "10.8.3.7"},
+                        groups=dict(GROUPS, limit=access.group(4, block=["box:22"])))
+        for file in ("groups.rules", "groups.spare", "groups.minimum"):
+            for name in ("groups.rules", "groups.spare", "groups.minimum"):
+                (d / name).write_text("")
+            (d / file).write_text(old.get(file, old["groups.rules"]))
+            for args in (["closed"], []):
+                self.start(d, *args)
+                rules = self.rules(d)
+                with self.subTest(file=file, args=args):
+                    self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.8.3.7", access.NODE)), "DROP")
+                    self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.8.3.7", CONTROL, "443")), "ACCEPT")
+
+    def test_a_live_block_survives_a_broken_primary_before_the_spare_arrives(self):
+        def config(*block):
+            return dict(groups=dict(GROUPS, ops=access.group(3, admin=True, block=list(block))),
+                        member_of={"a": ["ops"]}, device_ips={"a": "10.8.6.1"})
+        d = self.folder(**config("internet"))
+        (d / "next").write_text(self.files(**config("internet", "box:22"))["groups.rules"])
+        pause = """case $1 in
+            1) cp next groups.rules ;;
+            2) cp kernel/filter.KIWI_GROUPS_FWD seen; : > groups.rules ;;
+            3) exit 1 ;;
+        esac"""
+        self.assertEqual(self.start(d, pause=pause)[0], "open groups=all")
+        self.assertIn("-s 10.8.6.1/32 -d 10.8.0.9 -p tcp --dport 22 -j DROP", (d / "seen").read_text())
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", access.NODE)), "DROP")
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", CONTROL, "443")), "ACCEPT")
+
+    def test_a_new_block_survives_a_damaged_rule_in_the_file_that_brings_it(self):
+        def config(*block):
+            return dict(groups=dict(GROUPS, ops=access.group(3, admin=True, block=list(block))), member_of={"a": ["ops"]}, device_ips={"a": "10.8.6.1"})
+        d = self.folder(**config("internet"))
+        there = self.folder(**config("internet", "box:22"))
+        new = {name: (there / name).read_text() for name in ("groups.rules", "groups.spare", "groups.minimum")}
+        text = new["groups.rules"]
+        line = next(x for x in text.splitlines() if x.startswith("-A KIWI_GROUPS_FWD -s 10.8.6.1/32 -d 10.8.0.9"))
+        for spare in (new["groups.spare"], ""):
+            for name, body in (("rules", text.replace(line + "\n", "", 1)), ("spare", spare), ("minimum", new["groups.minimum"])):
+                (d / ("next." + name)).write_text(body)
+            self.start(d, pause='[ "$1" = 1 ] || exit 1; for f in rules spare minimum; do cp next.$f groups.$f; done')
+            with self.subTest(spare=bool(spare)):
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", access.NODE)), "DROP")
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", CONTROL, "443")), "ACCEPT")
+            d = self.folder(**config("internet"))
+
+    def test_closed_retires_the_watch_before_it_can_retry(self):
+        d = self.folder(**self.FULL)
+        pause = """case $1 in
+            1) sh start.sh closed && : > fail ;;
+            13) exit 1 ;;
+        esac"""
+        self.start(d, fail="link add wg-fed", pause=pause)
+        self.assertIn("-A KIWI_FORWARD -j KIWI_SHUT", self.chain(d, "KIWI_FORWARD"))
+
+    def test_an_ungrouped_device_in_the_plain_subnet_does_not_inherit_boot_access(self):
+        d = self.folder(wg_subnet="10.8.0.1/24", no_group_subnet="10.8.0.64/26", admin_from_mesh=True, unlock_tunnels=[61005])
+        for file in ("groups.rules", "groups.spare", "groups.minimum"):
+            (d / file).write_text("")
+        self.start(d)
+        rules = self.rules(d)
+        self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.8.0.77", access.NODE)), "DROP")
+        boot = [ipaddress.ip_network(line.split()[5]) for line in self.chain(d, "KIWI_PREROUTING", "nat") if line.endswith("-j KIWI_BOOT")]
+        self.assertFalse(any(ipaddress.ip_address("10.8.0.77") in net for net in boot))
+        self.assertTrue(any(ipaddress.ip_address("10.8.0.60") in net for net in boot))
+
+    def test_start_with_pre_member_of_rules(self):
+        d = self.folder()
+        shutil.copy(Path(__file__).with_name("pre-member-of.rules"), d / "groups.rules")
+        for name in ("groups.spare", "groups.minimum"):
+            (d / name).unlink()
+        self.assertEqual(self.start(d)[0], "open", self.said)
+        for src, dst, want in (("10.8.3.7", CONTROL, "ACCEPT"), ("10.8.6.7", access.NODE, "ACCEPT"),
+                               ("10.8.6.7", CONTROL, "DROP"), ("10.8.0.60", access.NODE, "ACCEPT")):
+            self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet(src, dst)), want)
+
+    def test_closed_uses_the_device_before_its_admin_range(self):
+        groups = dict(GROUPS, limited=access.group(4, admin=True, peers=False), ordinary=access.group(5))
+        ips = {"up": "10.8.6.7", "down": "10.8.3.7", "plain": "10.8.0.70", "one": "10.8.3.8", "two": "10.8.0.71"}
+        members = dict(up=["ops"], down=["ordinary"], plain=["ordinary"], one=["limited"], two=["limited"])
+        for good in ("rules", "minimum", "none"):
+            d = self.folder(groups=groups, member_of=members, device_ips=ips, admin_from_mesh=True)
+            for name in ("groups.rules", "groups.spare", "groups.minimum")[:{"rules": 0, "minimum": 2, "none": 3}[good]]:
+                (d / name).write_text("")
+            self.start(d, "closed")
+            rules = self.rules(d)
+            for name, src in ips.items():
+                with self.subTest(good=good, name=name):
+                    for dst, port in ((CONTROL, "443"), (access.NODE, "22"), ("10.8.6.9", "22")):
+                        allowed = name == "up" or name in ("one", "two") and dst != "10.8.6.9"
+                        self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet(src, dst, port)),
+                                         "ACCEPT" if allowed else "DROP", dst)
+
+    def test_admin_blocks_still_apply_without_files_and_during_recovery(self):
+        groups = dict(GROUPS, ops=access.group(3, admin=True, block=["box:22"]),
+                      cautious=access.group(5, admin=True, block=["c:443", "internet"]))
+        d = self.folder(groups=groups, member_of={"one": ["cautious"]}, device_ips={"one": "10.8.3.7"})
+        (d / "groups.rules").rename(d / "good")
+        for name in ("groups.spare", "groups.minimum"):
+            (d / name).write_text("")
+        self.assertEqual(self.start(d)[0], "open groups=all")
+        for args in ((), ("closed",)):
+            if args:
+                self.start(d, *args)
+            for src, want in (("10.8.3.7", ["ACCEPT", "DROP"]), ("10.8.3.8", ["DROP", "ACCEPT"])):
+                with self.subTest(src=src, args=args):
+                    self.assertEqual([self.verdict(self.rules(d), "KIWI_FORWARD", self.packet(src, dst, port))
+                                      for dst, port in ((access.NODE, "22"), (CONTROL, "443"))], want)
+        self.assertEqual(self.start(d, pause='[ "$1" = 1 ] || exit 1; cp good groups.rules')[0], "open")
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.7", CONTROL, "443")), "DROP")
+
+    def reaches(self, d, *ways):
+        """(ADDRESS, TO, PORT) of each way: is it there? To the Internet it leaves by eth0."""
+        rules = self.rules(d)
+        return "".join("+" if self.verdict(rules, "KIWI_FORWARD", self.packet(src, dst, port, **({"-o": "eth0"} if dst == "1.1.1.1" else {}))) == "ACCEPT" else "-"
+                       for src, dst, port in ways)
+
+    MACHINE = access.RECORDS + [(CONTROL, "c.home"), (CONTROL, "control.c.home"), ("10.8.0.7", "other.home")]
+
+    def test_a_block_that_the_kernel_refuses_closes_that_group_alone(self):
+        """The block itself holds, for the whole address then. The VPN comes up, and the rest of the ways of the same admins to SSH and the control node stay."""
+        ops, kids, one, node = "10.8.3.7", "10.8.6.7", "10.8.6.9", access.NODE
+        ways = [(ops, CONTROL, "443"), (ops, "10.8.0.7", "22"), (ops, node, "22"), (one, CONTROL, "443"), (CONTROL, node, "22"), (kids, node, "80")]
+        for block, member, refuse, closed, opened, state in (
+                ("box:19132", {}, "-s 10.8.3.0/24 .*-p udp", "++--+-", "++--++", "ops"),
+                ("box:19132", {"one": ["ops"]}, "-s 10.8.6.9/32 .*-p udp", "+++++-", "++++++", "device.one"),
+                ("c:19132", {}, "-s 10.8.3.0/24 .*-p udp", "-++-+-", "-++-++", "ops"),
+                ("box:19132", {}, "-s 10.8.3.0/24 .*-j (ACCEPT|DROP)", "----+-", "----++", "ops")):
+            for good in (True, False):
+                d = self.folder(groups=dict(GROUPS, ops=access.group(3, admin=True, block=[block])), member_of=member, device_ips={"one": one}, dns_records=self.MACHINE)
+                for name in () if good else ("groups.rules", "groups.spare", "groups.minimum"):
+                    (d / name).write_text("")
+                with self.subTest(refuse=refuse, block=block, good=good):
+                    self.start(d, "closed", refuse=refuse)
+                    self.assertIn("-A KIWI_FORWARD -j KIWI_SHUT", self.chain(d, "KIWI_FORWARD") or [], self.said)
+                    self.assertEqual(self.reaches(d, *ways), closed)
+                    self.assertEqual(self.start(d, refuse=refuse)[0], "open groups=" + (state if good else "all"), self.said)
+                    self.assertEqual(self.reaches(d, *ways), opened if good else closed)
+        # the same with a rule that comes while the VPN is open, until the kernel takes it
+        d = self.folder(dns_records=self.MACHINE)
+        (d / "next").write_text(self.files(groups=dict(GROUPS, ops=access.group(3, admin=True, block=["box:19132"])), dns_records=self.MACHINE)["groups.rules"])
+        see = "mkdir seen.$1; cp kernel/filter.* seen.$1; "
+        self.assertEqual(self.start(d, refuse="-p udp --dport 19132", pause=see + "case $1 in 1) cp next groups.rules ;; 3) : > refuse ;; 5) exit 1 ;; esac")[0], "open")
+        for n, want in ((1, "++++++"), (2, "++--++"), (3, "++--++"), (5, "++++++")):
+            shutil.rmtree(d / "kernel")
+            shutil.copytree(d / ("seen.%d" % n), d / "kernel")
+            self.assertEqual(self.reaches(d, *ways[:3], ways[4], ways[5]), want[:3] + want[4:], n)
+
+    BLOCKED = dict(groups=dict(GROUPS, kids=dict(GROUPS["kids"], block=["box:8000"]), cautious=access.group(5, admin=True, block=["box:22"])),
+                   member_of={"one": ["ops", "cautious"]}, device_ips={"one": "10.8.6.9"})
+
+    def test_a_damaged_entry_with_a_block_closes_no_other_group(self):
+        """At a start, where start.sh compares the entries with the checksums it has built in."""
+        d = self.folder(**self.BLOCKED)
+        good = (d / "groups.rules").read_text()
+        ways = [("10.8.3.7", "1.1.1.1", "443"), ("10.8.6.9", CONTROL, "443"), ("10.8.6.9", access.NODE, "22"), ("10.8.6.7", access.NODE, "80"), ("10.8.6.7", access.NODE, "8000")]
+        total = re.sub(r"(# sum 10\.8\.6\.0/24 )\S{4}", r"\1beef", good)
+        rule = good.replace("-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.9 -p udp --dport 8000 -j DROP\n", "")
+        self.assertEqual(len({good, total, rule}), 3)
+        for primary, spare, state, want in ((total, good, "open", "++-+-"), (total, total, "open", "++-+-"), (rule, good, "open", "++-+-"), (rule, rule, "open groups=kids", "++---")):
+            (d / "groups.rules").write_text(primary)
+            (d / "groups.spare").write_text(spare)
+            self.assertEqual(self.start(d)[0], state, self.said)
+            self.assertEqual(self.reaches(d, *ways), want)
+
+    def test_a_restart_after_a_live_change_of_a_block(self):
+        """A group with a block and an admin's device in several groups change while the VPN runs. Then it starts again: with the start.sh of the same apply all
+        of it is there; with the one from before, or with files from before, what changed is closed and nothing else is."""
+        new = dict(groups=dict(self.BLOCKED["groups"], kids=dict(GROUPS["kids"], block=["box"]), cautious=access.group(5, admin=True, block=["box:22", "box:443"])))
+        new = dict(self.BLOCKED, **new)
+        files, before = self.files(**new), self.files(**self.BLOCKED)
+        files["groups.spare"], before["groups.spare"] = files["groups.rules"], before["groups.rules"]
+        ways = [("10.8.3.7", "1.1.1.1", "443"), ("10.8.6.9", CONTROL, "443"), ("10.8.6.9", access.NODE, "443"), ("10.8.6.9", access.NODE, "22"), ("10.8.6.7", access.NODE, "80")]
+        d = self.folder(**self.BLOCKED)
+        for name in ("rules", "spare", "minimum"):
+            (d / ("next." + name)).write_text(files["groups." + name])
+        self.assertEqual(self.start(d)[0], "open")
+        self.assertEqual(self.reaches(d, *ways), "+++-+")
+        self.assertEqual(self.start(d, pause='[ "$1" = 1 ] || exit 1; for f in rules spare minimum; do cp next.$f groups.$f; done')[0], "open", self.said)
+        self.assertEqual(self.reaches(d, *ways), "++---")
+        (d / "pause").unlink()
+        old_script = (d / "start.sh").read_text()
+        for spare in ("groups.spare", None):            # (cut off before the spare arrived, too)
+            (d / "groups.spare").write_text(files["groups.spare"] if spare else before["groups.spare"])
+            self.assertEqual(self.start(d)[0], "open groups=device.one,kids,cautious", self.said)
+            self.assertEqual(self.reaches(d, *ways), "++---")
+        there = self.folder(**new)
+        self.assertNotEqual((there / "start.sh").read_text(), old_script)
+        shutil.copy(there / "start.sh", d / "start.sh")
+        (d / "groups.spare").write_text(files["groups.spare"])
+        self.assertEqual(self.start(d)[0], "open", self.said)
+        self.assertEqual(self.reaches(d, *ways), "++---")
+        for name in ("groups.rules", "groups.spare", "groups.minimum"):
+            (d / name).write_text(before[name])
+        self.assertEqual(self.start(d)[0], "open groups=device.one,kids,cautious", self.said)
+        self.assertEqual(self.reaches(d, *ways), "++---")
+
+    def test_a_device_that_the_file_does_not_know_yet_is_closed_alone(self):
+        """start.sh has the device's own groups, the files are from before them: it does not get what the range has that it is in, and the range keeps it."""
+        d = self.folder(member_of={"down": ["kids"]}, device_ips={"down": "10.8.3.9"})
+        old = self.files()
+        for name in ("groups.rules", "groups.spare", "groups.minimum"):
+            (d / name).write_text(old.get(name, old["groups.rules"]))
+        self.assertEqual(self.start(d)[0], "open groups=10.8.3.9/32", self.said)
+        self.assertEqual(self.reaches(d, ("10.8.3.9", CONTROL, "443"), ("10.8.3.9", access.NODE, "22"), ("10.8.3.7", CONTROL, "443"), ("10.8.3.7", "1.1.1.1", "443")), "--++")
+
+    def test_a_live_file_with_a_damaged_rule_and_no_minimum_keeps_the_rights_in_use(self):
+        """Not those built into start.sh: they can be from before a block that came since."""
+        def config(*block):
+            return dict(groups=dict(GROUPS, ops=access.group(3, admin=True, block=list(block))))
+        d = self.folder(**config("internet"))
+        new = self.files(**config("internet", "box:22"))["groups.rules"]
+        (d / "next").write_text(new)
+        (d / "broken").write_text(new.replace("-A KIWI_GROUPS_FWD -s 10.8.3.0/24 -d 10.8.0.9 -p udp --dport 22 -j DROP\n", ""))
+        self.assertEqual(self.start(d, pause="case $1 in 1) cp next groups.rules ;; 2) cp broken groups.rules; cp broken groups.spare; rm groups.minimum ;; 3) ;; *) exit 1 ;; esac")[0],
+                         "open groups=ops", self.said)
+        self.assertEqual(self.reaches(d, ("10.8.3.7", access.NODE, "22"), ("10.8.3.7", CONTROL, "443")), "-+")
+
     def test_closed_never_gives_what_open_refuses(self):
         """Random groups, one inside another too: each way that is there while the VPN is closed is one that groups.rules gives, whichever of its two files is
-        good. With one of them an admin and the control node have the control node and SSH just as with the open rules."""
+        good, and also when the kernel refuses every rule with a port in it. With one of them an admin and the control node have the control node and SSH
+        just as with the open rules."""
         pick = random.Random(568)
         given = {n: 0 for n in ("both", "spare", "none")}
-        for n in range(45):
+        for n in range(90):
             nets = ["10.8.3.0/24", "10.8.3.64/26", "10.8.0.0/24", "10.8.0.24/31", "10.8.2.0/23", "10.8.0.0/22"] if n % 3 < 2 else ["10.8.3.0/24", "10.8.3.64/26", "10.8.2.0/24", "10.8.6.0/24"]
             groups = {"g%d" % i: dict(subnet=net, reach=pick.choice([["all"], ["all"], [], ["all", "box"], ["nodes"], ["apps"], ["c"], ["c:443"], ["box:22"], ["10.8.0.0/25"]]),
-                                      peers=pick.random() < .6, internet=pick.random() < .7, admin=pick.random() < .6)
+                                      peers=pick.random() < .6, internet=pick.random() < .7, admin=pick.random() < .6,
+                                      block=pick.choice([[], [], ["box:22"], ["c:443"], ["box"], ["peers"]]))
                       for i, net in enumerate(pick.choices(nets, k=pick.randint(1, 4)))}
             plain = pick.random() < .5
             d = self.folder(groups=groups, admin_from_mesh=plain)
@@ -680,8 +904,9 @@ exec %s "$@"
             good = list(given)[n % 3]
             for name in {"both": (), "spare": ("groups.rules",), "none": ("groups.rules", "groups.spare")}[good]:
                 (d / name).write_text("*filter\nCOMMIT\n")
-            self.start(d, "closed")
+            self.start(d, "closed", refuse="SHUT_MAY .* --dport " if n >= 45 else "")
             closed = self.rules(d)
+            self.assertTrue(closed, self.said)
             for src in ("10.8.3.7", "10.8.3.70", "10.8.0.60", access.NODE, "10.8.2.5", CONTROL):
                 at = ipaddress.ip_address(src)
                 admin = src == CONTROL or plain and at in ipaddress.ip_network("10.8.0.0/24") or any(g["admin"] for g in groups.values() if at in ipaddress.ip_network(g["subnet"]))
@@ -692,7 +917,7 @@ exec %s "$@"
                         if src != dst:
                             self.assertFalse((now, then) == ("ACCEPT", "DROP"), (good, packet, groups))
                             given[good] += now == "ACCEPT"
-                            if good != "none" and "-p" not in rest and admin and (dst == CONTROL or rest["port"] == "22"):
+                            if n < 45 and good != "none" and "-p" not in rest and admin and (dst == CONTROL or rest["port"] == "22"):
                                 self.assertEqual(now, then, (good, packet, groups))
         self.assertTrue(all(x > 60 for x in given.values()), given)
 

@@ -2651,14 +2651,14 @@ esac
             self.backup_script = read(self.backup_node("rt9", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         script = self.backup_script
         region = script[script.index("# ---- the restore test"):script.index('exec 9>"$DIR/lock"')]
-        name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        name = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("name", "recorded", "put_back"))
         d = os.path.join(self.tmp, "state")
         place = os.path.join(self.tmp, "place")
         os.makedirs(d, exist_ok=True)
         os.makedirs(place, exist_ok=True)
         prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault cloud wg)\ndeclare -A FROZEN BULK NO_RESTORE ASIDE=([vault]= [cloud]= [wg]=)\n"
                 'FROZEN[vault]="/v:/source/v"; BULK[vault]=""; NO_RESTORE[vault]=""\n'
-                'FROZEN[cloud]="cloud_db:/volume/cloud_db $DIR/dumps/cloud:/source$DIR/dumps/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
+                'FROZEN[cloud]="cloud_db:/volume/cloud_db\t$DIR/dumps/cloud:/source$DIR/dumps/cloud\t$DIR/holds/cloud:/source$DIR/holds/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
                 'FROZEN[wg]="/wg:/source/wg"; BULK[wg]=""; NO_RESTORE[wg]="it carries the mesh"\n'
                 "TARGETS=(https://backup.lychee.home)\nTARGET=${TARGETS[0]}\nASK_LIMIT=3m\n" % shlex.quote(d)
                 + name + "\n" + region +
@@ -2680,7 +2680,16 @@ restic() {
     fi
     case $1 in
         cat) return 0 ;;
-        snapshots) printf '[{"time":"2026-12-06T03:00:00Z","short_id":"%s"}]\n' "$3" ;;
+        snapshots) local paths='"/source/v"'
+                   [[ $3 != cloud-frozen ]] || paths="\"/volume/cloud_db\",\"/source$DIR/dumps/cloud\""
+                   [[ $3 != cloud-bulk ]] || paths='"/source/data"'
+                   [[ ${MOVED:-} != "$3" ]] || paths='"/source/before"'
+                   [[ -z ${ASTRAY:-} ]] || paths+=',"/source/before"'
+                   [[ ${MOVED:-} != cloud-frozen || $3 != cloud-frozen ]] || paths+=",\"/source$DIR/dumps/cloud\",\"/source$DIR/holds/cloud\""
+                   [[ ${UNREAD:-} != silent || ! -e $DIR/asked ]] || return 1
+                   printf '[{"time":"2026-12-06T03:00:00Z","paths":[%s],"short_id":"%s"}]\n' "$paths" "$3"
+                   [[ ${UNREAD:-} != first && ( ${UNREAD:-} != second || ! -e $DIR/asked ) ]] || return 1
+                   touch "$DIR/asked" ;;
         stats) local id=${*: -1}
                printf '{"total_size":%s,"total_file_count":%s,"snapshots_count":1}\n' \
                    "${CLAIM:-$(find "$SRC/$id" -type f -printf '%s\n' | awk '{s += $1} END {print s + 0}')}" "$(find "$SRC/$id" | wc -l)" ;;
@@ -2770,6 +2779,26 @@ trap 'test_clean' EXIT
         self.assertEqual(failed(src, BROKEN="1"), "the copy could not be read back")
         self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back than the copy holds \(\d+ of 999999\)$")
         self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
+        # made before a folder setting changed: it reads back whole, and a restore of it is refused (a review, 29 Dec 2026)
+        # (what backup.sh itself keeps, the dumps and the secrets' sums, lies where it was and is none of the app's data)
+        for unread in ("silent", "first", "second"):        # (first, second: it prints, and says that it failed)
+            self.assertEqual(failed(src, "vault", UNREAD=unread), "what the copy holds could not be read", unread)
+        for module, kind in (("vault", "vault-frozen"), ("cloud", "cloud-bulk"), ("cloud", "cloud-frozen")):
+            self.assertEqual(failed(src, module, MOVED=kind), "its newest copy holds none of the folders it has now: a restore would put nothing back")
+        # the folder that is still there is empty, the files lie where the app had them before: restored or read through
+        moved = self.server_with()
+        os.makedirs(os.path.join(moved, "vault-frozen/source/before"))
+        os.rename(os.path.join(moved, "vault-frozen/source/v/db.sqlite3"), os.path.join(moved, "vault-frozen/source/before/db.sqlite3"))
+        for tight in ("", "1"):
+            self.assertEqual(failed(moved, "vault", ASTRAY="1", TIGHT=tight),
+                             "its newest copy holds files, but none in the folders the app has now: a restore would put none of them back")
+        # a folder that the app no longer has, beside one with its files: nothing wrong
+        with open(os.path.join(moved, "vault-frozen/source/v/a b"), "w") as f:
+            f.write("a")
+        for tight in ("", "1"):
+            rc, out, err, lines, _d = self.restore_test("restore_test vault", moved, ASTRAY="1", TIGHT=tight)
+            self.assertEqual((rc, lines[0].split()[2]), (0, "ok"), out + err)
+        src = self.server_with()
         # its database without its files is no whole run (a review, 25 Dec 2026)
         shutil.rmtree(os.path.join(src, "cloud-bulk"))
         self.assertEqual(failed(src), "no backup holds its database and its files of one run")
@@ -7399,6 +7428,36 @@ class TestFederation(unittest.TestCase):
         n["node"]["git"]["public_accounts_open"] = True
         self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
 
+    def test_the_public_accounts_ask_nobody_for_consent(self):
+        """The same script as the network's own accounts': an app of this network, for people from outside (its stand-in for podman says
+        what Kanidm says, and a refusal can have the word Success in it)."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts-public"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        n["node"]["reverse-proxy"] = dict(n["node"]["reverse-proxy"], public=True, via="10.8.0.1")
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}
+        sh = read(self.render("accounts-public-consent", n), "kiwi/accounts-public.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts-public", "data"))
+        with open(os.path.join(base, "podman"), "w") as f:
+            f.write('''#!/bin/bash
+case "$*" in
+    *recover-account*) echo '{"new_password": "x"}' ;;
+    *show-basic-secret*) echo sekret ;;
+    *disable-consent-prompt*) s="$*"; echo "${s#* kanidm }" >> %s/log; echo "$SAYS" ;;
+esac
+''' % base)
+        os.chmod(os.path.join(base, "podman"), 0o755)
+        script = os.path.join(base, "accounts-public.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + os.path.join(base, "podman"), sh).replace("/home/user/docker", base))
+        for says, warned in (("Success", False), ("HTTP Error: 403 no Success", True)):
+            r = subprocess.run(["sh", script, "oauth", "git-public", "Forgejo", "https://git.example.org", "https://git.example.org/cb"],
+                               capture_output=True, text=True, env=dict(os.environ, SAYS=says))
+            self.assertEqual((r.returncode, json.loads(r.stdout)["secret"]), (0, "sekret"), r.stderr)
+            self.assertEqual("Kanidm keeps its consent page for git-public" in r.stderr, warned, r.stderr)
+        self.assertEqual(read(base, "log").splitlines(), ["system oauth2 disable-consent-prompt git-public"] * 2)
+
     def test_the_networks_own_accounts_stay_inside(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
@@ -7577,6 +7636,7 @@ esac
         self.assertEqual((again[:2], members), ((0, []), ""))
         self.assertIn("system oauth2 create-public kiwi-display-name Display name https://id.sh3.home/display-name", first[2])
         self.assertIn("system oauth2 add-redirect-url kiwi-display-name https://id.sh3.home/display-name/back", first[2])
+        self.assertIn("system oauth2 disable-consent-prompt kiwi-display-name", first[2])
         # Kanidm's own way back, which a new version of it may bring, does not last past the next apply; and one that does
         # not take the change is no success
         self.assertEqual(setup_of({}, "idm_all_persons", stuck=True)[0][0], 1)
@@ -7587,6 +7647,7 @@ esac
         n["node"]["modules"].append("accounts-public")
         first, _again, members = setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", app="accounts-public")
         self.assertEqual((first[:2], members), ((0, ["group remove-members idm_people_self_name_write idm_all_persons"]), ""))
+        self.assertIn("system oauth2 disable-consent-prompt kiwi-display-name", first[2])
         self.assertEqual(setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", down=True, app="accounts-public")[0][0], 1)
         n["node"]["modules"].remove("accounts-public"); del n["node"]["accounts-public"]
         first, again, members = setup_of({"self_rename": True}, "")
@@ -7716,6 +7777,7 @@ esac
                     '  *recover-account*) echo \'{"new_password": "x"}\' ;;\n'
                     '  *show-basic-secret*) echo sekret ;;\n'
                     '  *"oauth2 list"*) echo "name: old-sh3" ;;\n'
+                    '  *disable-consent-prompt*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; [ -n "$REFUSED" ] && echo "HTTP Error: 403 Forbidden, no Success" >&2 || echo Success ;;\n'
                     '  *" kanidm "*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; echo "$*" | grep -o "KANIDM_URL=[^ ]*" >> ' + log + '.url ;;\n'
                     'esac\n')
         os.chmod(fake, 0o755)
@@ -7727,6 +7789,7 @@ esac
             open(log, "w").close()
             r = subprocess.run(["sh", script, "oauth"] + list(words), capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("consent", r.stderr)
             with open(log) as f:
                 return json.loads(r.stdout), f.read().splitlines()
         answer, cmds = oauth("immich-sh3", "Immich on sh3", "https://immich.sh3.home", "https://immich.sh3.home/auth/login",
@@ -7754,6 +7817,13 @@ esac
         self.assertIn("system oauth2 create git-sh3 Forgejo on sh3 https://git.sh3.home", cmds)
         self.assertIn("system oauth2 warning-insecure-client-disable-pkce git-sh3", cmds)
         self.assertIn("system oauth2 update-scope-map git-sh3 idm_all_persons openid email profile groups", cmds)
+        # the network's own app asks nobody for consent, and nothing is said of a client that was there (old-sh3: made by hand, say).
+        # Kanidm's command line ends well when it refuses: what it says counts, and the app has its login all the same
+        self.assertEqual([c for c in cmds if "consent" in c], ["system oauth2 disable-consent-prompt git-sh3"])
+        r = subprocess.run(["sh", script, "oauth", "git-sh3", "Forgejo", "https://git.sh3.home", "https://git.sh3.home/cb"],
+                           capture_output=True, text=True, env=dict(os.environ, REFUSED="1"))
+        self.assertEqual((r.returncode, json.loads(r.stdout)["secret"]), (0, "sekret"), r.stderr)
+        self.assertIn("Kanidm keeps its consent page for git-sh3: HTTP Error: 403 Forbidden, no Success", r.stderr)
         # only a group's members (the game page): the group is made, everyone else is no longer mapped
         _answer, cmds = oauth("control-sh3", "Game page on sh3", "https://play.sh3.home", "https://play.sh3.home/back", "--group", "games")
         self.assertIn("system oauth2 add-redirect-url control-sh3 https://play.sh3.home/back", cmds)
@@ -11272,9 +11342,9 @@ class TestLanGroups(unittest.TestCase):
         self.assertNotIn("mesh_routes", gw)                        # (it goes through the VPN client)
         gone = gw[gw.index("rules_del() {"):gw.index("\n}\n", gw.index("rules_del() {"))]
         for rule in ('-D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT', '-D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE"',
-                     "-t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE", "-t mangle -D FORWARD -o kiwi-mesh-+", "-j KIWI_GW_LAN\\)$/"):
+                     "-t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE", "-t mangle -D FORWARD -o kiwi-mesh-+"):
             self.assertIn(rule, gone)
-        self.assertNotIn("RANGE", gw)
+        self.assertIn('\nVPN_RANGES=""\n', gw)                     # (no groups here: nothing is closed)
 
     def test_the_gateway_keeps_a_group_of_the_home_network_to_what_it_was_given(self):
         m = json.loads(json.dumps(MACHINES["m1"]))
@@ -11287,11 +11357,11 @@ class TestLanGroups(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
         with open(path) as f:
             gw = f.read()
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -j DROP", gw)
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.30.0/24 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -j DROP", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.30.0/24 -j RETURN", gw)
         self.assertIn("# lan group rule bogus: not understood, left out", gw)
-        self.assertLess(gw.index('-d "$VPN_SUBNET" -j ACCEPT'), gw.index('-d "$VPN_SUBNET" -j KIWI_GW_LAN'))   # inserted later: checked first
+        self.assertLess(gw.index("\nlan_groups || exit 1\n"), gw.index('-d "$VPN_SUBNET" -j ACCEPT', gw.index("\nlan_groups ||")))
         self.assertNotIn("KIWI_GW_LAN -s", self._gw_without_groups())
 
     def _gw_without_groups(self):

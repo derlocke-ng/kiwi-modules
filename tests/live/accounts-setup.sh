@@ -38,6 +38,7 @@ mkdir cli; k() { podman run --rm --network host -e KANIDM_URL=https://127.0.0.1:
   -e KANIDM_NAME=idm_admin -e KANIDM_PASSWORD="$pw" -v "$D/cli:/root:z" $K/tools:$V kanidm "$@" </dev/null; }
 again; k system oauth2 get cloud > client.txt 2>&1
 is "the client has the admins' word" 'grep -q "kiwi_roles.*admin" client.txt'; is "and Immich's" 'grep -q "immich_role.*admin" client.txt'
+is "nobody is asked for consent" 'grep -q "oauth2_consent_prompt_enable: false" client.txt'
 is "everybody has theirs" 'grep -q "kiwi_roles:kiwi_not_admin.*user" client.txt && grep -q "kiwi_roles:idm_all_persons.*network" client.txt'
 is "the sign-up page's account is there" 'k service-account get kiwi-signup 2>&1 | grep "name: kiwi-signup" >/dev/null'
 run accounts-without.sh setup;              is "a setup without a sign-up page ends well" '[ $rc = 0 ]'; is "the token is gone" '[ ! -e km-accounts/signup/token ]'

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Several VPN groups per device (vpn-server 1.21.0):** `member_of` puts a device into several groups at its one address. What they give is added up. `block` in a group refuses machines, services, ports, `internet`, `peers` or `admin`, whatever another group gives. Devices in `no_group_subnet` reach the names (DNS) and nothing else.
+- With a linked network that has this network's own VPN subnet, devices of a group reach each other again when the group does not name that network.
+- VPN server: one rule that the kernel refuses, or one damaged entry in the groups' file, closes its own group only. Before, a refused rule could keep the whole VPN down.
+- Gateway (1.4.2): the VPN stays closed for the LAN whenever the rules of the LAN groups are not in the firewall, also after a reload of firewalld. The LAN's Internet and SSH go on. A full disk during an apply no longer takes the LAN's Internet away.
+- Backup (1.8.2): the restore test fails for a copy whose files all lie outside the folders the app has now, and when the backup server's answer failed.
+
 ## 0.245.0 — Firewalls closed from the start, linked networks for machines, admin pages closed to the Internet
 
 - **VPN server:** its firewall starts closed and opens as a whole. It starts on a kernel without IPv6 or without a table nothing needs. One partner network that cannot be set up no longer stops the others, and a route that failed is tried again.
