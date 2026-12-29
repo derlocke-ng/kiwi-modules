@@ -103,7 +103,9 @@ http.server.HTTPServer((addr, int(port)), H).serve_forever()
                     time.sleep(0.1)
                     said = Path(tmp, "said").read_text()
                     seen = json.loads(Path(tmp, "state").read_text()) if os.path.exists(tmp + "/state") else {}
-                    if "stays closed" in said or (seen.get("binds") or [""])[-1] == "0.0.0.0" and (seen["asked"] or not env["KIWI_ADMIN_PASSWORD"]):
+                    # asked, and what came of it: the mark, or why not (on a busy machine that is not half a second later)
+                    over = os.path.exists(tmp + "/kiwi-admin") or "could not make" in said or "did not let" in said
+                    if "stays closed" in said or (seen.get("binds") or [""])[-1] == "0.0.0.0" and (over or not env["KIWI_ADMIN_PASSWORD"]):
                         break
                 time.sleep(0.5)
             finally:
