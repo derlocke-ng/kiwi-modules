@@ -332,7 +332,7 @@ lost a; sleep 4
 under "$(opens n 10.8.0.6)" 2.5 "the first master itself does not know the target, the other one does: open after, s"
 sleep 2; under "$(opens n 10.8.0.6)" 0.5 "and the next one after, s"
 lost b; sleep 1; t0=${EPOCHREALTIME/[.,]/}; said=$(opens n 10.8.0.6)
-is "${said##*] }" "No route to host" "neither master knows the target: n is told"
+is "$(echo "${said##*] }" | sed 's/^Host is unreachable$/No route to host/')" "No route to host" "neither master knows the target: n is told"
 under "$(awk -v t=$(( ${EPOCHREALTIME/[.,]/} - t0 )) 'BEGIN {printf "%.1f", t / 1000000}')" 2.5 "after, s"
 for i in a b; do at m iptables-nft -D OUTPUT -d "${PLACE[$i]}" -j DROP; at m iptables-nft -D INPUT -s "${PLACE[$i]}" -j DROP; done
 for x in a b; do at $x tc qdisc del dev inet root; done

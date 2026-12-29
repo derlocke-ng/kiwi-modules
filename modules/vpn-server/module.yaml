@@ -86,11 +86,11 @@ backup:
     paths: ["${DOCKERDIR}/{{ container_prefix }}-vpn-server"]
 
 validate:
-  - when: "wg_subnet is not ipv4 or '/' not in wg_subnet"
+  - when: "wg_subnet is not ipv4(true) or '/' not in wg_subnet"
     error: "Set wg_subnet to an IPv4 network with a prefix length."
   - when: "mesh_subnet is not ipv4 or '/' not in mesh_subnet"
     error: "Set mesh_subnet to an IPv4 network with a prefix length."
-  - when: "phones_subnet and (phones_subnet is not ipv4 or '/' not in phones_subnet)"
+  - when: "phones_subnet and (phones_subnet is not ipv4(true) or '/' not in phones_subnet)"
     error: "Set phones_subnet to an IPv4 network with a prefix length."
   - when: "control_ip and (control_ip is not ipv4 or '/' in control_ip or mesh_subnet is not holding(control_ip))"
     error: "Set control_ip to the control node's IPv4 address in mesh_subnet."

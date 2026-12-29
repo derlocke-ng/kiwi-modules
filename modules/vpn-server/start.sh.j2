@@ -116,6 +116,13 @@ sift() {        # each part of $rules by itself, in chains that nobody uses: whi
     tidy
 }
 put() { printf '%s\n' "$rules" | load "$@"; }
+lacks() {       # TABLE: this kernel has no such table, and no rule needs it once the parts that stay out are gone
+    ! "$ipt" -w 5 -t "$1" -S >/dev/null 2>&1 && printf '%s\n' "$rules" | awk -v table="$1" -v left=" $left " '
+        $1 == "part" { part = $2; other = 0; next }
+        $1 == "else" { other = 1; next }
+        $1 == table && other == (part != "" && index(left, " " part " ") > 0) { exit bad = 1 }
+        END { exit bad }'
+}
 
 probe() {       # TABLE NAME RULE: no hook reaches this chain
     printf '*%s\n:KIWI_TRY_%s - [0:0]\n-A KIWI_TRY_%s %s\nCOMMIT\n' "$1" "$2" "$2" "$3" | restore 2>/dev/null
@@ -201,7 +208,7 @@ read_groups() {
     if [ -n "$bad" ]; then
         backup=$(cat "$spare" 2>/dev/null) || backup=''
         if printf '%s\n' "$backup" | whole_file; then
-            if [ "$shut" = all ]; then groups=$backup
+            if [ "$shut" = all ]; then groups=$backup               # (its names: every group stays closed until a good file is there)
             else
                 repaired=$(from_spare) || return 1
                 if printf '%s\n' "$repaired" | whole_file; then groups=$repaired; fi
@@ -1022,7 +1029,7 @@ tables() {
             for part in $missing; do
                 if ! is_left "$part"; then leave "$part"; anew="$anew $part"; fi
             done
-            "$table" || return 1
+            "$table" || lacks "$([ "$table" = marks ] && echo mangle || echo nat)" || return 1
         fi
     done
 {% if has_vpn_client %}

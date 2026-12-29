@@ -823,6 +823,25 @@ exec %s "$@"
         state, calls = self.start(d, refuse=whole, pause="[ $1 -lt 10 ] || : > refuse; [ $1 -lt 16 ]")
         self.assertEqual((state, [x for x in calls if "replace default" in x and "table" not in x][-1]), ("open", "ip route replace default via 172.20.0.3"), self.said)
 
+    def test_a_kernel_without_a_table_that_nothing_needs(self):
+        """No mangle table at all (some rented containers): there it only cuts the packet size, and the VPN opens without."""
+        for needed in (False, True):
+            d = self.folder(**(self.FULL if needed else {}))
+            tool = d / "bin/iptables-nft"
+            tool.write_text(tool.read_text().replace('case "$*" in\n', 'case "$*" in\n    *"-t mangle"*) exit 3 ;;\n', 1))
+            state, calls = self.start(d, refuse="^[*]mangle", pause="exit 1")
+            self.assertEqual(state.split()[0], "open", self.said)
+            self.assertIn("mss" if not needed else "marks", state.split("without=")[1].split(","), state)
+            self.assertIsNone(self.chain(d, "KIWI_FORWARD", "mangle"))
+            self.assertTrue(self.chain(d, "KIWI_FORWARD"))
+
+    def test_a_vpn_range_written_with_an_address_in_it(self):
+        """10.8.0.1/24, as a wg0.conf has it: every command here takes it, so it is no error."""
+        for name in ("wg_subnet", "phones_subnet"):
+            rule = next(v["when"] for v in access.modules.ModuleSet().modules["vpn-server"].meta["validate"] if name in v["when"])
+            for value, wrong in (("10.8.0.1/24", False), ("10.8.0.0/24", False), ("10.8.0.0/255.255.255.0", True), ("10.8.0.1", True), ("fd00::/64", True)):
+                self.assertEqual(bool(access.modules._jinja().compile_expression(rule)(**{name: value})), wrong, (name, value))
+
     def test_a_group_of_one_address_opens_again(self):
         for net in ("10.8.6.7", "10.8.6.7/32"):
             d = self.folder(groups=dict(GROUPS, kids=dict(subnet=net, reach=["box"])))
