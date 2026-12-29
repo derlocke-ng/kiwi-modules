@@ -144,7 +144,7 @@ class TestRender(unittest.TestCase):
         self.assertEqual(cli.main(["render", self.write(name, data), "-o", out]), 0)
         return out
 
-    def stack_of(self, data, ready=None, runtime="podman", moving=None, leased=None):
+    def stack_of(self, data, ready=None, runtime="podman", moving=None, leased=None, linked=None):
         """(spec, bundle) of a machine file's data, with parts kept ready ({part: (settings, files)})."""
         from kiwimodules import machine as machinemod, profiles as profmod
         data = dict(data)
@@ -154,7 +154,7 @@ class TestRender(unittest.TestCase):
         ms = modules.discover()
         resolver.resolve_settings(profile, m, ms)
         spec = resolver.stack_spec(m, profile, m.dns_records, master_ip=m.master_ip, ca_cert=m.ca_cert, ready=ready,
-                                   moving=moving, leased=leased)
+                                   moving=moving, leased=leased, linked=linked)
         return m, modules.Renderer(ms).render(spec)
 
     def test_unused_app_settings(self):
@@ -4294,6 +4294,32 @@ esac
         gateway = self.render("gw2-needed", self._mesh_gateway())
         for out, unit in ((mesh, "kn-mesh.service"), (mesh, "kn-mesh-watch.service"), (gateway, "kn-gateway.service")):
             self.assertRegex(read(out, "host-units/" + unit), r"(?m)^\[X-Kiwi\]\n(?:[^\[\n].*\n)*Needed=yes$", unit)
+
+    def test_a_node_asks_a_linked_networks_service(self):
+        """A share between two Nextclouds: each asks the other itself, from its node (kiwi-server backlog 608, the lab, 29 Dec
+        2026). The linked network's VPN subnet goes through the first master, which holds the link; its CA lies beside this
+        network's own, and Nextcloud takes both although they have one name."""
+        out = self.render("ask", self._mesh_node("ask"))
+        with open(os.path.join(out, "kiwi", "mesh.sh")) as f:
+            self.assertNotIn("the linked networks' VPN subnets", f.read())
+        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.0/16", "cas": ["A", "B"]}])
+        with open(os.path.join(out, "kiwi", "mesh.sh"), "w") as f:
+            f.write(b.files["kiwi/mesh.sh"][0])
+        net = self._run_mesh(out, os.path.join(self.tmp, "ask-run"))
+        self.assertIn("AllowedIPs=10.8.0.0/16,10.179.0.0/16\n", read(net, "50-kiwi-mesh-a.netdev"))
+        self.assertIn("[Route]\nDestination=10.179.0.0/16\nPreferredSource=10.8.0.7\n", read(net, "50-kiwi-mesh-a.network"))
+        if os.path.exists(os.path.join(net, "50-kiwi-mesh-b.netdev")):
+            self.assertNotIn("10.179", read(net, "50-kiwi-mesh-b.netdev"))
+        php = {}
+        for linked in ((), [{"name": "south", "mesh": "10.179.0.0/16", "cas": ["A", "B"]}]):
+            _m, b = self.stack_of(SH3, linked=linked)
+            files = {k: v[0] for k, v in b.files.items()}
+            php[bool(linked)] = files["nextcloud-aio-nextcloud/kiwi.config.php"]
+            self.assertEqual({k: v for k, v in files.items() if k.startswith("kiwi/ca/linked")},
+                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south-2.crt": "B\n"} if linked else {})
+        self.assertNotIn("allow_local_remote_servers", php[False])
+        self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", php[True])
+        self.assertIn("$CONFIG['default_certificates_bundle_path'] = '/etc/ssl/certs/ca-certificates.crt';", php[False])
 
     def test_a_machine_has_one_address_on_every_master(self):
         """docs/design/one-address.md: both masters' interfaces carry the machine's one address, the VPN subnet is routed

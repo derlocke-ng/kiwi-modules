@@ -1063,6 +1063,13 @@ one() {     # LETTER
     routes=$(printf '[Route]\nDestination=%s\nPreferredSource=%s\nMetric=%s' "$subnet" "$own" "${METRIC[$1]}")
     # the master itself always through its own tunnel: the watch asks it there, and its DNS server answers there
     if [ -n "${MASTER[$1]}" ]; then routes+=$(printf '\n[Route]\nDestination=%s/32\nPreferredSource=%s' "${MASTER[$1]}" "$own"); fi
+{% if linked_subnets %}
+    # the linked networks' VPN subnets, through the first master, which holds the links: what runs here may ask a service
+    # they opened (Nextcloud's shares between two clouds). What they open is their master's to say
+    local x; if [ "$1" = a ]; then for x in {{ linked_subnets | join(' ') }}; do
+        allowed+=",$x"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$x" "$own")
+    done; fi
+{% endif %}
     if [ "$1" = b ] && [ -n "$phones" ]; then
         allowed+=",$phones"; routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s' "$phones" "$own")
     fi

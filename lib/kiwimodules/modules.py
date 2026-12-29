@@ -829,7 +829,7 @@ class StackSpec:
                  variables=None, module_config=None, files=None, dns_records=None, lan_addresses=None, mesh_only=None,
                  service_user="user", master_ip="", mesh_subnet="10.8.0.0/16", domain="", runtime="podman",
                  ca_cert=None, auto_update="registry", wg_mtu=None, bridge_mtu=None, without=(), at_home=False,
-                 ready=(), moving=(), leased=(), name_servers=(), secrets=None, warnings=None):
+                 ready=(), moving=(), leased=(), name_servers=(), secrets=None, warnings=None, linked=()):
         if node_type not in ("master", "node"):
             raise KiwiError("node_type must be master or node")
         self.node_type = node_type
@@ -891,6 +891,9 @@ class StackSpec:
         # containers ask them too, instead of the names a copy of /etc/hosts gave them. Empty: as before
         self.name_servers = [str(x) for x in (name_servers or ()) if str(x).strip()]
         self.secrets = secrets      # the host's: what a generated secret was before the seeds since (held)
+        # the linked networks, for what asks another network's service from here (Nextcloud's shares between two clouds):
+        # {name, mesh: the VPN subnet it is reached at, cas: its CA certificates that sign its own names only}
+        self.linked = [dict(x) for x in linked or ()]
 
     def held(self, module, key, value):
         """A secret that an app keeps in its own data, for backup.sh: ["SUM:VALUE"], the one in force first, then the ones it was
@@ -1077,6 +1080,7 @@ class Renderer:
             # address of the container whose namespace it shares (the master)
             "dns_container_ip": self._netns_ip(spec, ips, "dns"),
             "ca_cert_dir": (spec.docker_dir + "/kiwi/ca") if spec.ca_cert else "",
+            "linked_subnets": [x["mesh"] for x in spec.linked if x.get("mesh")],
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
@@ -1960,6 +1964,9 @@ class Renderer:
         bundle.images = sorted(images)
         if spec.ca_cert:
             bundle.add_file("kiwi/ca/kiwiCA.crt", spec.ca_cert if spec.ca_cert.endswith("\n") else spec.ca_cert + "\n", 0o644)
+            for x in spec.linked:       # beside the network's own, for the containers that trust this folder
+                for i, pem in enumerate(x.get("cas") or ()):
+                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], "-%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
         if spec.runtime == "podman":
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(

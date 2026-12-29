@@ -582,7 +582,7 @@ def _home_address_as_mesh(host, where):
 
 
 def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_addresses=None, mesh_only=None, ready=None,
-               moving=None, leased=None, name_servers=None):
+               moving=None, leased=None, name_servers=None, linked=None):
     """`ready`: {part: (settings, files)} of parts kept ready here for the machine they run on,
     resolved as there (its settings, its secrets): see StackSpec.ready."""
     rs = host.role_settings
@@ -615,7 +615,8 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
         service_user=service_user(host),
         master_ip=master_ip, mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
         domain=host.domain, runtime=rs.get("runtime") or "podman", ca_cert=ca_cert,
-        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets, warnings=host.warnings)
+        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets, warnings=host.warnings,
+        linked=linked or ())
 
 
 
