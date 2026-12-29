@@ -1823,8 +1823,7 @@ move_to 1
         """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
         update that goes back can tell. What has none is on this list, with why."""
         without = {"portainer": "no shell in its image", "dns-up": "no shell in its image",
-                   "dhcphelper": "a relay: nothing to ask", "jdownloader": "its image's own init watches it",
-                   "netboot": "it answers on the LAN card only", "vip": "its own script checks the masters"}
+                   "jdownloader": "its image's own init watches it"}
         found = set()
         for d in sorted(os.listdir(os.path.join(ROOT, "modules"))):
             path = os.path.join(ROOT, "modules", d, "docker-compose.yml.j2")

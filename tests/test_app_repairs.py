@@ -351,6 +351,44 @@ curl() {
         self.assertNotIn("tries", script)
         self.assertIn("once it has an admin", self.renderer.ms.get("btcpay").logins[0].note)
 
+    def well(self, service, proc="", addr="", tcp=(), udp=()):
+        """Does a container's health check pass, with these programs, addresses and open ports?"""
+        test = service["healthcheck"]["test"]
+        self.assertEqual(test[0], "CMD-SHELL")
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, name in enumerate(proc.split()):
+                os.makedirs("%s/proc/%d" % (tmp, i + 1))
+                Path(tmp, "proc", str(i + 1), "comm").write_text(name + "\n")
+            os.makedirs(tmp + "/proc/net")
+            for name, state, ports in (("tcp", "0A", tcp), ("udp", "07", udp)):
+                Path(tmp, "proc/net", name).write_text("  sl  local_address rem_address   st\n" + "".join(
+                    "%4d: 0100007F:%04X 00000000:0000 %s 00000000:00000000\n" % (i, port, state) for i, port in enumerate(ports)))
+            Path(tmp, "ip").write_text("#!/bin/sh\necho '2: lan0    inet %s brd 192.168.1.255 scope global lan0'\n" % addr)
+            os.chmod(tmp + "/ip", 0o755)
+            return subprocess.run(["sh", "-c", test[1].replace("$$", "$").replace("/proc/", tmp + "/proc/")],
+                                  env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"])).returncode == 0
+
+    def test_an_update_that_leaves_a_network_app_dead_is_seen(self):
+        dhcp = dict(dhcp_enabled=True, dhcp_start="192.168.1.100", dhcp_end="192.168.1.200", dhcp_router="192.168.1.1")
+        for rt in ("podman", "docker"):
+            svcs = self.stack({"vip": dict(address="192.168.1.70/24", password="pairpass"), "dns": dhcp, "dhcp-relay": dict(follow="192.168.1.70"),
+                               "netboot": dict(address="192.168.1.5", http_port=8067)}, runtime=rt).compose["services"]
+            vip, relay, netboot = (svcs["kn-" + n] for n in ("vip", "dhcphelper", "netboot"))
+            for s in (vip, relay, netboot):
+                self.assertEqual(s["labels"], {"kiwi.update.go-back": "true"})
+            self.assertTrue(self.well(vip, "keepalived keepalived"))            # the holder and the standby alike
+            self.assertTrue(self.well(vip, "keepalived sh keepalived dig"))
+            self.assertFalse(self.well(vip, "keepalived sh"))
+            self.assertTrue(self.well(netboot, tcp=[22, 8067], udp=[69]))
+            for ports in (dict(tcp=[8067]), dict(udp=[69]), dict(tcp=[69], udp=[8067])):
+                self.assertFalse(self.well(netboot, **ports))
+            self.assertTrue(self.well(relay, "sh dhcp-helper", "192.168.1.70/24"))
+            self.assertFalse(self.well(relay, "sh", "192.168.1.70/24"))
+            self.assertTrue(self.well(relay, "sh", "192.168.1.7/24"))           # the standby has nothing to relay
+        relay = self.stack({"dns": dhcp, "dhcp-relay": {}}).compose["services"]["kn-dhcphelper"]
+        self.assertTrue(self.well(relay, "dhcp-helper"))
+        self.assertFalse(self.well(relay, "sh"))
+
     def test_forwarded_logs(self):
         for routes in ({"names": {"chat.example.org": "10.8.0.3"}}, {"ports": [dict(port=1234, to="10.8.0.3:1234")]}):
             b = self.stack({"reverse-proxy": dict(network_mode="vpn-server", exposed=routes, logs_days=4), "fail2ban": {}}, master=True)
