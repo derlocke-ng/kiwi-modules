@@ -45,10 +45,10 @@ Y
 C=$W/out/km-vpn-server; S=$C/start.sh
 printf '#!/bin/sh\n[ -s %s/name-"$2" ] || exit 2\necho "$(cat %s/name-"$2") STREAM x"\n' "$W" "$W" > "$W/bin/getent"; chmod +x "$W/bin/getent"
 sed -i -e "1a wg() { if [ -e $W/nowg ] \&\& [ \"\$*\" = 'show wg0 endpoints' ]; then return 1; fi; command wg \"\$@\"; }" \
-    -e "s|^restore() {\$|&\n    [ ! -e $W/norestore ] \|\| { cat > /dev/null; return 1; }|" \
-    -e 's/while sleep 30; do relay_gate/while sleep 2; do relay_gate/' -e 's/now - \$3 < 300/now - $3 < 12/' \
+    -e "s|^restore() {.*|&\n    [ ! -e $W/norestore ] \|\| { cat > /dev/null; return 1; }|" \
+    -e 's/while sleep 5 \&\& current/while sleep 2 \&\& current/; s/n % 6))/n % 1))/' -e 's/now - \$3 < 300/now - $3 < 12/' \
     -e 's/--hashlimit-upto 30\/min --hashlimit-burst 30/--hashlimit-upto 1000\/sec --hashlimit-burst 1000/' "$S"
-grep -q 'while sleep 2; do relay_gate' "$S" || { echo "FAIL  start.sh is not as this drill knows it"; exit 1; }
+grep -q 'while sleep 2 && current' "$S" && grep -q 'n % 1)).*relay_gate' "$S" && grep -q nowg "$S" && grep -q norestore "$S" || { echo "FAIL  start.sh is not as this drill knows it"; exit 1; }
 # the container: its own /etc/wireguard and /run, and one mount namespace for both starts
 at m unshare -m --propagation private bash -c 'mkdir -p /etc/wireguard; mount --bind "$1" /etc/wireguard; mount --bind "$2/bin/getent" /usr/bin/getent
     mount -t tmpfs none /run; echo $$ > "$2/pid"; exec sleep 100000' _ "$C" "$W" & sleep 1
@@ -73,6 +73,7 @@ rm "$W/nowg"; sleep 4; t x yes "read again"
 echo "== iptables refuses the load"
 touch "$W/norestore"; sleep 4; t x no "an enrolled machine"; rm "$W/norestore"; sleep 4; t x yes "taken again"
 
+# (`again`: as run.sh asks for a start that did not come to its end)
 # a second start in the same container, after the home's name left the settings: h was let through until then
 second() {  # FILES WORDS: what is broken, h asking all the while
     local f from last=0 n=0
@@ -87,7 +88,7 @@ second() {  # FILES WORDS: what is broken, h asking all the while
     echo "      let through $n times, the last one $last ms after the start began (it took $(grep -c . "$W/again.log") lines of output)"
     if [ $last -lt 4000 ]; then echo "ok    $2: closed for the address of before"; else echo "FAIL  $2: the address of before still gets through"; bad=1; fi
     if [ -z "$1" ]; then t x yes "$2: the enrolled machine"; fi
-    for f in $1; do rm "$W/$f"; done; sleep 4; t x yes "$2: the enrolled machine, once all works"; t h no "$2: the home that left"
+    for f in $1; do rm "$W/$f"; done; in_m sh /etc/wireguard/start.sh again >> "$W/again.log" 2>&1; sleep 4; t x yes "$2: the enrolled machine, once all works"; t h no "$2: the home that left"
 }
 echo "== a second start"
 second "" "all works"
