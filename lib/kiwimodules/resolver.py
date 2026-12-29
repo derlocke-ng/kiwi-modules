@@ -325,7 +325,31 @@ def resolve_settings(role, host, modset=None):
             raise KiwiError("%s: unknown setting(s): %s" % (where, ", ".join(unknown)))
     host.role_files = files
     host.module_files = module_files
+    if role.stack:
+        _admin_pages(host, role, ms)
     return host.role_settings
+
+
+def _admin_pages(host, role, ms):
+    # Ask nginx_blocks for the actual names: a page can have two, or be switched off.
+    pages = {name: [] for name, cfg in host.module_settings.items() if "public_admin" in cfg}
+    if pages and host.module_settings.get("reverse-proxy", {}).get("public"):
+        renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
+        _, servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
+        for s in servers:
+            if s["public"]:
+                if s["admin_page"]:
+                    pages[s["module"]].append(s["server_name"])
+                for loc in s["extra_locations"]:
+                    if loc["admin"]:
+                        pages[s["module"]].append(s["server_name"] + loc["path"].split()[-1])
+    for name, names in pages.items():
+        if host.module_settings[name]["public_admin"]:
+            if not names:
+                _warn(host, "%s.public_admin does nothing without a public name." % name)
+        else:
+            for page in names:
+                _warn(host, "%s is closed for the Internet. Set %s.public_admin to true to open it." % (page, name))
 
 
 def _home_address_as_mesh(host, where):

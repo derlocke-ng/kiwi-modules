@@ -4,7 +4,7 @@ module:
   name: vault
   title: Passwords (Vaultwarden)
   summary: "Passwords on all your devices"
-  version: 1.3.1
+  version: 1.4.0
   description: "Vaultwarden — the Bitwarden-compatible password manager, behind the reverse proxy"
   category: security
   node_types: [node]
@@ -73,8 +73,8 @@ nginx:
   client_max_body_size: "525m"      # attachments, as Vaultwarden's own guide has it
   websocket: true
   extra_locations:
-    # Vaultwarden's admin page (with admin_token): from the VPN only, for the groups with the admin pages
-    - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+    # Vaultwarden serves this page only with admin_token set.
+    - { path: "^~ /admin", admin: true, proxy: true }
   comment: Vaultwarden
 
 backup:
@@ -120,6 +120,11 @@ settings:
     label: Admin page token
     help: "Empty: the admin page (/admin) stays off."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page for the Internet, under its public name."
+    default: false
   - key: sso_only
     label: Single sign-on only
     type: bool

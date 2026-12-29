@@ -4,7 +4,7 @@ module:
   name: reverse-proxy
   title: Reverse proxy (nginx)
   summary: "Opens the apps by name, with https"
-  version: 1.5.9
+  version: 1.6.0
   description: "nginx with TLS — one server block per service the other apps announce; certificates from the network's CA unless you bring your own. On a master it lives inside the WireGuard server's network namespace: the admin services get names, reachable from the VPN only"
   category: core
   node_types: [master, node]
@@ -197,7 +197,7 @@ settings:
   - key: public
     type: bool
     label: Public
-    help: "A service whose name is outside the network's domain (an app's public name) is public, with a certificate from Let's Encrypt; every other service, the admin services among them, answers the VPN only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master passes the public names on to the node through the VPN (TLS passthrough), and the node holds the certificates. The names need DNS records pointing at the master."
+    help: "A service whose name is outside the network's domain (an app's public name) is public, with a certificate from Let's Encrypt; every other service, the admin services among them, answers the VPN only. On a master: publishes 80 and 443. On a node: nothing is opened at home; the master passes the public names on to the node through the VPN (TLS passthrough), and the node holds the certificates. The names need DNS records pointing at the master. To open an admin page, turn on its public_admin setting too."
     default: false
   - key: acme_email
     label: Email for Let's Encrypt

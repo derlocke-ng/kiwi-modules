@@ -4,7 +4,7 @@ module:
   name: xmpp
   title: XMPP (ejabberd)
   summary: "Your own messenger, with groups and calls"
-  version: 2.1.0
+  version: 2.2.0
   description: "An XMPP (Jabber) server for your people: chats, group rooms, files, message history across devices. One service with up to three endpoints: the VPN (jabber.<hostname>), the Internet (a public domain) and Tor (an onion service). Or two separate servers, an internal and a public, that do not talk to each other. By default, people use an invite code or ask for an account at /join. With registration: true, anyone can sign up there or in an XMPP app after a CAPTCHA. It runs on a node or on the master; a node's public name comes in through the master"
   category: productivity
   node_types: [master, node]
@@ -129,8 +129,7 @@ nginx:
         - { path: "= /", config: "return 302 /join;" }
         # ejabberd's own sign-up page: the one page is /join
         - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
           config: >-
@@ -155,8 +154,7 @@ nginx:
         - { path: "= /", config: "return 302 /join;" }
         # ejabberd's own sign-up page: the one page is /join
         - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
           config: >-
@@ -182,8 +180,7 @@ nginx:
         - { path: "= /", config: "return 302 /join;" }
         # ejabberd's own sign-up page: the one page is /join
         - { path: "^~ /register", config: "return 302 /join;" }
-        # ejabberd's admin panel: from the VPN only, never from the internet or Tor
-        - { path: "^~ /admin", admin: true, proxy: true, config: "{% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}deny all;" }
+        - { path: "^~ /admin", admin: true, proxy: true }
         # the sign-up page: invite codes, requests, and the open way with a picture test (kiwi-server signup)
         - path: "/join"
           config: >-
@@ -217,6 +214,11 @@ settings:
     help: "A name that points at the master in DNS, like chat.example.org (a plain record: no proxy in front, XMPP is not web traffic). It opens the service to the Internet: this name comes after the @, people log in from anywhere and write with people on other servers. Apps on the VPN can still use the name above as the server to connect to."
     default: ""
     pattern: '[a-z0-9.-]*'
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page for the Internet, under its public name."
+    default: false
   - key: invites
     type: bool
     label: Invite codes
