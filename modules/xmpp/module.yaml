@@ -33,13 +33,14 @@ firewall:
   rules:
     # a node: the service is in the VPN client's network. Apps on the VPN reach it at the mesh address
     - "{% if node_type != 'master' %}-A INPUT -i tun0 -p tcp -m multiport --dports 5222,5223 -j ACCEPT{% endif %}"
-    # and what the master hands on from the Internet, from the master only
-    - "{% if forwarded and not two %}-A INPUT -i tun0 -s {{ via }} -p tcp -m multiport --dports 15222,15223,15269 -j ACCEPT{% endif %}"
-    # two instances: the public one has an address of its own
+    # Only the masters hand on connections from the Internet. With two instances the public one has its own address.
     - |
-      {% if forwarded and two %}{% for port in (15222, 15223, 15269) %}
-      -t nat -A PREROUTING -s {{ via }} -d {{ vpn_ip }} -p tcp --dport {{ port }} -j DNAT --to-destination {{ container_ip }}:{{ port }}
-      {% endfor %}{% endif %}
+      {% for ip in via | as_list if forwarded %}
+      {% if two %}{% for port in (15222, 15223, 15269) %}
+      -t nat -A PREROUTING -s {{ ip }} -d {{ vpn_ip }} -p tcp --dport {{ port }} -j DNAT --to-destination {{ container_ip }}:{{ port }}
+      {% endfor %}{% else %}
+      -A INPUT -i tun0 -s {{ ip }} -p tcp -m multiport --dports 15222,15223,15269 -j ACCEPT
+      {% endif %}{% endfor %}
 
 templates:
   compose: docker-compose.yml.j2

@@ -338,6 +338,8 @@ def _jinja():
     # what a VPN client's forwards and a list of masters take: settings that reach iptables and WireGuard (vpn-client, mesh)
     env.tests.update(host=_host, dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     env.filters["wg_key"] = wg_key
+    # kiwi-server can fill a list setting after the settings were read, with just one address.
+    env.filters["as_list"] = lambda value: value if isinstance(value, list) else [value] if value else []
     env.filters["parallel"] = parallel
     env.filters["boot_address"] = boot_address
     env.filters["boot_range"] = boot_range
@@ -358,6 +360,7 @@ def _jinja():
     # an address or a range, as nginx's allow and deny take it
     env.tests["network"] = lambda value: isinstance(value, str) and "%" not in value and _network(value) is not None
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))
+    env.tests["ipv4_address"] = lambda value: isinstance(value, str) and _address(value, 4)
     # what a VPN server's rules take: settings that reach iptables (vpn-server)
     env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
     _ENV = env
@@ -1057,6 +1060,8 @@ class Renderer:
         ctx["tor_via"], ctx["socks"], ctx["tor_taken"] = _vpn_socks(running, running.get("vpn-server", {}).get("server_ip", "10.8.0.1"),
                                                                    spec.mesh_subnet, spec.node_type, spec.at_home, spec.vpn_ip)
         ctx.update(_lower_keys(spec.variables))
+        # which masters hand public connections on to this node (also for Jabber and fail2ban)
+        ctx["via"] = (spec.module_config.get("reverse-proxy") or {}).get("via") or []
         return ctx
 
     def module_context(self, spec, ordered, base, name):
@@ -1718,7 +1723,6 @@ class Renderer:
         if (spec.module_config.get("reverse-proxy") or {}).get("public"):      # web sites: only with a public proxy
             _up, servers = self.nginx_blocks(spec, ordered, base)
             names = [s["server_name"] for s in servers if s["public"]]
-        base["via"] = str((spec.module_config.get("reverse-proxy") or {}).get("via") or "")
         ports = []
         for name in ordered:
             mod = self.ms.get(name)
@@ -1739,6 +1743,8 @@ class Renderer:
         for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule")):
             if name in ordered:
                 self.check_module(spec, ordered, base, name, about=about)
+        if base["via"]:
+            base["public_names"] = self.exposure(spec)[0]
         base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, ordered, base)
         return [{k: w[k] for k in ("app", "proto", "ports", "source")} for w in self.vpn_ways(spec, ordered, base)]
 
@@ -1815,9 +1821,6 @@ class Renderer:
                 self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
-        # a node's public names come through the master (via: its mesh address); the master
-        # knows which names and ports to hand on (exposed)
-        base["via"] = str(rp.get("via") or "")
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
         base["module_rules"] = self.vpn_rules(spec, own, base)

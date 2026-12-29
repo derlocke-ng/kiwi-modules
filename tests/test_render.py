@@ -3548,22 +3548,24 @@ trap 'test_clean' EXIT
         """A node with the mesh app has no VPN client's container: the machine itself is on the VPN and asks. The rendered
         script against a stand-in master and fail2ban: what counts as an address, what stays when the master is silent, and that
         the log says it once."""
-        out = self.render("own-mesh", self._public_mesh_node("own-mesh"))
+        data = self._public_mesh_node("own-mesh")
+        data["node"]["reverse-proxy"]["via"] = ["10.8.0.1", "10.8.0.2"]
+        out = self.render("own-mesh", data)
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("kn-vpn-client", yaml.safe_load(f)["services"])
         sh = read(out, "kiwi/fail2ban-own.sh")
         self.assertNotIn("vpn-client", sh)
         t = os.path.join(self.tmp, "own-run")
         os.makedirs(os.path.join(t, "bin"))
-        for tool, body in (("curl", 'for a; do :; done; echo "$a" >> $T/asked; [ -e $T/page ] || exit 7; cat $T/page'),
+        for tool, body in (("curl", 'for a; do :; done; echo "$a" >> $T/asked; case $a in *10.8.0.2/*) cat $T/second;; *) cat $T/page;; esac'),
                            ("runtime", 'case $1 in inspect) cat $T/started;; exec) cat >> $T/told;; esac')):
             with open(os.path.join(t, "bin", tool), "w") as f:
                 f.write("#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(t, "bin", tool), 0o755)
         sh = re.sub(r"(?m)^rt=.*$", "rt=runtime", sh).replace("/run/kiwi-fail2ban-own", os.path.join(t, "state"))
 
-        def run(page, started="1"):
-            for name, text in (("page", page), ("started", started), ("told", "")):
+        def run(page, started="1", second=""):
+            for name, text in (("page", page), ("second", second), ("started", started), ("told", "")):
                 if text is None:
                     os.remove(os.path.join(t, name))
                 else:
@@ -3579,7 +3581,7 @@ trap 'test_clean' EXIT
         self.assertIn("wrong logins can ban them", log)
         self.assertEqual(run(""), ([], ""))
         # the list, IPv6 too
-        told, log = run("203.0.113.7 2001:db8:1::7 ")
+        told, log = run("203.0.113.7", second="203.0.113.7 2001:db8:1::7 ")
         self.assertEqual((told, log.count("names the network's own public addresses again")), (["203.0.113.7", "2001:db8:1::7"], 1))
         self.assertEqual(run("203.0.113.7 2001:db8:1::7 "), ([], ""))              # nothing changed: nothing told
         # the master is silent: a fail2ban that started anew is told what the master named last
@@ -3589,7 +3591,7 @@ trap 'test_clean' EXIT
         self.assertEqual(told, ["203.0.113.7", "2001:db8:1::7"])
         self.assertIn("stay on the never-ban list", log)
         self.assertEqual(run("", started="2"), ([], ""))
-        self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own"})
+        self.assertEqual(set(read(t, "asked").split()), {"http://10.8.0.1/.well-known/kiwi-own", "http://10.8.0.2/.well-known/kiwi-own"})
         # a fail2ban that starts has no jails yet: not remembered as told, so the next minute tells it
         for tool, body in (("runtime", 'case $1 in inspect) cat $T/started;; exec) shift 3; exec "$@";; esac'),
                            ("fail2ban-client", '[ "$1" != status ] || { [ ! -e $T/up ] || echo "`- Jail list:   sshd, nginx"; exit 0; }; echo "$*" >> $T/told')):
@@ -3715,6 +3717,7 @@ trap 'test_clean' EXIT
         said = {}
         for on in ("mesh", "vpn-client"):
             data = self._ports_node("told-" + on[:3], on)
+            data["node"]["reverse-proxy"]["via"] = ["10.8.0.1", "10.8.0.2"]
             mm = machine.load(self.write("told-" + on, data))
             ms, profile = modmod.discover(), profiles.discover()[mm.role]
             resolver.resolve_settings(profile, mm, ms)
@@ -3725,6 +3728,7 @@ trap 'test_clean' EXIT
         self.assertIn("git", {a for a, _proto, _ports in ways})
         apps = lambda on: {(w["app"], w["proto"], tuple(w["ports"]), w["source"]) for w in said[on] if w["app"] not in (on, "ssh")}     # noqa: E731
         self.assertEqual(apps("mesh"), apps("vpn-client"))
+        self.assertEqual([w["source"] for w in said["mesh"] if w["ports"] == ["8443"]], ["10.8.0.1", "10.8.0.2"])
 
     def _firewalld(self):
         # The two lists can differ: a person may have added the same rule to just one. Record even an attempted second add.
