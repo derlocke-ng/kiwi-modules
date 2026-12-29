@@ -443,7 +443,14 @@ thaw() {
     done
     FROZEN_NOW=()
 }
-trap thaw EXIT
+restore_mark=''
+clear_mark() {
+    if [[ -n $restore_mark && -f $restore_mark && $(<"$restore_mark") == "$$" ]]; then
+        rm -f "$restore_mark"
+    fi
+    restore_mark=''
+}
+trap 'thaw; clear_mark' EXIT
 trap 'exit 143' TERM INT
 trap 'exit 129' HUP
 
@@ -1205,6 +1212,7 @@ restore() { # [--server URL] [--at TIME] MODULE...
     fi
     # an apply that looks at the apps now waits for the end instead of failing (kiwi-stack verify)
     local mark=${KIWI_RESTORING:-/run/kiwi-stack/restoring}
+    restore_mark=$mark
     mkdir -p "${mark%/*}" 2>/dev/null && echo "$$" > "$mark" || true
     for m; do
         [[ -n ${ASIDE[$m]} ]] || up=1
@@ -1268,7 +1276,7 @@ restore() { # [--server URL] [--at TIME] MODULE...
     [[ -z $up ]] || stack_up || rc=1
     [[ -z ${late[*]:-} ]] || start_late "${late[@]}" || rc=1
     set_secrets "$SET_WAIT" "${back[@]}" || rc=1
-    rm -f "$mark"; touch "$mark.ended" 2>/dev/null || true
+    clear_mark; touch "$mark.ended" 2>/dev/null || true
     for m in "${back[@]}"; do after_restore "$m" || rc=1; done
     for m in "${aside[@]}"; do
         # (a rebuilt machine's other apps are backed up again without it)
@@ -1441,7 +1449,8 @@ held() { # true while this machine must not back up; says why on stderr. WAITING
 due() {
     local limit=$(( 20 * 3600 )) now start
     now=$(date +%s)
-    start=$(date -d "today {{ at }}" +%s)
+    # When the clock jumps past the chosen time, use the next hour.
+    start=$(date -d "today {{ at }}" +%s 2>/dev/null || date -d "today {{ at[:2] | int + 1 }}:{{ at[3:] }}" +%s) || return 1
     (( now >= start && now - start < 3600 )) && limit=3600
     if [[ -f $DIR/last-success ]]; then
         start=$(( now - $(stat -c %Y "$DIR/last-success") ))
@@ -1513,7 +1522,9 @@ test_left() { # what a test cut short left (a power cut, a stop): only while no 
 }
 
 test_missed() { # waited|stopped: a test that a backup or a restore kept from running
-    echo "$(date +%s) $1" > "$TEST_MISSED"
+    local new=$TEST_MISSED.$$
+    echo "$(date +%s) $1" > "$new" && sync "$new" && mv -fT "$new" "$TEST_MISSED" ||
+        { rm -f "$new"; echo "restore test: could not write $TEST_MISSED" >&2; return 1; }
 }
 
 testable() { # the modules a test takes, in their order: those restored from here, with folders to keep
@@ -1770,7 +1781,7 @@ test_run() { # [MODULE]: a restore test, holding lock 9 from start to end
     if ! flock -n 9; then
         echo "restore test: a backup or a restore is running: waiting for it, at most $(( TEST_WAIT / 3600 )) hours"
         if ! flock -w "$TEST_WAIT" 9; then
-            test_missed waited
+            test_missed waited || return 1
             echo "restore test: the backup or the restore still runs: the test waits for the next day" >&2
             return 0
         fi

@@ -1246,8 +1246,13 @@ move_to 1
 
     def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
-        r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
-                           input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30)
+        with tempfile.TemporaryDirectory() as d:
+            scan = os.path.join(d, "strfry")
+            with open(scan, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(scan, 0o755)
+            r = subprocess.run([sys.executable, os.path.join(out, prefix + "-nostr-relay", "write-policy.py")],
+                               input="\n".join(requests) + "\n", capture_output=True, text=True, timeout=30, env=dict(os.environ, PATH=d))
         self.assertEqual(r.returncode, 0, r.stderr)
         return [json.loads(line) for line in r.stdout.splitlines()]
 
@@ -1275,6 +1280,50 @@ move_to 1
 
     def verdicts(self, answers):
         return [a["action"] for a in answers]
+
+    def test_review_warnings(self):
+        apps = {"btcpay": dict(data_dir="./pay", pay_hostname="pay.example.org"), "ai": dict(allow=["10.8.0.0/16"], model="test/model", models_dir="./models"),
+                "downloader": dict(download_dir="./dl"), "portainer": dict(listen="192.168.1.1"),
+                "tor": dict(listen="192.168.1.1", socks_bind="9091", countries="uk", socks_policy_accept="10.0.0.0/8,127.0.0.1"),
+                "backup-server": dict(through_vpn=True, offsite_url="https://dav.example.org", offsite_user="me",
+                                      offsite_password="offsite-word", keep_daily=-1),
+                "nostr-relay": dict(write_pubkeys=["A" * 64], keep_days=-1, max_filter_limit=0, notes_per_hour=-1),
+                "reverse-proxy": dict(TLS, public=True, via=["10.8.0.1"]), "control": {}}
+        m, b = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        for key in ("btcpay.data_dir", "first account", "127.0.0.1:5432", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
+                    "tor.socks_policy_accept", "9091/tcp", "ai.studio_key", "/dev/shm", "backup-server.through_vpn",
+                    "keep_daily", "write_pubkeys", "keep_days", "max_filter_limit", "notes_per_hour"):
+            with self.subTest(key=key):
+                self.assertIn(key, " ".join(m.warnings))
+        self.assertNotIn("offsite-word", " ".join(m.warnings))
+        self.assertIn("SOCKSPort 9091", b.files["kn-tor/etc/torrc"][0])
+
+    def test_review_shared_ports(self):
+        for on in (True, False):
+            cfg = {"vpn-client": {}, "downloader": dict(download_dir="/data", jdownloader=on, jd_extra_env={"WEB_LISTENING_PORT": "5810"}),
+                   "dns": dict(network_mode="vpn-client", web_port=5800)}
+            m, _ = self.stack_of(dict(SH3, node=dict(cfg, modules=list(cfg))))
+            self.assertEqual(any("5800/tcp" in w and "downloader" in w for w in m.warnings), on)
+
+    def test_review_relay(self):
+        proxy = dict(TLS, federation={"names": {"relay.sh3.home": {"allow": ["10.8.255.1"]}}})
+        apps = {"nostr-relay": {"write_pubkeys": [self.ADMIN]}, "reverse-proxy": proxy}
+        out = self.render("linked", dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        answers = self.ask_policy(out, [self.admin_list("banned", self.PERSON), self.post(self.PERSON, self.MESH_ADDRESS),
+                                        self.post(self.OTHER, self.MESH_ADDRESS, authed=self.PERSON),
+                                        self.post(self.OTHER, "10.8.255.1"), self.post(self.OTHER, self.MESH_ADDRESS)], prefix="kn")
+        self.assertEqual(self.verdicts(answers), ["accept", "reject", "reject", "reject", "accept"])
+
+    def test_review_failed_scan(self):
+        out, _ = self.relay_files("bad-scan")
+        scan = os.path.join(self.tmp, "strfry")
+        with open(scan, "w") as f:
+            f.write("#!/bin/sh\necho 'store unreadable' >&2\nexit 2\n")
+        os.chmod(scan, 0o755)
+        r = subprocess.run([sys.executable, os.path.join(out, "km-nostr-relay", "write-policy.py")],
+                           input=self.post(self.PERSON, self.MESH_ADDRESS), capture_output=True, text=True, env=dict(PATH=self.tmp))
+        self.assertEqual((r.returncode, r.stdout), (1, ""))
+        self.assertIn("store unreadable", r.stderr)
 
     def test_the_relay_takes_posts_from_both_vpn_ranges(self):
         node = self._mesh_node("posts")
@@ -2293,7 +2342,7 @@ esac
         picked the backup by the clock of the machine it went to (a review, 18 Dec 2026)."""
         script = read(self.backup_node("pair1", backup={"servers": ["https://a.home", "https://b.home"]}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "take_down", "restore", "came", "came_back", "release", "let_up"))
+                          for f in ("name", "service", "listed", "snapshot_at", "freshest", "freshest_of", "whole_run", "freshest_run", "take_down", "clear_mark", "restore", "came", "came_back", "release", "let_up"))
         funcs += "\nkeep_down() { :; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
 
         def restore(a, b=(), args="cloud"):         # what a.home and b.home hold: (kind, time, id)
@@ -2343,7 +2392,7 @@ esac
         """A stop that failed was not noticed, and the restore wrote under a running database (a review, 18 Dec 2026)."""
         script = read(self.backup_node("st1", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up")) + \
+                          for f in ("service", "ask", "runs", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up")) + \
             "\nkeep_down() { :; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for runs, want in (("inactive", (0, True)), ("active", (1, False))):
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -2366,7 +2415,7 @@ esac
         then it may come up again."""
         script = read(self.backup_node("st2", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "take_down", "restore", "came", "settled", "came_back", "release", "let_up", "unmask")) + \
+                          for f in ("service", "ask", "runs", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up", "unmask")) + \
             "\nmasked() { return 1; }\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }\nsleep() { :; }"
         # (how many stops are cancelled, whether it comes up again before it is marked, whether it does after)
         for cancelled, before, after, back in ((2, 0, 0, True), (0, 1, 0, True), (0, 1, 1, False)):
@@ -2392,7 +2441,7 @@ esac
         script = read(self.backup_node("st3", backup={"server": "https://backup.lychee.home"}, runtime="docker"), "kiwi/backup.sh")
         self.assertNotIn("in_turn", read(self.backup_node("st4", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh"))
         funcs = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0)
-                          for f in ("service", "ask", "runs", "in_turn", "take_down", "restore", "came", "settled", "came_back", "release", "let_up")) + \
+                          for f in ("service", "ask", "runs", "in_turn", "take_down", "clear_mark", "restore", "came", "settled", "came_back", "release", "let_up")) + \
             "\nHOLDS=$DIR/holds\nunmounted() { return 1; }\nmoving_from() { return 1; }\nhold_unknown() { :; }\nset_secrets() { :; }\nSET_WAIT=0\nmine() { false; }"
         for wait, again, back in (("9", 0, True), ("0", 0, False), ("9", 2, True)):    # (how long it waits, how often another start follows the stop)
             d = tempfile.mkdtemp(dir=self.tmp)
@@ -10882,7 +10931,7 @@ class TestRotateAttribute(unittest.TestCase):
         self.assertEqual(order, sorted(order))
 
     def test_database_passwords_are_literal_and_stay_off_the_command_line(self):
-        for name, roles in (("immich", ["immich"]), ("paperless", ["paperless"]), ("cloud", ["oc_nextcloud", "nextcloud"])):
+        for name, roles in (("immich", ["immich"]), ("paperless", ["paperless"]), ("firefox-sync", ["sync"]), ("cloud", ["oc_nextcloud", "nextcloud"])):
             setting = next(x for x in modules.discover().get(name).settings if x.key in ("database_password", "db_password"))
             run = setting.rotate_steps[-1]["run"]
             pw = r"one'$1\two"

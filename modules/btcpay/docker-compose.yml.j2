@@ -97,8 +97,8 @@ services:
     entrypoint: ["/bin/bash"]
     command: ["/kiwi-start.sh"]
     environment:
-      - KIWI_ADMIN={{ admin_address }}
-      - KIWI_ADMIN_PASSWORD={{ admin_password }}
+      - {{ ('KIWI_ADMIN=' ~ admin_address | replace('\r', ' ') | replace('\n', ' ')) | tojson }}
+      - {{ ('KIWI_ADMIN_PASSWORD=' ~ (admin_password | tojson if admin_password else '')) | tojson }}
       - BTCPAY_POSTGRES={{ db }};Application Name=btcpayserver;Database=btcpayserver{{ network }}
       - BTCPAY_EXPLORERPOSTGRES={{ db }};Application Name=btcpayserver;MaxPoolSize=80;Database=nbxplorer{{ network }}
       - BTCPAY_NETWORK={{ network }}

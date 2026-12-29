@@ -1,9 +1,12 @@
 """What reaches the apps, what they keep and how they start again."""
+import fcntl
+import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 import unittest
 
 import yaml
@@ -25,6 +28,157 @@ class Apps(unittest.TestCase):
         spec = modules.StackSpec("master" if master else "node", "box.home", list(cfg), domain="home",
                                  vpn_ip="10.8.0.1" if master else "10.8.0.2", module_config=cfg, **kw)
         return self.renderer.render(spec)
+
+    def test_review_payment_json(self):
+        email, password = '"a"@box.home', 'words: # " $x\nnext'
+        for rt in ("podman", "docker"):
+            b = self.stack({"btcpay": dict(admin_email=email, admin_password=password)}, runtime=rt)
+            env = dict(s.replace("$$", "$").split("=", 1) for s in b.compose["services"]["kn-btcpay"]["environment"])
+            if rt == "podman":
+                data, mode = b.files["kiwi/env/kn-btcpay.env"]
+                self.assertEqual(mode, 0o600)
+                self.assertIn("KIWI_ADMIN_PASSWORD=" + env["KIWI_ADMIN_PASSWORD"], data.splitlines())
+            script = b.files["kn-btcpay/start.sh"][0].split("    size=")[0] + '    echo "$body"\n}\nadmin'
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=True)
+            self.assertEqual(json.loads(result.stdout), dict(email=email, password=password, isAdministrator=True))
+
+    def test_review_firefox_password(self):
+        password = "a@:/#?%'$x: #"
+        for rt in ("podman", "docker"):
+            b = self.stack({"firefox-sync": dict(db_password=password)}, runtime=rt)
+            url = "postgres://sync:%s@kn-ffsync-db:5432/syncserver" % quote(password, safe="")
+            env = b.compose["services"]["kn-ffsync"]["environment"]
+            for name in ("SYNCSTORAGE", "TOKENSERVER"):
+                self.assertIn("SYNC_%s__DATABASE_URL=%s" % (name, url), env)
+            self.assertIn("POSTGRES_PASSWORD=" + password.replace("$", "$$"), b.compose["services"]["kn-ffsync-db"]["environment"])
+            if rt == "podman":
+                self.assertNotIn(url, b.quadlets["kn-ffsync.container"])
+                self.assertIn(url, b.files["kiwi/env/kn-ffsync.env"][0])
+
+    def test_review_sleeping_games(self):
+        cfg = {"games": dict(servers={"lab": dict(game="valheim", sleep=5)})}
+        for rt in ("podman", "docker"):
+            with tempfile.TemporaryDirectory() as d:
+                script = self.stack(cfg, runtime=rt, docker_dir=d).files["kiwi/games-sleep.sh"][0].split("watch()")[0]
+                mark = Path(d, "kiwi/backup/not-back/games")
+                mark.parent.mkdir(parents=True)
+                sleeping, restoring, lock = Path(d, "lab"), Path(d, "restoring"), Path(d, "starts.lock")
+                env = dict(os.environ, KS_SLEEPING=d, KIWI_RESTORING=str(restoring), KS_STARTS_LOCK=str(lock))
+                script += 'docker() { touch "$DIR/started"; }; systemctl() { docker; }; start_it lab\n'
+                sleeping.touch()
+                for block in (mark, restoring, lock, None):
+                    if block == lock and rt != "docker":
+                        continue
+                    with lock.open("w") as f:
+                        if block == lock:
+                            fcntl.flock(f, fcntl.LOCK_EX)
+                        elif block:
+                            block.touch()
+                        subprocess.run(["bash", "-c", script], env=env, timeout=3)
+                        self.assertEqual((sleeping.exists(), Path(d, "started").exists()), (bool(block), not block))
+                        if block and block != lock:
+                            block.unlink()
+
+    def test_review_store_mount(self):
+        server = dict(data_dir="/mnt/copies", offsite_url="https://dav.example.org/store", offsite_password="pass", offsite_user="me")
+        for rt in ("podman", "docker"):
+            with tempfile.TemporaryDirectory() as d:
+                b = self.stack({"backup-server": server}, runtime=rt, docker_dir=d)
+                for unit in ("kn-backup-offsite", "kn-backup-offsite-first"):
+                    for line in ("After=docker.service", "Requires=docker.service"):
+                        with self.subTest(unit=unit, runtime=rt):
+                            self.assertEqual(line in b.units[unit + ".service"], rt == "docker")
+                Path(d, "kn-backup-server").mkdir()
+                script = b.files["kiwi/backup-offsite.sh"][0].replace("/usr/local/bin/kiwi-stack", "mounted")
+                for args in ([], ["first"], ["bring-back"]):
+                    r = subprocess.run(["bash", "-c", 'mounted() { echo "$*"; return 1; }\n' + script, "offsite"] + args,
+                                       capture_output=True, text=True)
+                    with self.subTest(args=args):
+                        self.assertEqual((r.returncode, r.stdout.strip()), (1, "mounted /mnt/copies"))
+
+    def test_review_hub(self):
+        hub = dict(relays=["wss://relay.home"])
+        check = self.stack({"hub": hub}).compose["services"]["kn-hub"]["healthcheck"]["test"]
+        with self.subTest("HTTP errors"):
+            self.assertIn("-fsS", check)
+        hub["space_relays"] = ["a=wss://relay.home/?key=value", "bad"]
+        with self.assertRaisesRegex(modules.KiwiError, "space_relays: one"):
+            self.stack({"hub": hub})
+
+    def test_review_game_ports(self):
+        for port in ("abc", 50000):
+            with self.subTest(port=port), self.assertRaisesRegex(modules.KiwiError, "games.servers.*lab: " + str(port)):
+                self.stack({"games": dict(servers={"lab": dict(game="abiotic-factor", port=port)})})
+        b = self.stack({"games": dict(servers={"lab": dict(game="abiotic-factor", port="7800")})})
+        self.assertEqual(b.ports, ["7800/udp", "27038/udp"])
+        self.assertIn("TCP only", str(b.urls))
+
+    def test_review_downloader(self):
+        extra = {"TEXT": "a: b # c"}
+        for rt in ("podman", "docker"):
+            b = self.stack({"downloader": dict(download_dir="/my downloads", extra_env=extra, jd_extra_env=extra)}, runtime=rt)
+            with self.subTest("urls"):
+                self.assertFalse(any("https://" in u for u in b.urls))
+            for name in ("kn-jdownloader", "kn-transmission"):
+                self.assertIn("TEXT=a: b # c", b.compose["services"][name]["environment"])
+
+    def test_review_paste_title(self):
+        text = self.stack({"paste": dict(title='one"\ntwo')}).files["kn-paste/conf.php"][0]
+        self.assertIn('name = "one two"', text.splitlines())
+
+    def test_review_ai_allow(self):
+        for addr in ("10.0.0.1/33", "10.8.0.1; deny all", "two words"):
+            with self.assertRaisesRegex(modules.KiwiError, "ai.allow: use an address or network: " + addr):
+                self.stack({"ai": dict(allow=[addr])})
+        self.stack({"ai": dict(allow=["10.0.0.1", "2001:db8::/32", "unix:"])})
+
+    def test_review_gpu(self):
+        gpu = next(s for s in self.renderer.ms.get("ai").settings if s.key == "gpu")
+        self.assertIn("CDI", gpu.help)
+
+    def test_review_ai_context_and_stop(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "kiwi").mkdir()
+            cfg = {"ai": dict(allow=["10.8.0.0/16"], model="test/model", studio_key="key")}
+            b = self.stack(cfg, docker_dir=d)
+            script = b.files["kiwi/ai-model.sh"][0]
+            fake = r"""
+podman() { if [[ $* != *Running* || $RUNNING == yes ]]; then echo started; fi; }
+curl() {
+    cat >/dev/null
+    if [[ $* == *v1/load* ]]; then echo "$*" >> "$state/loads"; echo '{"status":"loaded"}'
+    else echo '[{"id":"test/model","loaded":true}]'; fi
+    printf 200
+}
+"""
+            env = dict(os.environ, KIWI_AI_STATE=d, RUNNING="yes")
+            for context in (4096, 8192, 8192):
+                Path(d, "kiwi/ai-model.env").write_text(b.files["kiwi/ai-model.env"][0] + "\nKIWI_AI_CONTEXT=%d\n" % context)
+                subprocess.run(["bash", "-c", fake + script, "ai", "once"], env=env, check=True)
+            self.assertTrue(Path(d, "models.json").exists())
+            subprocess.run(["bash", "-c", fake + script, "ai", "once"], env=dict(env, RUNNING="no"), check=True)
+            with self.subTest("stop"):
+                self.assertFalse(Path(d, "models.json").exists())
+                self.assertRegex(b.units["kn-ai-model.service"], r"ExecStopPost=.*models.json")
+            line, = Path(d, "loads").read_text().splitlines()
+            self.assertIn('"max_seq_length": 8192', line)
+
+    def test_review_tor(self):
+        conf = dict(network_mode="vpn-server")
+        b = self.stack({"tor": conf}, master=True, at_home=True)
+        self.assertIn("SOCKSPort 0", b.files["km-tor/etc/torrc"][0])
+        self.assertIn("pidof", b.compose["services"]["km-tor"]["healthcheck"]["test"])
+        self.assertNotIn("9050", str(b.urls))
+
+    def test_review_socks(self):
+        conf = dict(network_mode="vpn-server")
+        for bind, expected in (("10.8.0.1:9150 IsolateDestAddr", ":9150"), ("0", "off"), ("auto", "auto")):
+            b = self.stack({"tor": dict(conf, socks_bind=bind)}, master=True)
+            with self.subTest(bind=bind):
+                self.assertIn(expected, str(b.urls))
+        for key, value in (("socks_bind", "foo:bar"), ("socks_policy_accept", "127.0.0.1\ntwo"), ("countries", "us\rde")):
+            with self.subTest(key=key), self.assertRaisesRegex(modules.KiwiError, key):
+                self.stack({"tor": {key: value}})
 
     def test_jabber_api(self):
         for two in (False, True):

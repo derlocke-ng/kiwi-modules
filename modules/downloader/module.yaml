@@ -18,6 +18,12 @@ dependencies:
 network:
   needs_vpn_dnat: true
   open_ports: []
+  listen_ports:
+    - "9091/tcp"
+    - "51413/tcp"
+    - "51413/udp"
+    - "{{ '5800/tcp' if jdownloader else '' }}"
+    - "{{ '5900/tcp' if jdownloader else '' }}"
 
 firewall:
   scope: vpn-client
@@ -50,8 +56,8 @@ backup:
     - "${DOCKERDIR}/{{ container_prefix }}-jdownloader/tmp"
 
 urls:
-  - "Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}"
-  - "{% if jdownloader %}JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}{% endif %}"
+  - "{% if has_reverse_proxy %}Transmission: https://{{ transmission_hostname or 'dl.' ~ hostname }}{% endif %}"
+  - "{% if has_reverse_proxy and jdownloader %}JDownloader: https://{{ jd_hostname or 'jd.' ~ hostname }}{% endif %}"
 
 logins:
   - label: Downloads (Transmission)

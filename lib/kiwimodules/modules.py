@@ -297,7 +297,14 @@ def _socks_port(value):
     """Tor takes options after the listener. Only its first word names the port."""
     listener = (str(value).split() or [""])[0]
     port = listener.rpartition(":")[2]
-    return jinja2.filters.do_int(port, default=9050)
+    if not listener:
+        return 9050
+    if port.lower() == "auto" or listener.startswith("unix:"):
+        return 0
+    try:
+        return int(port) if port.isdecimal() else -1
+    except ValueError:
+        return -1
 
 
 def _vpn_socks(config, server_ip, mesh_subnet="10.8.0.0/16", node_type="master", at_home=False, vpn_ip=""):
@@ -794,12 +801,13 @@ class StackSpec:
                  variables=None, module_config=None, files=None, dns_records=None, lan_addresses=None, mesh_only=None,
                  service_user="user", master_ip="", mesh_subnet="10.8.0.0/16", domain="", runtime="podman",
                  ca_cert=None, auto_update="registry", wg_mtu=None, bridge_mtu=None, without=(), at_home=False,
-                 ready=(), moving=(), leased=(), name_servers=(), secrets=None):
+                 ready=(), moving=(), leased=(), name_servers=(), secrets=None, warnings=None):
         if node_type not in ("master", "node"):
             raise KiwiError("node_type must be master or node")
         self.node_type = node_type
         self.hostname = hostname
         self.modules = list(modules)
+        self.warnings = warnings if warnings is not None else []
         self.without = tuple(without or ())     # requirements left out: ("vpn-client",) on a machine with no VPN
         # parts kept ready for another machine (a standby): their containers made and their images
         # here, not started; no site, backup, port or unit of theirs. A switch starts them (READY)
@@ -1428,11 +1436,19 @@ class Renderer:
                         continue
                     port, _, proto = p.partition("/")
                     key = (ns, port, proto or "tcp")
-                    other = seen.get(key)
-                    if other and other != name:
+                    names = seen.setdefault(key, [])
+                    if name in names:
+                        continue
+                    for other in names:
+                        # Tor can bind another address, and downloaders can change their ports.
+                        if {other, name} & {"tor", "downloader"}:
+                            msg = "%s and %s may both use %s/%s inside %s." % (other, name, port, proto or "tcp", ns)
+                            if msg not in spec.warnings:
+                                spec.warnings.append(msg)
+                            continue
                         raise KiwiError("%s: %s and %s both listen on %s/%s inside %s's network namespace — "
                                         "give one another port" % (spec.hostname, other, name, port, proto or "tcp", ns))
-                    seen[key] = name
+                    names.append(name)
 
     def add_host_names(self, spec, base, services):
         """Inside the containers the host's own service names must reach the
@@ -1755,6 +1771,8 @@ class Renderer:
         for name in ordered:
             mod = self.ms.get(name)
             ctx = self.module_context(spec, ordered, base, name)
+            if name == "games":
+                self.check_module(spec, ordered, base, name, about="game_ports")
             for entry in mod.expose_ports:
                 for word in self.expand(str(entry), ctx, "modules/%s expose.ports" % name).split():
                     where, _, flag = word.partition("/")
@@ -1768,7 +1786,7 @@ class Renderer:
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         # Only what these ways are made from: a node's tunnel may not be here yet (it is not enrolled).
-        for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule")):
+        for name, about in (("vpn-server", ""), ("vpn-client", "dnat_rule"), ("games", "game_ports")):
             if name in ordered:
                 self.check_module(spec, ordered, base, name, about=about)
         if base["via"]:

@@ -14,8 +14,8 @@ admin() {
         say "no admin password in the settings: the first account made on the page becomes the admin"
         return 0
     fi
-    quoted=$(printf '%s' "$pw" | sed 's/[\\"]/\\&/g')
-    body=$(printf '{"email":"%s","password":"%s","isAdministrator":true}' "$email" "$quoted")
+    # The password arrives as a JSON string, including the quotes.
+    body=$(printf '{"email":%s,"password":%s,"isAdministrator":true}' {{ admin_address | tojson | shquote }} "$pw")
     size=$(printf '%s' "$body" | wc -c)
     while :; do
         # asked with bash itself: the image has no curl

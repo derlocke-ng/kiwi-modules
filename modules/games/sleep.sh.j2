@@ -110,9 +110,15 @@ stop_it() {
 }
 
 start_it() {
-    if [[ $RUNTIME == podman ]]; then systemctl start --no-block "$1.service"; else docker start "$1" >/dev/null; fi
+{% if runtime == 'docker' %}
+    # The restore takes the same lock before it stops a game.
+    flock -n 7 || return 1
+{% endif %}
+    [[ ! -e ${KIWI_RESTORING:-/run/kiwi-stack/restoring} && ! -e {{ docker_dir }}/kiwi/backup/not-back/games ]] || return 1
+    if [[ $RUNTIME == podman ]]; then systemctl start --no-block "$1.service"; else docker start "$1" >/dev/null; fi || return 1
     rm -f "$DIR/$1"
-}
+}{% if runtime == 'docker' %} 7>"${KS_STARTS_LOCK:-/run/kiwi-stack/starts.lock}"{% endif %}
+
 
 watch() {
     local -A last seen lastw told

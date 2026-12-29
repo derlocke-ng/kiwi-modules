@@ -286,6 +286,8 @@ def resolve_settings(role, host, modset=None):
             # A saved setting may still be useful when the app moves to a machine with ports of its own.
             if isinstance(vals.get("listen"), str) and vals["listen"] and (vals.get("network_mode") or "ports:" not in (mod.template("compose") or "")):
                 _warn(host, "%s.listen has no effect here. This app publishes no ports of its own." % name)
+            elif name in ("portainer", "tor") and vals.get("listen"):
+                _warn(host, "%s.listen has no effect here. Any published ports already have a fixed address." % name)
         if "vpn-server" in ordered:
             server = host.module_settings["vpn-server"]
             links = server.get("federation")
@@ -296,7 +298,8 @@ def resolve_settings(role, host, modset=None):
                         _warn(host, "For linked network %s, share opens %s on TCP port 443 only. Give a port to open another one." % (name, dest))
         # A relative name can be a volume already in use. Ask for the host path without changing what the app mounts.
         for app, keys in (("cloud", ("nextcloud_datadir", "nextcloud_mount")), ("paperless", ("store_dir", "consume_dir")),
-                          ("immich", ("library_dir",)), ("opencloud", ("data_dir",)), ("sftp", ("sftp_dir",))):
+                          ("immich", ("library_dir",)), ("opencloud", ("data_dir",)), ("sftp", ("sftp_dir",)),
+                          ("btcpay", ("data_dir",)), ("downloader", ("download_dir",)), ("ai", ("models_dir",))):
             for key in keys:
                 path = host.module_settings.get(app, {}).get(key)
                 if path and not os.path.isabs(path):
@@ -334,6 +337,13 @@ def resolve_settings(role, host, modset=None):
                                                rs.get("at_home"), rs.get("vpn_ip") or address)
             if taken:
                 _warn(host, "Tor's SOCKS port %s is in use by a page. SOCKS is off until tor.socks_bind names another port." % port)
+            tor = host.module_settings["tor"]
+            if modmod._network(tor["socks_policy_accept"]) is None:
+                _warn(host, "Check tor.socks_policy_accept. Tor expects one network here.")
+            codes = ms.get("tor").derived.get("country_codes", "").split(",")
+            for code in tor["countries"].lower().replace(" ", "").split(","):
+                if code and code not in codes:
+                    _warn(host, "tor.countries: %s is not a two-letter country code known to this module." % code)
         allowed = role_keys | {"modules"} | set(ordered)
         left = sorted(set(raw) - allowed)
         # A module that is off keeps its settings: switched on again it has them. (It was an error,
@@ -376,6 +386,31 @@ def _app_warnings(host, role, ms, raw):
         _warn(host, "control.website_hostname starts with www. The proxy also adds www. to that name.")
     if (control.get("website_cdn_hostname") or "").endswith("." + host.domain):
         _warn(host, "control.website_cdn_hostname is inside this network. Use a public name for a public CDN.")
+    if "btcpay" in apps:
+        pay = apps["btcpay"].get("pay_hostname") or "pay." + host.hostname
+        if pay in onions or (proxy.get("public") and not pay.endswith("." + host.domain)):
+            _warn(host, "Keep BTCPay private until you verify the first account. It becomes the admin.")
+        if any(name in apps for name in ("downloader", "xmpp", "onion", "tor")):
+            _warn(host, "BTCPay uses PostgreSQL trust on 127.0.0.1:5432. Other apps sharing vpn-client can connect without a password.")
+    ai = apps.get("ai", {})
+    if ai.get("engine") == "studio":
+        if not ai.get("studio_key") and (ai.get("model") or "studio_context" in (raw.get("ai") or {})):
+            _warn(host, "Set ai.studio_key and ai.model to load a Studio model with ai.studio_context after startup.")
+        if "control" in apps or "control-spare" in apps:
+            _warn(host, "AI Studio shares /dev/shm with the host and may read the unlocked control store.")
+    backup = apps.get("backup-server", {})
+    if backup.get("through_vpn") and backup.get("offsite_url"):
+        _warn(host, "backup-server.through_vpn covers the server only. The offsite copy uses the host network.")
+    for key in ("keep_daily", "keep_weekly", "keep_monthly", "keep_yearly"):
+        if backup.get(key, 0) < 0:
+            _warn(host, "backup-server.%s should be zero or more." % key)
+    relay = apps.get("nostr-relay", {})
+    if any(not re.fullmatch("[0-9a-f]{64}", k) for k in relay.get("write_pubkeys", [])):
+        _warn(host, "nostr-relay.write_pubkeys needs 64 lowercase hex characters per admin key.")
+    for key in ("keep_days", "register_per_hour", "notes_per_hour", "max_event_bytes", "max_filter_limit", "max_subs_per_connection"):
+        minimum = int(key.startswith("max_"))
+        if relay.get(key, minimum) < minimum:
+            _warn(host, "nostr-relay.%s should be %d or more." % (key, minimum))
     xmpp = apps.get("xmpp", {})
     if xmpp.get("admins"):
         _warn(host, "xmpp.admins grants rights by name. Check that the intended people already own those accounts.")
@@ -472,7 +507,7 @@ def stack_spec(host, role, dns_records=None, master_ip="", ca_cert=None, lan_add
         service_user=service_user(host),
         master_ip=master_ip, mesh_subnet=rs.get("mesh_subnet") or "10.8.0.0/16",
         domain=host.domain, runtime=rs.get("runtime") or "podman", ca_cert=ca_cert,
-        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets)
+        auto_update=rs.get("auto_update") or "registry", name_servers=name_servers or (), secrets=host.secrets, warnings=host.warnings)
 
 
 

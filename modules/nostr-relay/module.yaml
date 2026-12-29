@@ -84,7 +84,7 @@ settings:
   - key: members
     type: enum
     label: Write access
-    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. The VPN may always post."
+    help: "After proving their key (NIP-42). approved: the keys on the list an admin signs; an account alone can only read. registered: anyone with an account on this hub, made with proof of work against spam. Local VPN clients may post unless banned."
     options: [approved, registered]
     default: approved
   - key: open_writes

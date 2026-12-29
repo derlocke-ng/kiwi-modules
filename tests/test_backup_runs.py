@@ -320,6 +320,40 @@ class BackupRuns(unittest.TestCase):
         with open(p) as f:
             return f.read().splitlines()
 
+    def test_review_restore_stop(self):
+        self.machine().put("monday")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        for sig, rc in (("TERM", 143), ("INT", 143), ("HUP", 129)):
+            with open(self.fake + "/stop", "w") as f:
+                f.write("set -T; trap '[[ ! -e $KIWI_RESTORING ]] || { trap - DEBUG; kill -%s $$; }' DEBUG\n" % sig)
+            self.env["BASH_ENV"] = self.fake + "/stop"
+            self.assertEqual(self.run_it("restore", "vault"), rc, self.said)
+            self.assertFalse(os.path.exists(self.tmp + "/restoring"))
+
+    def test_review_skipped_hour(self):
+        self.machine(at="02:30")
+        last = self.docker + "/kiwi/backup/last-success"
+        open(last, "w").close()
+        os.utime(last, (10000, 10000))
+        with open(self.fake + "/bin/date", "w") as f:
+            f.write('#!/bin/bash\ncase "$*" in *02:30*) exit 1 ;; *03:30*) echo 19500 ;; *) echo 20000 ;; esac\n')
+        os.chmod(f.name, 0o755)
+        self.assertEqual(self.run_it("due"), 0, self.said)
+
+    def test_review_missed_test(self):
+        self.machine()
+        d = self.docker + "/kiwi/backup"
+        with open(d + "/restore-test.missed", "w") as f:
+            f.write("old\n")
+        with open(self.fake + "/bin/flock", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(f.name, 0o755)
+        with open(self.fake + "/bin/sync", "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        self.assertEqual(self.run_it("restore-test"), 1, self.said)
+        with open(d + "/restore-test.missed") as f:
+            self.assertEqual(f.read(), "old\n")
+
     def test_spaces_in_a_folder_survive_a_backup_and_restore(self):
         home = os.path.join(self.tmp, "our papers")
         self.machine(paperless={"store_dir": home}).put("monday")
