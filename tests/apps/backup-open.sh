@@ -3,11 +3,11 @@
 # (a run under NAME.pending, then rewritten to NAME), read in every mode, its password nowhere, a backup and a prune beside it, a
 # connection that breaks in the middle of a file. Not in CI: it takes restic's image and a root podman. Kept small (300 MB).
 #
-#   tests/apps/backup-open.sh           (PULL=never: only an image that is here; RT=docker)
+#   bash tests/apps/backup-open.sh           (PULL=never: only an image that is here; RT=docker)
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit
-rt=${RT:-podman}; tmp=$(mktemp -d); fails=0; pw=drill-password-7Q
-trap 'rm -rf "$tmp"' EXIT
+rt=${RT:-podman}; tmp=$(mktemp -d) || exit 1; fails=0; pw=drill-password-7Q
+trap '"$rt" unpause drill-prune >/dev/null 2>&1; "$rt" rm -f drill-prune >/dev/null 2>&1; rm -rf "$tmp"' EXIT
 image=$(python3 -c 'import yaml; print(next(s for s in yaml.safe_load(open("modules/backup-server/module.yaml"))["settings"] if s["key"] == "restic_image")["default"])')
 [[ ${PULL:-} == never ]] || "$rt" pull -q "$image" >/dev/null || exit 1
 python3 - "$tmp" "$rt" "$image" <<'P'
@@ -15,7 +15,7 @@ import sys
 tmp, rt, image = sys.argv[1:]
 s = open("modules/backup-server/backup-open.sh.j2").read().replace("{% raw %}", "").replace("{% endraw %}", "")
 for k, v in {"data_path": tmp + "/data", "runtime": rt, "restic_image": image, "container_prefix": "drill"}.items():
-    s = s.replace("{{ %s }}" % k, v)
+    s = s.replace("{{ %s }}" % k, v).replace("{{ %s | shquote }}" % k, v).replace("{{ %s | trim | shquote }}" % k, v)
 open(tmp + "/open.sh", "w").write(s)
 P
 is() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "WRONG $1: ${3:0:200} (wanted ${2:0:200})"; fails=$((fails + 1)); fi; }
@@ -87,8 +87,16 @@ for _ in range(400):
 print("ok    a prune holds it" if subprocess.run([rt, "pause", "drill-prune"], capture_output=True).returncode == 0 else "WRONG the prune was over before it could be held")
 P
 is "a prune holds the repository: busy" 11 "$(code open snapshots lime.home '' '')"
-"$rt" unpause drill-prune >/dev/null 2>&1; "$rt" wait drill-prune >/dev/null 2>&1
+(sleep 4; "$rt" unpause drill-prune >/dev/null 2>&1) &
+is "a file asked for while a prune ends: its bytes and no word of restic's" "hi" "$(one "$D/alex/files/Photos/sun set.jpg")"
+"$rt" wait drill-prune >/dev/null 2>&1
 is "after it: opened again" 0 "$(code open snapshots lime.home '' '')"
+export KIWI_RUN=$tmp/run; mkdir -p "$KIWI_RUN"
+several data "f$D/alex/files/large.bin" > >(head -c 1000 >/dev/null; sleep 40) 2>"$tmp/why" & slow=$!; sleep 4
+began=$(date +%s); is "a lock while somebody slow reads" 1 "$(find "$tmp/data/lime.home/locks" -type f | wc -l)"
+( exec 7>>"$KIWI_RUN/kiwi-backup-want-lime.home.lock" 6>>"$KIWI_RUN/kiwi-backup-read-lime.home.lock"; flock -w 60 7; flock -w 60 6
+  is "a prune wants the repository: the reader is gone, and its lock" 0 "$(find "$tmp/data/lime.home/locks" -type f | wc -l)"; is "meanwhile nothing new begins" 11 "$(code open snapshots lime.home '' '')"; exit "$fails" ) || fails=$((fails + 1))
+took=$(($(date +%s) - began)); is "within 15 s, however slow the reader ($took s)" 1 "$((took < 15))"; wait "$slow"; is "why" 1 "$(grep -c 'being pruned' "$tmp/why")"
 echo "UUID=x $tmp/data xfs defaults,nofail 0 0" > "$tmp/fstab"
 is "the disk is not mounted" 66 "$(KIWI_FSTAB=$tmp/fstab code open snapshots lime.home '' '')"
 if (( fails )); then echo "backup-open: $fails WRONG"; exit 1; fi

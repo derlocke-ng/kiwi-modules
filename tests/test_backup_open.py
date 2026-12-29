@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,9 +19,15 @@ from test_render import SH3  # noqa: E402
 RT = r'''#!/usr/bin/env -S python3 -IS
 import json, os, sys
 F, a = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
-said = {"args": a, "in": sys.stdin.buffer.read().decode() if a[0] == "run" else "", "env": sorted(os.environ)}
+said = {"args": a, "in": sys.stdin.buffer.read().decode() if a[0] == "run" else "", "env": sorted(os.environ), "leak": "the password" in str(dict(os.environ))}
 open(F + "/log", "a").write(json.dumps(said) + "\n")
 if a[0] == "image": sys.exit(1 if os.path.exists(F + "/no-image") else 0)
+if a[0] == "run" and os.path.exists(F + "/hangs"):
+    import signal, time
+    signal.signal(signal.SIGTERM, lambda *_a: sys.exit(143))
+    open(F + "/hangs", "w").write(str(os.getpid()))
+    time.sleep(60)
+if a[0] == "stop" and os.path.exists(F + "/deaf"): __import__("time").sleep(int(a[2]))
 if a[0] == "run": sys.stdout.write("what restic says\n"); sys.stderr.write("its error\n"); sys.exit(int(open(F + "/rc").read()) if os.path.exists(F + "/rc") else 0)
 '''
 RESTIC = r'''#!/usr/bin/env -S python3 -IS
@@ -40,6 +47,7 @@ class TestBackupOpen(unittest.TestCase):
 
     def setUp(self):
         test_render.TestRender.setUp(self)
+        self.addCleanup(shutil.rmtree, self.tmp, True)
         self.data, self.rt = os.path.join(self.tmp, "store"), os.path.join(self.tmp, "fake", "rt")
         os.makedirs(os.path.join(self.data, "lime.home", "locks"))
         os.makedirs(os.path.dirname(self.rt))
@@ -86,16 +94,20 @@ class TestBackupOpen(unittest.TestCase):
             at = run["args"].index("docker.io/restic/restic:0.20.0")
             self.assertEqual(run["args"][at + 1:], ["-r", "/repo", "--no-cache", "--retry-lock", "15s"] + args)
             opts, repo = run["args"][:at], os.path.join(self.data, "lime.home")
-            self.assertEqual([opts[i + 1] for i, x in enumerate(opts) if x == "-v"], [repo + ":/repo:ro", repo + "/locks:/repo/locks"])
+            self.assertEqual([opts[i + 1] for i, x in enumerate(opts) if x == "--mount"],
+                             ["type=bind,source=%s,destination=/repo,readonly" % repo, "type=bind,source=%s/locks,destination=/repo/locks" % repo])
+            self.assertNotIn("-v", opts)                    # (Docker would make a folder that is not there)
             for x in ("--rm", "-i", "--pull=never"):
                 self.assertIn(x, opts)
             for pair in (["--network", "none"], ["--log-driver", "none"]):
                 self.assertEqual(opts[opts.index(pair[0]) + 1], pair[1])
             self.assertEqual(run["in"], "the password\n")
-            self.assertNotIn("the password", json.dumps([c["args"] + c["env"] for c in calls]))
+            self.assertNotIn("the password", json.dumps([c["args"] for c in calls]))
+            self.assertFalse(any(c["leak"] for c in calls))
             # (however it ends, the container ends by its name)
             name = opts[opts.index("--name") + 1]
-            self.assertEqual([c["args"] for c in calls[-2:]], [["stop", "-t", "10", name], ["rm", "-f", name]])
+            self.assertEqual([c["args"] for c in calls[-2:]], [["stop", "-t", "60", name], ["rm", "-f", name]])
+            self.assertRegex(name, r"-backup-open-[0-9a-f]{16}$")
 
     def test_the_bytes_of_several_paths_in_one_container(self):
         """data: the shell in the container runs restic once a path, the password on the standard input of each; a line after each
@@ -122,7 +134,7 @@ class TestBackupOpen(unittest.TestCase):
         self.assertEqual((r.returncode, r.stdout.decode()), (0, "<%s>%s</>%s<%s>%s" % (odd, end, end, P + "/c", end)))
         with open(os.path.join(self.tmp, "fake", "each")) as f:
             calls = [json.loads(x) for x in f]
-        glob = ["-r", "/repo", "--no-cache", "--retry-lock", "15s", "dump"]
+        glob = ["-r", "/repo", "--no-cache", "--retry-lock", "15s", "--quiet", "dump"]
         self.assertEqual([c[0] for c in calls], [glob + ["--", ID, odd], glob + ["--archive", "tar", "--", ID + ":" + P + "/a:b", "/"], glob + ["--", ID, P + "/c"]])
         self.assertEqual({c[1] for c in calls}, {"the password\n"})
         self.assertNotIn("the password", json.dumps([[c[0], c[2]] for c in calls]))
@@ -172,6 +184,72 @@ class TestBackupOpen(unittest.TestCase):
             self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 75)
         self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 0)
 
+    def start(self, mode, path, deaf=False):
+        """The script on its way, with a restic that says nothing."""
+        for name in ("hangs",) + (("deaf",) if deaf else ()):
+            open(os.path.join(os.path.dirname(self.rt), name), "w").close()
+        p = subprocess.Popen(["sh", "-c", 'bash "$0" "$1"; exit $?', self.script, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=dict(os.environ, KIWI_RUN=self.tmp))
+        self.addCleanup(lambda: (p.kill(), p.communicate()))
+        p.stdin.write(("lime.home\0%s\0%s\0%s" % (ID, path, "\0the password\n" if mode == "data" else "the password\n")).encode())
+        p.stdin.close()
+        p.stdin = None
+        self.until(lambda: os.path.getsize(os.path.join(os.path.dirname(self.rt), "hangs")))
+        return p
+
+    def until(self, there):
+        for _ in range(150):
+            if there():
+                return
+            time.sleep(0.1)
+        self.fail("not within 15 s")
+
+    def test_a_prune_goes_first(self):
+        """What reads the repository ends when a prune wants it alone, also while restic is silent; nothing new begins; and the prune's
+        wait for the reader is over only then."""
+        for mode, path in (("ls", P), ("data", "f" + P + "/x\0")):
+            p = self.start(mode, path)
+            with open(os.path.join(self.tmp, "kiwi-backup-want-lime.home.lock"), "a") as want, open(os.path.join(self.tmp, "kiwi-backup-read-lime.home.lock"), "a") as read:
+                with self.assertRaises(OSError):
+                    fcntl.flock(read, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(want, fcntl.LOCK_EX)
+                _out, err = p.communicate(timeout=15)
+                self.assertEqual((p.returncode, b"being pruned" in err), (11, True), err)
+                fcntl.flock(read, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(read, fcntl.LOCK_UN)
+                self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 11)
+            self.assertEqual([c["args"][:3] for c in self.ran() if c["args"][0] == "stop"][-1], ["stop", "-t", "60"])
+            os.remove(os.path.join(os.path.dirname(self.rt), "hangs"))
+        self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 0)
+        with open(os.path.join(self.tmp, "kiwi-backup-want-pear.home.lock"), "a") as other:         # (another machine's backups)
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.assertEqual(self.open("ls", ident=ID, path=P).returncode, 0)
+
+    def test_who_asked_is_gone_while_restic_is_silent(self):
+        """The process above it ends, as sshd's does with the connection: the container ends within seconds, not after 20 hours."""
+        p = self.start("data", "f" + P + "/x\0")
+        p.kill()
+        p.wait()
+        self.until(lambda: [c["args"][0] for c in self.ran()][-2:] == ["stop", "rm"])
+
+    def test_a_restic_that_had_to_be_killed_is_said(self):
+        with open(self.script) as f:
+            script = f.read()
+        with open(self.script, "w") as f:
+            f.write(script.replace("grace=60", "grace=1"))
+        p = self.start("ls", P, deaf=True)
+        with open(os.path.join(self.tmp, "kiwi-backup-want-lime.home.lock"), "a") as want:
+            fcntl.flock(want, fcntl.LOCK_EX)
+            self.assertIn(b"may be left", p.communicate(timeout=15)[1])
+
+    def test_a_repository_that_came_back_from_the_offsite_copy(self):
+        """Its locks stay out of that copy: their folder is made again, where there is a repository."""
+        repo = os.path.join(self.data, "lime.home")
+        os.rmdir(os.path.join(repo, "locks"))
+        self.assertEqual(self.open("snapshots").returncode, 10)
+        open(os.path.join(repo, "config"), "w").close()
+        self.assertEqual((self.open("snapshots").returncode, os.path.isdir(os.path.join(repo, "locks"))), (0, True))
+
     def test_only_a_repository_of_its_own_data_directory(self):
         elsewhere = os.path.join(self.tmp, "elsewhere")
         os.makedirs(os.path.join(elsewhere, "locks"))
@@ -189,9 +267,30 @@ class TestBackupOpen(unittest.TestCase):
             f.write("# a comment\nUUID=1 / ext4 defaults 0 0\nUUID=2 %s xfs defaults,nofail 0 0\n" % self.data)
         r = self.open("snapshots", KIWI_FSTAB=fstab)
         self.assertEqual((r.returncode, b"is not mounted" in r.stderr), (66, True), r.stderr)
+        for at, want in (("/lime.home", 66), ("/lime.home/data", 66), ("/pear.home", 0)):       # (a disk of this repository's own, or of another's)
+            with open(fstab, "w") as f:
+                f.write("UUID=2 %s%s xfs defaults,nofail 0 0\n" % (self.data, at))
+            self.assertEqual(self.open("snapshots", KIWI_FSTAB=fstab).returncode, want, at)
+        ran = len([c for c in self.ran() if c["args"][0] == "run"])
         open(os.path.join(os.path.dirname(self.rt), "no-image"), "w").close()
         self.assertEqual(self.open("snapshots").returncode, 67)
-        self.assertEqual([c for c in self.ran() if c["args"][0] == "run"], [])
+        self.assertEqual(len([c for c in self.ran() if c["args"][0] == "run"]), ran)
+
+    def test_a_disk_that_goes_while_it_waits(self):
+        fstab = os.path.join(self.tmp, "fstab")
+        with open(fstab, "w") as f:
+            f.write("UUID=1 / ext4 defaults 0 0\n")
+        with open(os.path.join(self.tmp, "kiwi-backup-open.lock"), "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            p = subprocess.Popen(["bash", self.script, "snapshots"], stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ, KIWI_RUN=self.tmp, KIWI_FSTAB=fstab))
+            p.stdin.write(b"lime.home\0\0\0the password\n")
+            p.stdin.flush()
+            self.until(lambda: any(c["args"][0] == "image" for c in self.ran()))
+            time.sleep(0.5)
+            with open(fstab, "a") as f:
+                f.write("UUID=2 %s xfs defaults,nofail 0 0\n" % self.data)
+        p.communicate(timeout=30)
+        self.assertEqual((p.returncode, [c for c in self.ran() if c["args"][0] == "run"]), (66, []))
 
     def test_its_image_is_one_of_the_stacks(self):
         """Pulled at the apply and kept by the prune: when a backup is opened, nothing has to answer but this server."""
