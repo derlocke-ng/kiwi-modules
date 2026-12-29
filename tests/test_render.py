@@ -1090,7 +1090,7 @@ move_to 1
             self.assertIn("KS_STACK_CHECKS=('km-nginx|/bin/sh /etc/nginx/start.sh')", f.read())
         with open(os.path.join(out, "km-nginx", "start.sh")) as f:
             start = f.read()
-        self.assertLess(start.index("cp /etc/nginx/fullchain.pem"), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
+        self.assertLess(start.index('stand_in "$name"'), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
         self.assertLess(start.index("exec nginx -t"), start.index("exec nginx -g"))
         # the accounts: Kanidm's own config test, the program itself (its image has no shell)
         self.assertIn(("kn-accounts", "exec /sbin/kanidmd configtest -c /config/server.toml"),
@@ -1245,6 +1245,16 @@ move_to 1
         with open(os.path.join(out, "km-nostr-relay", "strfry.conf")) as f:
             conf = f.read()
         return out, conf
+
+    def test_the_relay_knows_linked_networks_named_by_one_range(self):
+        """allow and deny take one range as text too: it was read letter by letter, or stopped the rendering."""
+        master = dict(MACHINES["hub1"]["master"])
+        for fed in ({"allow": "10.41.0.0/16", "deny": "10.42.0.0/16"}, {"allow": ["10.41.0.0/16"], "names": {"x.home": {"deny": "10.42.0.0/16"}}}):
+            master["reverse-proxy"] = dict(TLS, federation=fed)
+            out = self.render("one-range", dict(MACHINES["hub1"], master=master))
+            with open(os.path.join(out, "km-nostr-relay", "write-policy.py")) as f:
+                self.assertIn('for net in ["10.41.0.0/16", "10.42.0.0/16"]]', f.read())
+            shutil.rmtree(out)
 
     def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
@@ -4302,7 +4312,7 @@ esac
         out = self.render("ask", self._mesh_node("ask"))
         with open(os.path.join(out, "kiwi", "mesh.sh")) as f:
             self.assertNotIn("the linked networks' VPN subnets", f.read())
-        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.0/16", "cas": ["A", "B"]}])
+        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.1/16", "cas": ["A", "B"]}])       # (as its card may give it: no route takes that)
         with open(os.path.join(out, "kiwi", "mesh.sh"), "w") as f:
             f.write(b.files["kiwi/mesh.sh"][0])
         net = self._run_mesh(out, os.path.join(self.tmp, "ask-run"))
@@ -4316,7 +4326,7 @@ esac
             files = {k: v[0] for k, v in b.files.items()}
             php[bool(linked)] = files["nextcloud-aio-nextcloud/kiwi.config.php"]
             self.assertEqual({k: v for k, v in files.items() if k.startswith("kiwi/ca/linked")},
-                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south-2.crt": "B\n"} if linked else {})
+                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south.2.crt": "B\n"} if linked else {})
         self.assertNotIn("allow_local_remote_servers", php[False])
         self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", php[True])
         self.assertIn("$CONFIG['default_certificates_bundle_path'] = '/etc/ssl/certs/ca-certificates.crt';", php[False])
@@ -5305,7 +5315,7 @@ machine_answers master 22
         os.makedirs(os.path.join(sys, "kiwi-mesh-a"))
         os.makedirs(os.path.join(sys, "kiwi-mesh-b"))
         with open(os.path.join(t, "bin", "ip"), "w") as f:
-            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && echo \"$3\" >> \"%s/deleted\"\nexit 1\n" % t)
+            f.write("#!/bin/bash\n[ \"$1 $2\" = \"link delete\" ] && { echo \"$3\" >> \"%s/deleted\"; exit 0; }\nexit 1\n" % t)
         conf_a = os.path.join(out, "kiwi", "mesh", "a.conf")
         was = read(out, "kiwi/mesh/a.conf")
 
@@ -7349,7 +7359,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
         self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup", "people"})
-        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group", "factors"})
+        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group", "factors", "login"})
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
         self.assertNotIn("user_oidc:provider accounts ", nc)
@@ -9944,6 +9954,7 @@ class TestAccess(unittest.TestCase):
                 nsenter -t "$client" -n sh -c 'ip link set lo up && for a in %s; do ip addr add $a/16 dev c0; done &&
                     ip link set c0 up && ip route add 172.64.0.0/24 via 10.8.0.1'
                 echo kiwi-netns-ready >&2
+                iptables -N KIWI_CUT  # No peers are cut off in this fixture.
                 %s
                 python3 listen.py ready & listener=$!
                 while [ ! -e ready ]; do sleep 0.05; done
@@ -12570,7 +12581,7 @@ PY
     def test_values_are_checked_as_the_commands_take_them(self):
         """A range is written with its prefix length and without host bits (ip route and ip rule refuse those), reach and the
         switches may be written empty, a list of linked networks is refused with its sentence (the reviews of 27 Dec 2026)."""
-        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.255.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
+        for i, bad in enumerate(({"subnet": "10.8.6.1/24"}, {"subnet": "10.8.6.0/255.0.255.0"}, {"subnet": "10.8.6.0/0.0.0.255"},
                                  {"subnet": "010.8.6.0/24"}, {"subnet": "10.0.0.0/08"}, {"subnet": "10.8.6.0/24", "reach": ["10.0.0.0/08"]},
                                  {"subnet": "10.8.6.0/24", "reach": ["10.8.0.1/16"]})):
             refused, said = self.refused("strict%d" % i, self.gate(groups={"kids": bad}))
@@ -12592,7 +12603,17 @@ PY
         # no linked networks, written as an empty list: as none
         f, _ = self.files("fed-empty-list", self.gate(federation=[]))
         self.assertEqual(f, self.files("fed-empty", self.gate(federation={}))[0])
-        self.assertTrue(self.refused("fed-mask", self.gate(federation={"there": dict(self.PARTNER, mesh="10.10.0.0/255.255.0.0")}))[0])
+
+    def test_dotted_netmasks_render_as_prefixes(self):
+        partner = dict(self.PARTNER, mesh="10.10.0.1/255.255.0.0", share=["10.8.1.0/255.255.255.0:22"])
+        group = dict(subnet="10.8.6.0/255.255.255.0", reach=["10.8.3.0/255.255.255.0"])
+        f, _ = self.files("masks", self.gate(wg_subnet="10.8.0.1/255.255.255.0", phones_subnet="10.9.0.0/255.255.0.0",
+                                             groups={"kids": group}, federation={"there": partner}))
+        self.assertIn("-s 10.8.0.1/24", f["start.sh"])
+        self.assertIn("ip addr replace 10.9.0.1/16", f["start.sh"])
+        self.assertIn("-s 10.8.6.0/24 -d 10.8.3.0/24", f["groups.rules"])
+        for text in f.values():
+            self.assertNotIn("/255.", text)
 
     def test_a_page_by_its_full_name_is_its_web_address(self):
         """A site at a public name (git.example.org) and a page named for itself (paste.home), written in full: 80 and 443 of

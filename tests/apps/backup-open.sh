@@ -14,6 +14,7 @@ python3 - "$tmp" "$rt" "$image" <<'P'
 import sys
 tmp, rt, image = sys.argv[1:]
 s = open("modules/backup-server/backup-open.sh.j2").read().replace("{% raw %}", "").replace("{% endraw %}", "")
+s = s.replace("{% include 'backup/unmounted.sh.j2' %}", open("modules/backup/unmounted.sh.j2").read())
 for k, v in {"data_path": tmp + "/data", "runtime": rt, "restic_image": image, "container_prefix": "drill"}.items():
     s = s.replace("{{ %s }}" % k, v).replace("{{ %s | shquote }}" % k, v).replace("{{ %s | trim | shquote }}" % k, v)
 open(tmp + "/open.sh", "w").write(s)

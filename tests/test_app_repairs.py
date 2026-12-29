@@ -79,6 +79,30 @@ class Apps(unittest.TestCase):
                         if block and block != lock:
                             block.unlink()
 
+    def test_game_retries_one_knock(self):
+        with tempfile.TemporaryDirectory() as d:
+            games = dict(servers={"lab": dict(game="valheim", sleep=5)})
+            script = self.stack({"games": games}, runtime="docker", docker_dir=d).files["kiwi/games-sleep.sh"][0]
+            fake = """
+tick=0
+counts() { echo "wake:kn-game-lab $((tick > 0))"; }
+running() { return 1; }
+flock() {
+    if (( tick == 2 )) && [[ $cancel == yes ]]; then rm -f "$DIR/kn-game-lab"; fi
+    (( tick > 1 ))
+}
+docker() { echo "started at $tick" >&2; }
+sleep() { (( ++tick < 5 )) || exit 0; }
+watch
+"""
+            for cancel in ("no", "yes"):
+                Path(d, "kn-game-lab").touch()
+                env = dict(os.environ, KS_SLEEPING=d, KS_STARTS_LOCK=d + "/lock", KIWI_RESTORING=d + "/restore", cancel=cancel)
+                r = subprocess.run(["bash", "-c", script.split('case "${1:-}"')[0] + fake], env=env, capture_output=True, text=True, check=True)
+                self.assertEqual(r.stderr.strip(), "started at 2" if cancel == "no" else "")
+                self.assertEqual(r.stdout.count("wakes up"), int(cancel == "no"))
+                self.assertFalse(Path(d, "kn-game-lab").exists())
+
     def test_review_store_mount(self):
         server = dict(data_dir="/mnt/copies", offsite_url="https://dav.example.org/store", offsite_password="pass", offsite_user="me")
         for rt in ("podman", "docker"):
@@ -521,6 +545,41 @@ echo "$again"
 '''
                 result = subprocess.run(["sh", "-c", provider + fake], capture_output=True, text=True, check=True)
                 self.assertEqual(result.stdout.strip(), restart)
+
+    def test_forgejo_interrupted_update(self):
+        with tempfile.TemporaryDirectory() as d:
+            script = self.stack({"git": {}}).files["kn-git/start.sh"][0]
+            provider = script[script.index("provider()"):script.index("accounts()")].replace("/var/lib/gitea", d)
+            fake = """
+forgejo() {
+    case $3 in
+        list) echo "1 accounts" ;;
+        update-oauth) echo "$client" >> changes; [ "$client" != B ] || exit 1 ;;
+    esac
+}
+provider accounts "$1" secret https://id.example.org
+"""
+            for client in "ABA":
+                r = subprocess.run(["sh", "-c", provider + fake, "sh", client], cwd=d)
+                self.assertEqual(r.returncode, int(client == "B"))
+            self.assertEqual(Path(d, "changes").read_text().split(), list("ABA"))
+
+    def test_immich_retries_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            b = self.stack({"immich": dict(accounts_client="photos")}, runtime="docker", docker_dir=d)
+            Path(d, "kiwi").mkdir()
+            Path(d, "kiwi/immich-accounts.env").write_text("KIWI_SECRET=test")
+            fake = """
+docker() {
+    if [[ $1 == restart ]]; then echo restart >> attempts; [[ $changed == f ]]
+    elif [[ $* != *'select 1'* ]]; then cat >/dev/null; echo "$answer"; fi
+}
+"""
+            for answer, expected in (("t", 1), ("f", 0), ("f", 0)):
+                r = subprocess.run(["bash", "-c", fake + b.files["kiwi/immich-accounts.sh"][0]], cwd=d,
+                                   env=dict(os.environ, answer=answer), capture_output=True, text=True, timeout=3)
+                self.assertEqual(r.returncode, expected, r.stderr)
+            self.assertEqual(Path(d, "attempts").read_text().split(), ["restart", "restart"])
 
     def test_join_host(self):
         proxy = {"onion": {"jabber.box.home": "test.onion"}, "federation": {"alias": {"domain": "home", "as": "other"}}}

@@ -160,10 +160,32 @@ def _holding(net, address):
         return False
 
 
+def _prefix(value):
+    """Keep the supplied address. Only a contiguous netmask, never an inverse mask, becomes a prefix."""
+    if not isinstance(value, str) or "/" not in value:
+        return value
+
+    def replace(match):
+        address, mask = match.groups()
+        net = _network(match[0])
+        if net and str(net.netmask) == mask:
+            return "%s/%d" % (address, net.prefixlen)
+        return match[0]
+
+    return re.sub(r"(?<!\S)([0-9.]+)/((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?=[:\s]|$)", replace, value)
+
+
+def _vpn_prefixes(value):
+    if isinstance(value, list):
+        return [_vpn_prefixes(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _vpn_prefixes(v) for k, v in value.items()}
+    return _prefix(value)
+
+
 def _ipv4(value, bits=False):
-    """An IPv4 address or range as every command here takes it: a prefix length, never a mask (10.8.6.0/0.0.0.255) nor one
-    with a zero in front (ip reads /08 as octal), and a range without host bits (10.10.0.1/16 is no route). bits: host bits allowed (a partner's mesh as its card gives it; the
-    routes to it are made from its network address)."""
+    """Reject inverse masks and leading zeros (ip reads /08 as octal). Only allow host bits where requested."""
+    value = _prefix(value)
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,3}(\.[0-9]{1,3}){3}(/(0|[1-9][0-9]?))?", value):
         return False
     try:
@@ -458,7 +480,7 @@ def _jinja():
                         "pip install --user jinja2  (or rpm-ostree install python3-jinja2)")
     if _ENV is not None:
         return _ENV
-    env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(modules_dir()), trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True)
     # what a VPN client's forwards and a list of masters take: settings that reach iptables and WireGuard (vpn-client, mesh)
     env.tests.update(host=_host, dnat_rule=_dnat_rule, standby_endpoint=_standby_endpoint)
     env.filters["wg_key"] = wg_key
@@ -967,6 +989,12 @@ class StackSpec:
         self.pub_iface = pub_iface or ""
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
+        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "groups", "federation")),
+                           ("mesh", ("mesh_a", "mesh_b")), ("gateway", ("lan_groups",))):
+            settings = self.module_config.get(name, {})
+            for key in keys:
+                if key in settings:
+                    settings[key] = _vpn_prefixes(settings[key])
         self.files = dict(files or {})        # "module/key" -> bytes (embedded file settings)
         self.vpn_records = name_records(dns_records)
         self.dns_records = [(r[0], r[1]) for r in self.vpn_records]       # DNS itself only needs the address and name
@@ -976,7 +1004,7 @@ class StackSpec:
         self.mesh_only = set(mesh_only or [])
         self.service_user = service_user
         self.master_ip = master_ip or ""        # the master's mesh address: the nodes' DNS upstream
-        self.mesh_subnet = mesh_subnet or "10.8.0.0/16"
+        self.mesh_subnet = _prefix(mesh_subnet) or "10.8.0.0/16"
         self.domain = domain or ""              # the fleet's domain: forwarded to the master, never upstream
         if runtime not in ("podman", "docker"):
             raise KiwiError("runtime must be podman or docker, not %r" % runtime)
@@ -1178,7 +1206,7 @@ class Renderer:
             # address of the container whose namespace it shares (the master)
             "dns_container_ip": self._netns_ip(spec, ips, "dns"),
             "ca_cert_dir": (spec.docker_dir + "/kiwi/ca") if spec.ca_cert else "",
-            "linked_subnets": [x["mesh"] for x in spec.linked if x.get("mesh")],
+            "linked_subnets": [str(_network(_prefix(x["mesh"])) or x["mesh"]) for x in spec.linked if x.get("mesh")],
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
@@ -2064,7 +2092,7 @@ class Renderer:
             bundle.add_file("kiwi/ca/kiwiCA.crt", spec.ca_cert if spec.ca_cert.endswith("\n") else spec.ca_cert + "\n", 0o644)
             for x in spec.linked:       # beside the network's own, for the containers that trust this folder
                 for i, pem in enumerate(x.get("cas") or ()):
-                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], "-%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
+                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], ".%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
         if spec.runtime == "podman":
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(

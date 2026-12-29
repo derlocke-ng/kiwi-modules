@@ -22,8 +22,8 @@ import time
 
 MESH = [ipaddress.ip_network(net) for net in {{ (mesh_subnets or [mesh_subnet]) | tojson }}]
 {% set fed = (module_config.get('reverse-proxy') or {}).get('federation') or {} %}
-{% set linked = (fed.allow or []) + (fed.deny or []) %}
-{% for site in (fed.names or {}).values() %}{% set _ = linked.extend((site.allow or []) + (site.deny or [])) %}{% endfor %}
+{% set linked = (fed.allow | as_list) + (fed.deny | as_list) %}
+{% for site in (fed.names or {}).values() %}{% set _ = linked.extend((site.allow | as_list) + (site.deny | as_list)) %}{% endfor %}
 {% for link in ((module_config.get('vpn-server') or {}).get('federation') or {}).values() if link['as'] %}{% set _ = linked.append(link['as']) %}{% endfor %}
 LINKED = [ipaddress.ip_network(net, strict=False) for net in {{ linked | select('network') | unique | list | tojson }}]
 ADMINS = set({{ write_pubkeys | tojson }})

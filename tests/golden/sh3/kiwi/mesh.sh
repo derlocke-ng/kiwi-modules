@@ -1023,20 +1023,29 @@ N
         if (( spent < 1000000 )); then sleep "0.$(printf '%06d' $(( 1000000 - spent )))"; fi
     done
 fi
-changed=0
+reload=$net/.kiwi-reload
+pending() {
+    touch "$reload" "$@"
+    sync "$reload" "$@" "$net"
+}
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
     local tmp
     tmp=$(mktemp "$1.XXXXXX")
     install -m "$2" -o root -g "$3" /dev/stdin "$tmp" || { rm -f "$tmp"; return 1; }
     if [ -f "$1" ] && [ "$(<"$tmp")" = "$(<"$1")" ]; then rm -f "$tmp"; return 0; fi
+    case $1 in
+        *.key|*.psk|*.netdev) pending "$remake" ;;
+        *.conf) pending ;;
+        *.network) if [ -n "$netd" ]; then pending; else pending "$remake"; fi ;;
+    esac
     sync "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
-    changed=1
 }
 own=$(address) || own=''
 one() {     # LETTER
     local c=$dir/$1.conf ifc=kiwi-mesh-$1 key psk pub ep addr mtu allowed=$subnet routes
+    local remake=$net/.$ifc-remake
     if [ ! -s "$c" ] || [ -z "$subnet" ]; then
-        if [ -e "$net/50-$ifc.netdev" ] || [ -e "$net/50-$ifc.network" ]; then changed=1; fi
+        if [ -e "$net/50-$ifc.netdev" ] || [ -e "$net/50-$ifc.network" ]; then pending; fi
         rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"
         return 0
     fi
@@ -1057,10 +1066,9 @@ one() {     # LETTER
     fi
     # its own table: where the answers to what came through this master look first
     routes+=$(printf '\n[Route]\nDestination=%s\nPreferredSource=%s\nTable=%s' "$subnet" "$own" "${WAY[$1]}")
-    local was=$changed; changed=0
-    # (not through a pipe: `changed` would be set in a shell of its own, and a new key alone never reached the interface)
     put "$net/$ifc.key" 0640 systemd-network < <(printf '%s' "$key")
-    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk"); else rm -f "$net/$ifc.psk"; fi
+    if [ -n "$psk" ]; then put "$net/$ifc.psk" 0640 systemd-network < <(printf '%s' "$psk")
+    elif [ -e "$net/$ifc.psk" ]; then pending "$remake"; rm -f "$net/$ifc.psk"; fi
     put "$net/50-$ifc.netdev" 0640 systemd-network <<N
 [NetDev]
 Name=$ifc
@@ -1074,8 +1082,6 @@ $named
 AllowedIPs=$allowed
 PersistentKeepalive=25
 N
-    local remake=$changed
-    changed=0
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
 Name=$ifc
@@ -1086,10 +1092,9 @@ Address=$own/32
 $routes
 N
     # Finish both files before replacing a link. networkd can change routes in place.
-    if [ "$remake" = 1 ] || { [ "$changed" = 1 ] && [ -z "$netd" ]; }; then
-        if [ -e "$sys/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
+    if [ -e "$remake" ] && [ -e "$sys/$ifc" ]; then
+        ip link delete "$ifc" || [ ! -e "$sys/$ifc" ]       # (gone meanwhile is as good)
     fi
-    if [ "$was" = 1 ] || [ "$remake" = 1 ]; then changed=1; fi
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
@@ -1104,20 +1109,27 @@ fi
 if [ -n "$netd" ]; then
     systemctl is-enabled -q systemd-networkd 2>/dev/null || systemctl enable -q systemd-networkd
     systemctl is-active -q systemd-networkd || systemctl start systemd-networkd
-    if [ "$changed" = 1 ]; then networkctl reload; fi
+    if [ -e "$reload" ]; then networkctl reload; fi
 elif ! command -v wg >/dev/null 2>&1; then
     echo "mesh: this machine has neither systemd-networkd nor wireguard-tools: nothing here can set up its VPN" >&2; exit 1
-elif [ -d /etc/NetworkManager/conf.d ] && [ "$changed" = 1 ]; then
+elif [ -d /etc/NetworkManager/conf.d ] && [ -e "$reload" ]; then
     nmcli general reload conf >/dev/null 2>&1 || true       # (before the interfaces are there: it would take them on)
 fi
 failed=''
 for x in a b; do
     if [ -z "$netd" ]; then
         # (the other master's goes on, and so do the rules below: the error is this script's end)
-        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; }
+        if set_up "kiwi-mesh-$x"; then rm -f "$net/.kiwi-mesh-$x-remake"       # (each by itself: the next run would take a tunnel down that works)
+        else echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; fi
     elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done
+if [ -z "$failed" ] && [ -e "$reload" ]; then
+    sync "$net"
+    rm -f "$net"/.kiwi-mesh-{a,b}-remake
+    sync "$net"
+    rm -f "$reload"
+fi
 # (the network had a standby master, and what came from it was dropped: it may be the master now. Before the tunnel goes
 # there: WireGuard asks again only 5 s after an answer that was dropped, and once more after the next)
 [ "$MANY" -ge 2 ] || nft delete table inet kiwi_mesh_left 2>/dev/null || true

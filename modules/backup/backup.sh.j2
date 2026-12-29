@@ -346,30 +346,7 @@ lies() { # MOUNT
     [[ ! -e $src ]] || printf '%s' "$src"
 }
 
-# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (nofail lets the machine
-# start without it). What lies there then is not the app's data, also when the app has written into the bare folder since. Its
-# containers ask the same before they start (kiwi-stack mounted)
-unmounted() { # PATH
-    local dev at opts path real unit
-    path=$(readlink -m -- "$1")
-    while read -r dev at _ opts _; do
-        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
-        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
-        real=$(readlink -m -- "$at")
-        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
-        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
-    done < <(
-        grep -v '^[[:space:]]*#' /etc/fstab 2>/dev/null
-        # On CoreOS the disk can have a unit of its own. Ask systemd for its path, including any drop-ins.
-        for unit in /etc/systemd/system/*.mount; do
-            [[ -f $unit ]] && systemctl is-enabled -q "${unit##*/}" 2>/dev/null || continue
-            at=$(systemctl show -p Where --value "${unit##*/}" 2>/dev/null) || continue
-            printf '%s %s\n' "${unit##*/}" "${at// /\\040}"
-        done
-    )
-    return 1
-}
-
+{% include 'backup/unmounted.sh.j2' %}
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS

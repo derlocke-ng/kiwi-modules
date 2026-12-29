@@ -28,7 +28,7 @@ firewalld() {       # STATE [RULE ...]. With no rules, close only what is still 
         zone=$reply
         for rule; do wanted["$zone $rule"]=1; pairs["$zone $rule"]=1; done
         # Gone has only the unit by the time the bundle leaves. Keep the very same check beside the record.
-        { declare -f fw firewalld set_ports && echo 'set_ports "$@"'; } > "$state.sh.new" && mv -f "$state.sh.new" "$state.sh" || return 1
+        { declare -f fw firewalld set_ports && echo 'set_ports "$@"'; } > "$state.sh.new" && sync "$state.sh.new" && mv -f "$state.sh.new" "$state.sh" || return 1
     fi
     if [ -s "$state" ]; then
         while read -r scope zone rule; do
@@ -66,7 +66,7 @@ firewalld() {       # STATE [RULE ...]. With no rules, close only what is still 
             echo "$entry" >> "$state.new" || return 1
         done
     done
-    mv -f "$state.new" "$state" || return 1
+    sync "$state.new" && mv -f "$state.new" "$state" || return 1
     if [ ! -s "$state" ]; then rm -f "$state" "$state.sh"; fi
 }
 ufw_ports() {
@@ -84,7 +84,7 @@ ufw_ports() {
         [[ $bridge =~ ^[a-zA-Z0-9._-]{1,15}$ ]] || return 1
         set -- "${@/#{{ network_name }} /$bridge }"
 {% endif %}
-        { declare -f ufw_ports set_ports && echo 'set_ports "$@"'; } > "$state.sh.new" && mv -f "$state.sh.new" "$state.sh" || return 1
+        { declare -f ufw_ports set_ports && echo 'set_ports "$@"'; } > "$state.sh.new" && sync "$state.sh.new" && mv -f "$state.sh.new" "$state.sh" || return 1
     fi
     # ufw allow can replace a deny or change somebody's comment. Read and write under ufw's own lock, as kiwi-stack does.
     LC_ALL=C LANGUAGE='' /usr/bin/python3 - "$state" "$@" 3<<<"$status" >&2 2>/dev/null <<'PY' || return 1
@@ -162,8 +162,14 @@ for entry in sys.argv[2:]:
 
 def save(keys):
     tmp = Path(str(state) + ".new")
-    tmp.write_text("".join(" ".join(k) + "\n" for k in sorted(keys)))
+    with tmp.open("w") as f:            # on the disk before ufw's own file: a rule nobody has listed counts as a person's
+        f.write("".join(" ".join(k) + "\n" for k in sorted(keys)))
+        f.flush()
+        os.fsync(f.fileno())
     tmp.replace(state)
+    folder = os.open(state.parent, os.O_RDONLY)
+    os.fsync(folder)
+    os.close(folder)
 
 # Disabled ufw keeps user.rules for the next enable. Only take back stale rules while it is off.
 if not active:

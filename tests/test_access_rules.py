@@ -641,7 +641,7 @@ class AccessRules(unittest.TestCase):
                          'iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN',
                          'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
                          'endpoints_add || exit 1')
-            self.ordered(gw, "hook forward priority -10", "ct state new ct status != dnat drop",
+            self.ordered(gw, "hook forward priority -10", "ct state new ct status & dnat == 0 drop",
                          "udp dport $port return", "echo 'drop'")
             self.ordered(gw, "echo '*mangle'", "-I FORWARD 1 -j KIWI_GW_GUARD",
                          "--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", "--dport $port -j RETURN", "-j DROP")

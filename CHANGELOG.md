@@ -4,6 +4,18 @@
 
 - **Several VPN groups per device (vpn-server 1.21.0):** `member_of` puts a device into several groups at its one address. What they give is added up. `block` in a group refuses machines, services, ports, `internet`, `peers` or `admin`, whatever another group gives. Devices in `no_group_subnet` reach the names (DNS) and nothing else.
 - With a linked network that has this network's own VPN subnet, devices of a group reach each other again when the group does not name that network.
+
+## 0.245.0 — Firewalls closed from the start, linked networks for machines, admin pages closed to the Internet
+
+- **VPN server:** its firewall starts closed and opens as a whole. It starts on a kernel without IPv6 or without a table nothing needs. One partner network that cannot be set up no longer stops the others, and a route that failed is tried again.
+- **Mesh:** a change to a key or a peer that a power cut interrupted is finished at the next start.
+- **Gateway:** the LAN stays behind the VPN as long as the gateway is on, also while the machine starts and while a group's rules cannot be read.
+- **Linked networks:** a machine reaches the linked network's services itself, and Nextcloud shares work between two linked networks.
+- **Backups:** A backup waits for a restore that is just finishing. A look into a backup (list, search, download) is served by the backup server.
+- **Admin pages** with a public name are closed to the Internet; one switch per page opens it.
+- **ufw:** on a server with ufw, only the ports Kiwi needs are opened.
+- **Accounts:** which second factors count, and who has one, can be asked. A setup that failed is tried again, also in Git, Immich, chat and calls.
+- Repairs in Git, Immich, games, the update caches, chat, calls and the network boot server, each with a test.
 - **Mesh 0.10.6 and VPN client 1.2.3** open `vpn_ports` in active ufw for VPN traffic only, including direct connections at home. If you turn ufw on later, the next apply adds the rules. Your own rules take priority. Removing a port or the app removes only the rules Kiwi added, even while ufw is off.
 - Admin pages close to the Internet and Tor on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open.
 - On Docker, use the service's name on the machine itself. Requests through a published port that Docker forwards without the visitor's address get the same access as the Internet.

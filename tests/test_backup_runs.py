@@ -61,6 +61,7 @@ if me == "systemctl":
     for u in units:
         n = u[:-8] if u.endswith(".service") else u
         masked = os.path.exists(F + "/masked-" + n)
+        if verb == "is-enabled" and n.endswith(".mount"): print("enabled"); sys.exit(0)
         if verb == "is-enabled": print("masked" if masked else "masked-runtime" if fails("runtime", n) else "generated"); sys.exit(masked)
         if verb == "unmask" and fails("kill-unmask"): os.kill(os.getppid(), 9); sys.exit(1)
         if verb == "stop" and not fails("stop", n): state(n, "stopped")

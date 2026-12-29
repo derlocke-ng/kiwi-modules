@@ -31,21 +31,9 @@ field() { # LIMIT
     (( ${#REPLY} <= $1 )) || no 64 "the request is too long"
 }
 
-# The disk this folder needs, as "MOUNT POINT (DEVICE)", when /etc/fstab names it and it is not mounted (the backup app's own
-# check, backup.sh): what lies in the bare folder then is not the backups
-unmounted() { # PATH
-    local dev at opts path real
-    path=$(readlink -m -- "$1")
-    while read -r dev at _ opts _; do
-        [[ $at == /?* && ,$opts, != *,noauto,* ]] || continue
-        printf -v at '%b' "${at//\\0/\\00}"                   # (a space is \040 there)
-        real=$(readlink -m -- "$at")
-        [[ $path/ == "$real"/* || $real/ == "$path"/* ]] || continue
-        mountpoint -q "$at" || { printf '%s (%s)' "$at" "$dev"; return 0; }
-    done < <(grep -v '^[[:space:]]*#' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null)
-    return 1
-}
-
+{% endraw %}
+{% include 'backup/unmounted.sh.j2' %}
+{% raw %}
 case ${1:-} in snapshots|ls|tree|data) ;; *) no 64 "snapshots, ls, tree or data" ;; esac
 [[ $# -eq 1 ]] || no 64 "the request comes on standard input"
 field 253; host=$REPLY
