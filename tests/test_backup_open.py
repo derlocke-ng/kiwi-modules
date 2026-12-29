@@ -242,6 +242,25 @@ class TestBackupOpen(unittest.TestCase):
             fcntl.flock(want, fcntl.LOCK_EX)
             self.assertIn(b"may be left", p.communicate(timeout=15)[1])
 
+    def test_a_restic_the_kernel_killed_is_said(self):
+        """137: it took more memory than it may, and its lock is still there."""
+        with open(self.rt) as f:
+            fake = f.read()
+        with open(self.rt, "w") as f:
+            f.write('#!/bin/sh\n[ "$1" = run ] && exit 137\nexit 0\n')
+        r = self.open("ls", ident=ID, path=P)
+        self.assertEqual((r.returncode, b"may be left" in r.stderr), (137, True), r.stderr)
+        with open(self.rt, "w") as f:
+            f.write(fake)
+        self.assertNotIn(b"may be left", self.open("ls", ident=ID, path=P).stderr)
+
+    def test_a_very_long_name_of_a_machine(self):
+        """The locks' names stay ones a file can have, and are those the prune takes."""
+        host = ".".join(["a" * 60] * 3 + ["b" * 50, "home"])
+        os.makedirs(os.path.join(self.data, host, "locks"))
+        self.assertEqual(self.open("snapshots", host).returncode, 0)
+        self.assertTrue(os.path.exists(os.path.join(self.tmp, "kiwi-backup-want-%s.lock" % host[:200])))
+
     def test_a_repository_that_came_back_from_the_offsite_copy(self):
         """Its locks stay out of that copy: their folder is made again, where there is a repository."""
         repo = os.path.join(self.data, "lime.home")
