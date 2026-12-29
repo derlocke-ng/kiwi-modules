@@ -414,8 +414,8 @@ def _network_warnings(host):
 
     if "vip" in apps:
         vip = apps["vip"]
-        if not vip["password"]:
-            _warn(host, "vip.password is empty. The bundled image uses the shared fallback password kiwi.")
+        if vip["password"] == "kiwi":
+            _warn(host, "vip.password is kiwi, the word every pair without a password had. Set another one on both machines.")
         if not modmod._ipv4(vip["address"], bits=True):
             warn("vip.address", vip["address"], "use an IPv4 address with an optional prefix")
         router = vip["router_id"] or int(vip["address"].split("/")[0].split(".")[-1])

@@ -18,6 +18,7 @@ set -eu
 iface=${VIP_INTERFACE:-}
 [ -n "$iface" ] || iface=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
 [ -n "$iface" ] || { echo "vip: no interface (no default route): set VIP_INTERFACE" >&2; exit 1; }
+[ -n "${VIP_PASSWORD:-}" ] || { echo "vip: no password: set VIP_PASSWORD, the same on both machines" >&2; exit 1; }
 addr=$VIP_ADDRESS
 case $addr in */*) ;; *) addr="$addr/32" ;; esac
 peers=""
@@ -68,7 +69,7 @@ vrrp_instance kiwi {
     advert_int 1
     authentication {
         auth_type PASS
-        auth_pass $(printf '%s' "${VIP_PASSWORD:-kiwi}" | cut -c1-8)
+        auth_pass $(printf '%s' "$VIP_PASSWORD" | cut -c1-8)
     }
     unicast_peer {
 $peers    }

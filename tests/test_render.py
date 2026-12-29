@@ -6819,7 +6819,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual((env["VIP_ADDRESS"], env["VIP_PEERS"], env["VIP_PRIORITY"], env["VIP_ROUTER_ID"], env["VIP_CHECK_DNS"]),
                          ("192.168.2.70/16", "192.168.2.30", "150", "70", "1"))
         self.assertEqual(env["VIP_CHECK_PING"], "")
-        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi5")
+        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi6")
 
     def test_the_moving_address_checks_each_master(self):
         """vip.check_ping is a list: kiwi-server fills in each master in use, the first one first (two masters, the

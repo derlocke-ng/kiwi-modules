@@ -15,10 +15,11 @@ class TestVip(unittest.TestCase):
 
     def pair(self, *peers, **vip):
         """This machine of a pair, rendered; its firewall-cmd, ufw and iptables are stand-ins in self.tmp."""
-        data = copy.deepcopy(SH3)
-        data["node"] = {"modules": ["vip"], "vip": dict({"address": "192.168.1.70/24", "peers": list(peers), "password": "pairpass"}, **vip)}
         self.renders = getattr(self, "renders", 0) + 1
-        return self.render("pair%d" % self.renders, data)
+        return self.render("pair%d" % self.renders, self.data(peers=list(peers), **vip))
+
+    def data(self, **vip):
+        return dict(copy.deepcopy(SH3), node={"modules": ["vip"], "vip": dict({"address": "192.168.1.70/24", "password": "pairpass"}, **vip)})
 
     def firewalls(self):
         self._firewalld()
@@ -98,6 +99,21 @@ class TestVip(unittest.TestCase):
         for name in ("ufw", "firewall-cmd", "iptables-restore", "iptables"):
             os.unlink(os.path.join(self.tmp, name))
         self.assertEqual(self.run_step(self.pair("192.168.1.12")), "")
+
+    def test_a_pair_needs_a_password_and_any_word_will_do(self):
+        with self.assertRaisesRegex(KiwiError, "vip.password is empty"):
+            self.stack_of(self.data(password=""))
+        for word in ("kiwi", " ", "a longer one with 'quotes' and $"):
+            m, b = self.stack_of(self.data(password=word))
+            self.assertEqual(b.compose["services"]["kn-vip"]["environment"]["VIP_PASSWORD"], word.replace("$", "$$"))
+            self.assertEqual("vip.password is kiwi" in "".join(m.warnings), word == "kiwi")
+
+    def test_the_image_has_no_password_of_its_own(self):
+        start = os.path.join(test_render.ROOT, "images/keepalived/start.sh")
+        for env in ({}, {"VIP_PASSWORD": ""}):
+            r = subprocess.run(["sh", start], text=True, capture_output=True, env=dict(os.environ, VIP_ADDRESS="192.168.1.70/24", VIP_INTERFACE="lan0", **env))
+            self.assertEqual((r.returncode, r.stdout), (1, ""))
+            self.assertIn("no password", r.stderr)
 
 
 if __name__ == "__main__":

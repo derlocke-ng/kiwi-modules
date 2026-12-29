@@ -85,7 +85,7 @@ class Network(unittest.TestCase):
 
     def test_dns_check(self):
         for listen in ("192.168.1.30", "0.0.0.0", ""):
-            b = self.stack({"dns": dict(listen=listen), "vip": dict(address="192.168.1.70/24")})
+            b = self.stack({"dns": dict(listen=listen), "vip": dict(address="192.168.1.70/24", password="pairpass")})
             env = b.compose["services"]["kn-vip"]["environment"]
             script = (HERE.parent / "images/keepalived/start.sh").read_text().split("mkdir -p")[0]
             result = subprocess.run(["sh", "-ec", script + 'echo "$checks"'], check=True, capture_output=True,
@@ -953,7 +953,7 @@ esac
 
     def test_vip_settings(self):
         warnings, _ = self.warnings({"vip": dict(address="192.168.300.0/35", interface="lan 1", peers=["192.0.2.300"],
-                                                  check_ping=["bad address", "gateway.home"])})
+                                                  check_ping=["bad address", "gateway.home"], password="kiwi")})
         for key in ("address", "router_id", "peers", "interface", "check_ping", "password"):
             self.assertIn("vip." + key, warnings)
         self.assertNotIn("gateway.home", warnings)
