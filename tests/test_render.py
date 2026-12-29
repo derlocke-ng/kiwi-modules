@@ -3732,6 +3732,11 @@ trap 'test_clean' EXIT
 if [ "$1" = list ]; then [ -s "$D/nft.in" ]; exit; fi
 if [ -n "$NFT_FAIL" ]; then cat >/dev/null; exit 1; fi
 cat > "$D/nft.in"
+"""), ("ufw", r"""
+echo "$LC_ALL $*" >> "$D/ufw.calls"
+[ -z "$UFW_HANG" ] || sleep 30
+echo "${UFW_STATUS-Status: inactive}"
+exit "${UFW_EXIT:-0}"
 """), ("systemctl", r"""
 case "$1" in
     enable) ln -s "$2" "$D/enabled" ;;
@@ -3789,6 +3794,24 @@ esac
 
     def _rich(self, source, port, proto, lists=("runtime", "permanent")):
         return ['%s public rule family="ipv4" source address="%s" port port="%s" protocol="%s" accept' % (which, source, port, proto) for which in lists]
+
+    def test_ufw_can_be_off_broken_or_busy(self):
+        self._firewalld()
+        out = self.render("busy", self._ports_node("busy", "mesh"))
+        self.assertEqual(self._run_ports(out, STATUS="252"), "")
+        for env in (dict(UFW_STATUS=""), dict(UFW_STATUS="Status: active?"), dict(UFW_STATUS="Status: active", UFW_EXIT="1"),
+                    dict(UFW_STATUS="WARN: broken rule\nStatus: active"), dict(UFW_HANG="yes")):
+            self.assertIn("ufw", self._run_ports(out, STATUS="252", **env))
+        self.assertEqual(read(self.tmp, "ufw.calls").splitlines(), ["C status"] * 6)
+        self.assertEqual(read(self.tmp, "nft.in"), read(self.tmp, "vpn-ports.nft"))
+        self.assertFalse(any(f.startswith("vpn-ports.ufw") for f in os.listdir(self.tmp)))
+        self._run_ports(out, NFT_FAIL="1")
+        self.assertEqual(len(read(self.tmp, "ufw.calls").splitlines()), 6)
+        # The command is there but the Python package is missing.
+        with open(os.path.join(self.tmp, "ufw.py"), "w") as f:
+            f.write("raise ImportError\n")
+        self.assertIn("ufw", self._run_ports(out, STATUS="252", UFW_STATUS="Status: active", PYTHONPATH=self.tmp))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "vpn-ports.ufw")))
 
     def test_firewalld_on_the_mesh(self):
         self._firewalld()
@@ -3903,12 +3926,14 @@ esac
             if i == 2:
                 # Only the stand-ins are on PATH and firewall-cmd is gone.
                 os.rename(os.path.join(self.tmp, "firewall-cmd"), os.path.join(self.tmp, "away"))
+                os.rename(os.path.join(self.tmp, "ufw"), os.path.join(self.tmp, "also-away"))
                 r = subprocess.run(["/bin/bash", os.path.join(out, "kiwi/vpn-ports.sh")], capture_output=True,
                                    env={"PATH": self.tmp, "KIWI_VPN_PORTS_LAST": os.path.join(self.tmp, "vpn-ports.nft")})
                 self.assertEqual((r.returncode, r.stderr), (0, b""))
             else:
                 self.assertEqual(self._run_ports(out), "")
             self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls")))
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "ufw.calls")))
 
     def test_gone_stops_at_one_timeout_and_can_finish_without_the_bundle(self):
         self._firewalld()
@@ -3968,6 +3993,7 @@ esac
         self.assertTrue(os.path.isfile(os.path.join(out, "kiwi/vpn-ports.sh")))
         unit = read(out, "host-units/kn-vpn-ports.service")
         self.assertIn("ExecStart=-", unit)
+        self.assertRegex(unit, r"(?m)^After=.*ufw.service.*kiwi-stack.service")
         self.assertNotIn("Needed=yes", unit)
         self._run_ports(out, STATUS="252")
         self.assertTrue(read(self.tmp, "rules"))
@@ -3989,10 +4015,14 @@ esac
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(read(self.tmp, "nft.in"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "calls")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "ufw.calls")))
         self.assertNotIn("firewalld.service", early)
+        self.assertNotIn("ufw.service", early)
         late, p = start("kn-vpn-firewalld")
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertTrue(read(self.tmp, "rules"))
+        self.assertEqual(read(self.tmp, "ufw.calls").splitlines(), ["C status"])
+        self.assertRegex(late, r"(?m)^After=.*ufw.service")
         self.assertRegex(late, r"(?m)^After=.*kn-vpn-ports.service")
         self.assertNotRegex(late, r"(?m)^Before=.*(network-pre.target|kn-mesh.service)")
 
@@ -10551,11 +10581,13 @@ class TestMeshAddress(unittest.TestCase):
         self.assertEqual([h.role_settings["daily_vpn_restart"] for h in (provider, mine, master)], ["07:00"] * 3)
 
 class TestHelp(unittest.TestCase):
-    def test_both_vpn_apps_say_which_addresses_firewalld_opens_a_port_for(self):
+    def test_both_vpn_apps_say_which_addresses_the_firewall_opens_a_port_for(self):
         ms = modules.discover()
         for name in ("mesh", "vpn-client"):
             help_text = next(s["help"] for s in ms.get(name).as_dict()["settings"] if s["key"] == "vpn_ports")
             self.assertIn("firewalld", help_text)
+            self.assertIn("ufw", help_text)
+            self.assertLessEqual(len(help_text), 140)
             self.assertIn("VPN's addresses", help_text)
 
     def test_the_games_catalog_and_xmpp_onion_addresses_are_advanced(self):

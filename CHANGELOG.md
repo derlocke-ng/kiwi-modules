@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.245.0 — VPN ports in ufw
+
+- **Mesh 0.10.6 and VPN client 1.2.3** open `vpn_ports` in active ufw for VPN traffic only. If you turn ufw on later, the next apply adds the rules. Your own rules take priority. Removing a port or the app removes only the rules Kiwi added.
+
 ## 0.244.0 — Pi-hole's own lists in the backup
 
 - **Pi-hole's own lists are in the backup** (backup 1.8, dns): blocklists, allowed and blocked names, groups and clients that somebody set in Pi-hole's own page come back with a restore. Kiwi's own entries are left out, they come from the settings. A restore that was cut off goes on where it was.
