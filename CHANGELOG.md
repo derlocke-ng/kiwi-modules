@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.247.0 — Virtual IP and BTCPay hardened, health checks
+
+- **Virtual IP (vip 1.2.3).** In firewalld and ufw, VRRP is allowed from the other machine's address only, and before the apps start.
+  The standby no longer takes the address for a moment at each start. An empty password is refused. A password may have spaces and
+  signs like `#` and `!`; a `"` in it is left out. The image is `keepalived:2.3-kiwi6`.
+- **BTCPay (btcpay 1.4.1).** With a public name or a Tor address it opens once it has an admin. Its database asks every connection for
+  a password (`btcpay.db_password`, generated). The upgrade of its database to a new PostgreSQL version works under podman.
+- **Update cache (cache 1.1.4).** The image cache keeps no more than its size, a size of 0 is refused, and both caches ask the
+  network's DNS.
+- **Health checks.** An update that leaves the virtual IP, the network boot server (netboot 1.0.4) or the DHCP relay (dhcp-relay
+  1.2.3) dead goes back to the image before. JDownloader (downloader 1.4.1) has a health check.
+- **DNS (dns 1.8.1).** A master in RAM has the Mullvad SOCKS5 names a minute after its boot.
+
 ## 0.246.0 — Several VPN groups per device, groups closed one by one
 
 - **Several VPN groups per device (vpn-server 1.21.0):** `member_of` puts a device into several groups at its one address. What they give is added up. `block` in a group refuses machines, services, ports, `internet`, `peers` or `admin`, whatever another group gives. Devices in `no_group_subnet` reach the names (DNS) and nothing else.
