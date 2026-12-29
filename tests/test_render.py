@@ -8524,6 +8524,21 @@ esac
             self.assertEqual(cli.main(["render", self.write("both", m), "-o", os.path.join(self.tmp, "both")]), 1)
         self.assertIn("control and control-spare are not for one machine: both run kn-control", err.getvalue())
 
+    def test_controller_lans_lock_no_page_without_a_vpn(self):
+        """There the local network is the page's own way in, and from a controller's LAN the page takes a token only."""
+        for module in ("control", "control-spare"):
+            for apps, without, there in ((["vpn-client"], (), True), (["mesh"], (), True), ([], ("vpn-client",), False),
+                                         (["vpn-client"], ("vpn-client",), False)):         # (that one: a VPN provider's tunnel, no VPN of the network)
+                spec = modules.StackSpec("node", "sh3.home", apps + ["reverse-proxy", module], docker_dir="/d", domain="home", vpn_ip="10.8.0.5", without=without,
+                                         module_config={module: {"controller_lans": ["192.168.0.0/24", "192.168.2.0/24"]},
+                                                        "vpn-client": MACHINES["gate"]["master"]["vpn-client"]}, files={"mesh/config_a": b"[Interface]\nPrivateKey = x\n"})
+                bundle = modules.Renderer().render(spec)
+                conf = next(t for p, (t, _m) in bundle.files.items() if p.endswith("nginx/nginx.conf"))
+                env = yaml.safe_load(bundle.files["docker-compose.yml"][0])["services"]["kn-control"]["environment"]
+                with self.subTest(module=module, apps=apps, without=without):
+                    self.assertEqual("allow 192.168.0.0/24; allow 192.168.2.0/24;" in conf, there)
+                    self.assertIn("KIWI_CONTROLLER_LANS=" + ("192.168.0.0/24 192.168.2.0/24" if there else ""), env)
+
     def test_the_control_page_is_served_at_its_former_names(self):
         """former_hostnames (kiwi-server fills it in): each a site of its own with the page's rules, in the lists the records, the
         certificate and the access rules are made from; the same at its spare."""
