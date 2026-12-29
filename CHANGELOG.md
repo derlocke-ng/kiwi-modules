@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Several VPN groups per device (vpn-server 1.21.0):** `member_of` puts a device into several groups at its one address. What they give is added up. `block` in a group refuses machines, services, ports, `internet`, `peers` or `admin`, whatever another group gives. Devices in `no_group_subnet` reach the names (DNS) and nothing else.
+- With a linked network that has this network's own VPN subnet, devices of a group reach each other again when the group does not name that network.
 - **Mesh 0.10.6 and VPN client 1.2.3** open `vpn_ports` in active ufw for VPN traffic only, including direct connections at home. If you turn ufw on later, the next apply adds the rules. Your own rules take priority. Removing a port or the app removes only the rules Kiwi added, even while ufw is off.
 - Admin pages close to the Internet and Tor on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open.
 - On Docker, use the service's name on the machine itself. Requests through a published port that Docker forwards without the visitor's address get the same access as the Internet.
