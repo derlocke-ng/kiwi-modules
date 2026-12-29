@@ -1678,6 +1678,13 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
             return 2
         fi
         if (( at == 0 || t < at )); then at=$t; fi
+        # the folders by their paths, as a restore looks before it begins: a copy from before a folder setting changed reads
+        # back whole, and a restore of it puts nothing back
+        [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
+        if ! put_back "$m" "$kind" "$folders" "$TARGET" "$snap" look; then
+            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "its newest copy holds none of the folders it has now: a restore would put nothing back" || return 1
+            return 2
+        fi
     done
     # a folder of its own, root's alone (what an earlier test left went before, test_run)
     if ! TEST_WORK=$(mktemp -d "$TEST_PLACE/kiwi-restore-test.XXXXXX"); then

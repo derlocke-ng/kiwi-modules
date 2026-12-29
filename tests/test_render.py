@@ -2651,14 +2651,14 @@ esac
             self.backup_script = read(self.backup_node("rt9", backup={"server": "https://backup.lychee.home"}), "kiwi/backup.sh")
         script = self.backup_script
         region = script[script.index("# ---- the restore test"):script.index('exec 9>"$DIR/lock"')]
-        name = re.search(r"^name\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        name = "\n".join(re.search(r"^%s\(\) \{.*?^\}$" % f, script, re.S | re.M).group(0) for f in ("name", "recorded", "put_back"))
         d = os.path.join(self.tmp, "state")
         place = os.path.join(self.tmp, "place")
         os.makedirs(d, exist_ok=True)
         os.makedirs(place, exist_ok=True)
         prog = ("set -uo pipefail\nDIR=%s\nMODULES=(vault cloud wg)\ndeclare -A FROZEN BULK NO_RESTORE ASIDE=([vault]= [cloud]= [wg]=)\n"
                 'FROZEN[vault]="/v:/source/v"; BULK[vault]=""; NO_RESTORE[vault]=""\n'
-                'FROZEN[cloud]="cloud_db:/volume/cloud_db $DIR/dumps/cloud:/source$DIR/dumps/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
+                'FROZEN[cloud]="cloud_db:/volume/cloud_db\t$DIR/dumps/cloud:/source$DIR/dumps/cloud"; BULK[cloud]="/data:/source/data"; NO_RESTORE[cloud]=""\n'
                 'FROZEN[wg]="/wg:/source/wg"; BULK[wg]=""; NO_RESTORE[wg]="it carries the mesh"\n'
                 "TARGETS=(https://backup.lychee.home)\nTARGET=${TARGETS[0]}\nASK_LIMIT=3m\n" % shlex.quote(d)
                 + name + "\n" + region +
@@ -2680,7 +2680,11 @@ restic() {
     fi
     case $1 in
         cat) return 0 ;;
-        snapshots) printf '[{"time":"2026-12-06T03:00:00Z","short_id":"%s"}]\n' "$3" ;;
+        snapshots) local paths='"/source/v"'
+                   [[ $3 != cloud-frozen ]] || paths="\"/volume/cloud_db\",\"/source$DIR/dumps/cloud\""
+                   [[ $3 != cloud-bulk ]] || paths='"/source/data"'
+                   [[ ${MOVED:-} != "$3" ]] || paths='"/source/before"'
+                   printf '[{"time":"2026-12-06T03:00:00Z","paths":[%s],"short_id":"%s"}]\n' "$paths" "$3" ;;
         stats) local id=${*: -1}
                printf '{"total_size":%s,"total_file_count":%s,"snapshots_count":1}\n' \
                    "${CLAIM:-$(find "$SRC/$id" -type f -printf '%s\n' | awk '{s += $1} END {print s + 0}')}" "$(find "$SRC/$id" | wc -l)" ;;
@@ -2770,6 +2774,9 @@ trap 'test_clean' EXIT
         self.assertEqual(failed(src, BROKEN="1"), "the copy could not be read back")
         self.assertRegex(failed(src, CLAIM="999999"), r"^fewer bytes came back than the copy holds \(\d+ of 999999\)$")
         self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
+        # made before a folder setting changed: it reads back whole, and a restore of it is refused (a review, 29 Dec 2026)
+        for module, kind in (("vault", "vault-frozen"), ("cloud", "cloud-bulk")):
+            self.assertEqual(failed(src, module, MOVED=kind), "its newest copy holds none of the folders it has now: a restore would put nothing back")
         # its database without its files is no whole run (a review, 25 Dec 2026)
         shutil.rmtree(os.path.join(src, "cloud-bulk"))
         self.assertEqual(failed(src), "no backup holds its database and its files of one run")
