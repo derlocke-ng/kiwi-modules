@@ -34,7 +34,7 @@ SQL
 } | db -v issuer={{ accounts_issuer | shquote }} -v client={{ accounts_client | shquote }} \
        -v mobile=https://{{ immich_host }}/api/oauth/mobile-redirect)
 if [[ $changed == t ]]; then
-    {{ runtime }} restart {{ container_prefix }}-immich >/dev/null
+    {{ 'docker restart ' ~ container_prefix ~ '-immich >/dev/null' if runtime == 'docker' else 'systemctl restart ' ~ container_prefix ~ '-immich.service' }}
     echo "kiwi: Immich signs people in with the network's accounts (restarted)"
 else
     echo "kiwi: Immich signs people in with the network's accounts"

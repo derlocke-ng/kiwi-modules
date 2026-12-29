@@ -291,9 +291,31 @@ def resolve_settings(role, host, modset=None):
                 for dest in share if isinstance(share, list) else []:
                     if modmod._ipv4(dest):
                         _warn(host, "For linked network %s, share opens %s on TCP port 443 only. Give a port to open another one." % (name, dest))
+        # A relative name can be a volume already in use. Ask for the host path without changing what the app mounts.
+        for app, keys in (("cloud", ("nextcloud_datadir", "nextcloud_mount")), ("paperless", ("store_dir", "consume_dir")),
+                          ("immich", ("library_dir",)), ("opencloud", ("data_dir",)), ("sftp", ("sftp_dir",))):
+            for key in keys:
+                path = host.module_settings.get(app, {}).get(key)
+                if path and not os.path.isabs(path):
+                    _warn(host, "Use an absolute path for %s.%s. A relative name can point to a volume instead of a folder on this machine." % (app, key))
+        if "git" in ordered:
+            port = host.module_settings["git"]["ssh_port"]
+            if port and str(port) == str(host.admin.get("ssh_port") or 22):
+                _warn(host, "git.ssh_port is %s, which SSH also uses. Choose another Git port." % port)
+        if "cloud" in ordered:
+            cloud = host.module_settings["cloud"]
+            data = os.path.normpath(cloud["nextcloud_datadir"] or os.path.join(host.role_settings.get("docker_dir") or "/home/user/docker", "knnc-data"))
+            # Some installations already mount a parent such as /mnt. Do not keep them from starting.
+            for key, paths in (("shared_folders", cloud["shared_folders"].values()), ("read_only_folders", cloud["read_only_folders"].values()),
+                               ("nextcloud_mount", [cloud["nextcloud_mount"]])):
+                for path in paths:
+                    if os.path.isabs(data) and os.path.isabs(path) and os.path.commonpath([data, path]) in (data, os.path.normpath(path)):
+                        _warn(host, "cloud.%s overlaps the Nextcloud data directory. Choose a separate folder." % key)
         if "sftp" in ordered:
             port = host.module_settings["sftp"]["sftp_port"]
             vpn = host.module_settings.get("mesh") or host.module_settings.get("vpn-client") or {}
+            if port == 0:
+                _warn(host, "Choose a fixed sftp.sftp_port from 1 to 65535 so clients know where to connect.")
             # SSH over the VPN still takes port 22 when sshd on the machine has moved.
             if str(port) == str(host.admin.get("ssh_port") or 22) or (str(port) == "22" and not no_vpn and vpn.get("mesh_ssh")):
                 _warn(host, "sftp.sftp_port is %s, which SSH also uses. Choose another SFTP port." % port)

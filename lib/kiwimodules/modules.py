@@ -486,8 +486,7 @@ def wg_key(secret):
 # the generic setting of a module that publishes ports (Module.settings adds it)
 LISTEN_SETTING = {
     "key": "listen", "group": "Advanced", "label": "Listen address",
-    "help": "One address of this machine its ports answer at, and no other: a VLAN's (network.vlans), the LAN's, "
-            "or 127.0.0.1. Empty: every address, as usual. Not for an app on the machine's own network.",
+    "help": "Bind published ports to this address. Empty means all addresses. Proxy and VPN forwarding rules still apply.",
     "default": "", "pattern": r"([0-9]{1,3}\.){3}[0-9]{1,3}",
 }
 THROUGH_VPN_SETTING = {
@@ -1138,7 +1137,9 @@ class Renderer:
         values = self.values_of
 
         def mounts(block, ctx, where):
-            return (["%s:/source%s" % (p, p) for p in values(block.get("paths"), ctx, where)]
+            # restic lists a folder without extra slashes. had() looks for that name followed by one slash.
+            paths = [re.sub("/+", "/", p).rstrip("/") or "/" for p in values(block.get("paths"), ctx, where)]
+            return (["%s:/source%s" % (p, p) for p in paths]
                     + ["%s:/volume/%s" % (v, v) for v in values(block.get("volumes"), ctx, where)])
 
         sources = []

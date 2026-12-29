@@ -180,6 +180,46 @@ class TestRender(unittest.TestCase):
                 self.assertFalse([n for n in b.services if "tang" in n])
                 self.assertNotRegex("\n".join(str(f) for f in vars(b).values()), r"--dports +-j")
 
+    def test_a_vault_name_alone_uses_https(self):
+        for value in ("vault.example.org", "https://vault.example.org", "http://vault.example.org"):
+            _, b = self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "vault"], "reverse-proxy": TLS,
+                                                "vault": {"vault_domain": value}}))
+            self.assertIn("DOMAIN=" + (value if "://" in value else "https://" + value), b.compose["services"]["kn-vault"]["environment"])
+            self.assertIn("server_name vault.example.org;", b.files["kn-nginx/nginx.conf"][0])
+
+    def test_file_apps_check_their_ports(self):
+        for app, key in (("git", "ssh_port"), ("sftp", "sftp_port"), ("cloud", "talk_port"), ("cloud", "apache_port")):
+            node = {"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": TLS, app: {key: 65536}}
+            if app == "cloud":
+                node[app]["talk"] = True
+            with self.assertRaisesRegex(KiwiError, key):
+                self.stack_of(dict(SH3, node=node))
+        m, _ = self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "git"], "reverse-proxy": TLS},
+                                  admin={"ssh_port": 2223}))
+        self.assertTrue(any("git.ssh_port" in w for w in m.warnings))
+        # Compose can ask the host to pick a free port, but the client cannot use zero.
+        m, _ = self.stack_of(dict(SH3, node={"modules": ["sftp"], "sftp": {"sftp_port": 0}}))
+        self.assertTrue(any("sftp.sftp_port" in w for w in m.warnings))
+
+    def test_relative_file_folders_give_a_warning(self):
+        apps = {"cloud": ["nextcloud_datadir", "nextcloud_mount"], "paperless": ["store_dir", "consume_dir"],
+                "opencloud": ["data_dir"], "immich": ["library_dir"], "sftp": ["sftp_dir"]}
+        node = {"modules": ["vpn-client", "reverse-proxy", *apps], "reverse-proxy": TLS}
+        for app, keys in apps.items():
+            node[app] = {key: "./" + key for key in keys}
+        m, _ = self.stack_of(dict(SH3, node=node))
+        for app, keys in apps.items():
+            for key in keys:
+                self.assertTrue(any("%s.%s" % (app, key) in w and "absolute" in w for w in m.warnings), m.warnings)
+
+    def test_overlapping_cloud_folders_give_a_warning(self):
+        m, _ = self.stack_of(self.folders_data(nextcloud_mount="/home/user/docker", shared_folders={"Docs": "/home/user/docker/knnc-data/"},
+                                               read_only_folders={"More": "/home/user/docker/knnc-data/extra"}))
+        for key in ("nextcloud_mount", "shared_folders", "read_only_folders"):
+            self.assertTrue(any("cloud.%s overlaps" % key in w for w in m.warnings), m.warnings)
+        m, _ = self.stack_of(self.folders_data(nextcloud_datadir="/mnt/nc", nextcloud_mount="/mnt/nc-extra"))
+        self.assertFalse(any("overlaps" in w for w in m.warnings))
+
     def test_sftp_warns_when_it_shares_the_ssh_port(self):
         for ssh, port, vpn, warns in ((22, 22, False, True), (2222, 2222, False, True), (2222, 22, False, False),
                                       (2222, 22, True, True), (22, 2224, True, False)):
@@ -1569,6 +1609,8 @@ move_to 1
         self.assertIn("OC_URL=https://opencloud.sh3.home", compose)
         self.assertIn("IMMICH_MACHINE_LEARNING_URL=http://kn-immich-ml:3003", compose)
         self.assertIn("PAPERLESS_URL=https://paperless.sh3.home", compose)
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", conf)
+        self.assertNotIn("$proxy_add_x_forwarded_for", conf)
         # an entrypoint of one word becomes the unit's; the script is mounted, with its own line
         unit = read(out, "quadlets/kn-opencloud.container")
         self.assertIn("PodmanArgs=--entrypoint=/bin/sh", unit)
@@ -1579,6 +1621,51 @@ move_to 1
             self.assertIn("EnvironmentFile=", read(out, "quadlets/%s.container" % name), name)
         for line in unit.splitlines():
             self.assertFalse(line.startswith("Environment=") and "IDM_ADMIN_PASSWORD" in line, line)
+
+    def test_the_folders_of_a_stack_user_with_another_id(self):
+        for app in ("git", "opencloud"):
+            with self.assertRaisesRegex(KiwiError, "above zero"):
+                self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": TLS, app: {"user_id": 0}}))
+        for uid in (None, 1001):
+            settings = {"user_id": uid} if uid else {}
+            out = self.backup_node("owner%s" % uid, modules=("git", "opencloud"), git=settings, opencloud=dict(settings, insecure=False))
+            services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+            for name in ("kn-opencloud", "kn-git"):
+                self.assertEqual(services[name]["user"], "1001:1001" if uid else "1000:1000")
+            self.assertIn("SSL_CERT_DIR=/etc/ssl/certs:/kiwi-ca", services["kn-opencloud"]["environment"])
+            self.assertIn("/home/user/docker/kiwi/ca:/kiwi-ca:ro,z", services["kn-opencloud"]["volumes"])
+
+    def test_what_the_upload_limit_and_published_ports_reach(self):
+        for limit, size in (("50G", 50 * 1024**3), ("1536m", 1536 * 1024**2), ("512M", 1024**3), ("0", 1024**3)):
+            _, b = self.stack_of(self.folders_data(upload_limit=limit, clamav=True))
+            for name, pair in (("apache", "APACHE_MAX_SIZE=%d" % size), ("nextcloud", "PHP_UPLOAD_LIMIT=" + limit), ("clamav", "MAX_SIZE=" + limit)):
+                self.assertIn(pair, b.compose["services"]["nextcloud-aio-" + name]["environment"])
+        ms = modules.discover()
+        self.assertEqual(next(x for x in ms.get("cloud").settings if x.key == "upload_limit").default, "50G")
+        for app, key, words in (("cloud", "upload_limit", "1 GiB per request"), ("cloud", "talk_port", "do not forward"),
+                                ("cloud", "nextcloud_mount", "SELinux"), ("immich", "external_dirs", "mounted"),
+                                ("git", "ssh_port", "VPN name"), ("sftp", "listen", "VPN forwarding")):
+            setting = next(x for x in ms.get(app).settings if x.key == key)
+            self.assertIn(words, setting.help)
+            self.assertLessEqual(len(setting.help), 140)
+
+    def test_a_failed_first_start_or_certificate_copy_stops_the_app(self):
+        login = {"accounts_client": "vault", "accounts_secret": "app-secret", "accounts_issuer": "https://id.home/vault"}
+        out = self.backup_node("init", modules=("opencloud", "vault"), vault=login)
+        script = read(out, "kn-opencloud/start.sh").replace("exec opencloud server", "echo started")
+        def start():
+            return subprocess.run(["sh", "-c", 'opencloud() { return 1; }\n' + script], capture_output=True, text=True,
+                                  env=dict(os.environ, OC_CONFIG_DIR=self.tmp))
+        r = start()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("started", r.stdout)
+        with open(os.path.join(self.tmp, "opencloud.yaml"), "w") as f:
+            f.write("already here\n")
+        self.assertIn("started", start().stdout)
+        script = read(out, "kn-vault-kiwi/kiwi-start.sh").replace("/tmp/kiwi-ca-bundle.pem", self.tmp + "/bundle").replace("exec /start.sh", "echo started")
+        r = subprocess.run(["sh", "-c", "cat() { return 1; }\n" + script], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("started", r.stdout)
 
     def test_a_database_brought_to_a_machine_outlives_the_images_first_start(self):
         """The database image deletes the data folder at its first start on a machine, unless its mark lies in the dump volume:
@@ -1728,6 +1815,35 @@ move_to 1
         self.assertIn("kiwi/cloud-folders.sh", read(out, "host-units/kn-cloud-folders.service"))
         for path in ("/mnt/data/shared/Photos", "/mnt/data/pl/archive"):
             self.assertIn(path, read(out, "stack.sh"))      # made before a container mounts them
+
+    def test_folders_and_talk_wait_for_php_and_fail_when_they_cannot_start(self):
+        out = self.render("waiting", self.folders_data(talk=True, shared_folders={"Docs": "/mnt/docs"}))
+        stub = """
+sleep() { :; }
+stack() { [[ $disk == yes ]]; }
+find() { echo chown; }
+podman() {
+    case "$*" in
+        *status*) echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+        *"nc -z"*) [[ $php == yes ]] ;;
+        *) echo "ran occ" >&2; return 1 ;;
+    esac
+}
+"""
+        for name in ("folders", "talk"):
+            script = read(out, "kiwi/cloud-%s.sh" % name).replace("/usr/local/bin/kiwi-stack", "stack").replace("{1..360}", "1")
+            def run(disk, php):
+                return subprocess.run(["bash", "-c", stub + script], env=dict(os.environ, disk=disk, php=php), text=True, capture_output=True)
+            r = run("yes", "no")
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("not ready", r.stderr)
+            self.assertNotIn("ran occ", r.stderr)
+            if name == "talk":
+                self.assertEqual(run("yes", "yes").returncode, 1)     # Talk is not there yet
+            else:
+                r = run("no", "yes")
+                self.assertEqual(r.returncode, 1)
+                self.assertNotIn("chown", r.stdout)
 
     def test_talk_drops_the_servers_under_a_name_the_nextcloud_no_longer_has(self):
         """After a change of its name (cloud.nc_hostname, or data taken over from an installation
@@ -2683,12 +2799,15 @@ trap 'test_clean' EXIT
         rc, out, err, lines, d = self.restore_test("test_run cloud", src)
         self.assertFalse(os.path.exists(os.path.join(d, "restore-test.missed")))
         # a test stopped half way (an apply, a backup first): noted as missed, its scratch folder gone
-        rc, out, err, lines, d = self.restore_test(
-            '( trap test_clean EXIT; test_run vault ) & p=$!; sleep 1; kill -TERM $p; wait $p; echo "rc=$?"; ls "$DIR"', src, SLOW="1")
-        self.assertIn("rc=143", out, err)
-        self.assertEqual(read(d, "restore-test.missed").split()[1], "stopped")
-        self.assertNotIn("test-running", out)
-        self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
+        for sig, code in (("TERM", 143), ("HUP", 129)):
+            rc, out, err, lines, d = self.restore_test(
+                '( trap test_clean EXIT; test_run vault ) & p=$!; sleep 1; kill -%s $p; wait $p; echo "rc=$?"; ls "$DIR"' % sig, src, SLOW="1")
+            self.assertIn("rc=%s" % code, out, err)
+            self.assertIn("restore-test.missed", out)
+            self.assertEqual(read(d, "restore-test.missed").split()[1], "stopped")
+            os.remove(os.path.join(d, "restore-test.missed"))
+            self.assertNotIn("test-running", out)
+            self.assertEqual([x.split()[1] for x in lines], ["cloud"])          # no result for vault
         # a backup that starts while the timer's test runs: the test is stopped, the backup goes on
         # (the stand-in for systemctl stops nothing, so the lock is free when its holder ends: after 3 s here, not 30)
         rc, out, err, _l, d = self.restore_test(hold.replace("sleep 30", "sleep 3") + 'touch "$DIR/test-running"; ACTIVE=1 test_yield && echo got-lock', src)
@@ -2778,13 +2897,13 @@ trap 'test_clean' EXIT
     def test_a_backup_holds_what_the_modules_declare(self):
         script = read(self.backup_node("backup1"), "kiwi/backup.sh")
         self.assertIn('FREEZE[vault]="kn-vault"', script)
-        self.assertIn('FROZEN[vault]="/home/user/docker/kn-vault:/source/home/user/docker/kn-vault"', script)
+        self.assertIn('FROZEN[vault]=/home/user/docker/kn-vault:/source/home/user/docker/kn-vault', script)
         self.assertIn('FREEZE[paperless]="kn-paperless-db"', script)
         # (and its pg_dumpall, made before the backup, in the same snapshot: kiwi/backup/dumps/<part>)
-        self.assertIn('FROZEN[paperless]="paperless_db:/volume/paperless_db /home/user/docker/kiwi/backup/dumps/paperless:'
-                      '/source/home/user/docker/kiwi/backup/dumps/paperless '
-                      '/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless"', script)
-        self.assertIn('EXCLUDE[paperless]="/source/home/user/docker/kn-paperless/data/log"', script)
+        self.assertIn("FROZEN[paperless]='paperless_db:/volume/paperless_db\t/home/user/docker/kiwi/backup/dumps/paperless:"
+                      '/source/home/user/docker/kiwi/backup/dumps/paperless\t'
+                      "/home/user/docker/kiwi/backup/holds/paperless:/source/home/user/docker/kiwi/backup/holds/paperless'", script)
+        self.assertIn('EXCLUDE[paperless]=/source/home/user/docker/kn-paperless/data/log', script)
         self.assertIn('SERVICES[vault]="kn-vault"', script)
 
     def test_a_restore_knows_every_secret_an_app_keeps_in_its_data(self):
@@ -2801,7 +2920,7 @@ trap 'test_clean' EXIT
         self.assertIn(("cloud", "admin_password", base64.b64encode(b"golden-nc-admin").decode()),
                       [(m, k, v.split(":")[1]) for m, k, v in given])
         for module, ss in apps.items():
-            self.assertRegex(script, r'FROZEN\[%s\]=".*kiwi/backup/holds/%s' % (module, module))
+            self.assertRegex(script, r'FROZEN\[%s\]=.*kiwi/backup/holds/%s' % (module, module))
             for s in ss:
                 part = script.split('"%s %s")' % (module, s.key), 1)[1].split("\n            ;;\n", 1)[0]
                 self.assertEqual(part.count("            inside "), len(s.rotate_steps), s.key)
@@ -2849,9 +2968,26 @@ trap 'test_clean' EXIT
         script = read(self.backup_node("backup-ar", modules=("cloud",)), "kiwi/backup.sh")
         self.assertIn("        cloud)\n            nc_scan nextcloud-aio-nextcloud || { rc=$?; echo", script)
         # after the services are up again, and for each app that came back, also when another one did not
-        self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m"; done\n')
+        self.assertRegex(script, r' stack_up \|\| rc=1\n(    .*\n){3}    for m in "\$\{back\[@\]\}"; do after_restore "\$m" \|\| rc=1; done\n')
         self.assertIn("php occ files:scan --all", script)
         self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True).returncode, 0)
+        scan = re.search(r"^nc_scan\(\) \{.*?^\}$", script, re.S | re.M).group(0)
+        for ready in ("no", "yes"):
+            r = subprocess.run(["bash", "-c", scan + """
+INSPECT_LIMIT=1
+timeout() { shift 3; "$@"; }
+sleep() { ((++round)); }
+podman() {
+    case "$*" in
+        *status*) echo '{"installed":true,"maintenance":'$( (( round )) && echo false || echo true )',"needsDbUpgrade":false}' ;;
+        *"nc -z"*) [[ $ready == yes && $round -ge 2 ]] ;;
+        *files:scan*) echo "scan $round" >&2 ;;
+    esac
+}
+round=0
+nc_scan cloud
+"""], text=True, capture_output=True, env=dict(os.environ, ready=ready))
+            self.assertEqual((r.returncode, r.stderr.strip()), (0, "scan 2") if ready == "yes" else (1, ""), r.stderr)
         plain = read(self.backup_node("backup-nar"), "kiwi/backup.sh")
         self.assertNotIn("nc_scan nextcloud", plain.split("after_restore() {")[1].split("\n}")[0])
 
@@ -2897,7 +3033,7 @@ trap 'test_clean' EXIT
     def test_a_backup_holds_sftps_own_folder(self):
         # without sftp_dir and without a download station, sftp serves a folder of its own: it is backed up
         out = self.backup_node("backup2", modules=("sftp",), sftp={"sftp_password": "x"})
-        self.assertIn('BULK[sftp]="/home/user/docker/sftp:/source/home/user/docker/sftp"', read(out, "kiwi/backup.sh"))
+        self.assertIn('BULK[sftp]=/home/user/docker/sftp:/source/home/user/docker/sftp', read(out, "kiwi/backup.sh"))
 
     def test_the_offsite_copy_names_its_folder_apart(self):
         """rclone makes no folder that is part of a WebDAV address: a new one was never made (19 Dec 2026)."""
@@ -3256,7 +3392,7 @@ trap 'test_clean' EXIT
 
     def test_a_backup_keeps_the_rings_keys(self):
         out = self.backup_node("tang3", modules=("tang",))
-        self.assertIn('BULK[tang]="/home/user/docker/kn-tang:/source/home/user/docker/kn-tang"', read(out, "kiwi/backup.sh"))
+        self.assertIn('BULK[tang]=/home/user/docker/kn-tang:/source/home/user/docker/kn-tang', read(out, "kiwi/backup.sh"))
 
     def test_ldap_is_for_apps_on_the_container_network_and_xmpp_keeps_its_accounts(self):
         node = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "accounts", "xmpp"], "reverse-proxy": TLS})
@@ -7707,6 +7843,20 @@ esac
         execline = [l for l in units["x.container"].splitlines() if l.startswith("Exec=")][0]
         self.assertEqual(shlex.split(execline[5:]), ["serve", "--id-onion", "", "--listen", "0.0.0.0:8080"])
 
+    def test_nextcloud_reads_both_clients_as_written(self):
+        secret, client, issuer = "it's a $value", "name $one", "https://id.home/a?$two"
+        n = json.loads(json.dumps(SH3))
+        for prefix in ("", "public_"):
+            for key, v in (("client", client), ("issuer", issuer), ("secret", secret)):
+                n["node"]["cloud"][prefix + "accounts_" + key] = v
+        out = self.render("cloud-quoted", n)
+        script = read(out, "kiwi/cloud-accounts.sh")
+        self.assertEqual(script.count("--clientid=" + shlex.quote(client)), 2)
+        self.assertEqual(script.count("--discoveryuri=" + shlex.quote(issuer)), 2)
+        r = subprocess.run(["bash", "-uc", '. "$1"; printf "%s\\n" "$KIWI_SECRET" "$KIWI_PUBLIC_SECRET"', "sh",
+                            os.path.join(out, "kiwi/cloud-accounts.env")], capture_output=True, text=True)
+        self.assertEqual(r.stdout.splitlines(), [secret, secret], r.stderr)
+
     def test_nextcloud_signs_people_in_with_the_networks_accounts(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["cloud"] = dict(n["node"].get("cloud") or {}, accounts_client="cloud-sh3", accounts_secret="golden-oidc-secret",
@@ -7755,6 +7905,23 @@ esac
             script = f.read()
         self.assertIn('get_or_create(name="accounts")', script)
         self.assertIn('exclude(content_type__model__startswith="workflow")', script)
+        # The tables exist a little before the first admin. Run the program given to manage.py at both moments.
+        models = mock.MagicMock()
+        py = script.split("py='\n")[1].split("\n'\n")[0]
+        with mock.patch.dict(sys.modules, {"django.contrib.auth.models": models, "documents.data_models": models, "documents.models": models}):
+            models.Group.objects.get_or_create.return_value = (mock.Mock(), True)
+            first = models.User.objects.filter.return_value.order_by.return_value.first
+            first.return_value = None
+            with self.assertRaises(SystemExit) as stopped:
+                exec(py, {})
+            self.assertEqual(stopped.exception.code, 1)
+            models.Group.objects.get_or_create.assert_not_called()
+            first.return_value = mock.Mock(username="admin")
+            models.Workflow.objects.filter.return_value.exists.return_value = False
+            models.Document.objects.filter.return_value.update.return_value = 0
+            exec(py, {})
+            models.Document.objects.filter.return_value.update.assert_called_once_with(owner=first.return_value)
+            self.assertEqual(models.WorkflowAction.objects.create.call_args.kwargs["assign_owner"], first.return_value)
         self.assertTrue(os.path.isfile(os.path.join(out, "host-units", "kn-paperless-accounts.service")))
 
     def test_immich_signs_people_in_with_the_networks_accounts(self):
@@ -7776,6 +7943,24 @@ esac
         with open(os.path.join(out, "kiwi", "immich-accounts.env")) as f:
             self.assertIn("KIWI_SECRET=golden-oidc", f.read())
 
+    def test_setup_runs_again_after_a_slow_start(self):
+        login = {"accounts_client": "app", "accounts_secret": "app-secret", "accounts_issuer": "https://id.home/app"}
+        n = dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", "immich", "paperless"], "immich": login, "paperless": login,
+                            "reverse-proxy": TLS})
+        out = self.render("slow", n)
+        for name in ("immich-admin", "immich-accounts", "paperless-accounts"):
+            unit = read(out, "host-units/kn-%s.service" % name)
+            self.assertIn("Restart=on-failure\nRestartSec=300", unit)
+        script = read(out, "kiwi/immich-admin.sh").replace("/home/user/docker", out).replace("{1..1000}", "1")
+        r = subprocess.run(["bash", "-c", "sleep() { :; }\npodman() { return 1; }\n" + script], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Immich does not answer", r.stderr)
+        n["node"]["runtime"] = "docker"
+        docker = self.render("slow-docker", n)
+        for name in ("immich-admin", "immich-accounts"):
+            self.assertIn("systemctl restart kn-immich.service", read(out, "kiwi/%s.sh" % name))
+            self.assertIn("docker restart kn-immich", read(docker, "kiwi/%s.sh" % name))
+
     def test_immich_starts_again_when_a_new_database_version_left_its_index_out(self):
         """PostgreSQL 14 to 19 (tried on a real one, 22 Dec 2026): the image takes the data along without Immich's search index,
         which Immich makes at its own start only. The stand-in answers as the containers do."""
@@ -7792,6 +7977,7 @@ esac
         with open(os.path.join(base, "podman"), "w") as f:
             f.write('#!/bin/sh\necho "$*" >> %s\ncase "$*" in *"immich node "*) cat >/dev/null; echo "$ANSWER" ;; *psql*) [ -n "$INDEX" ] || exit 2; echo "$INDEX" ;; esac\n' % log)
         os.chmod(os.path.join(base, "podman"), 0o755)
+        os.symlink("podman", os.path.join(base, "systemctl"))
         script = re.sub(r"^set -a; \. \S+", "set -a; . " + env, read(out, "kiwi/immich-admin.sh"), flags=re.M)
 
         def run(answer, index):
@@ -7803,7 +7989,7 @@ esac
                 return r.stdout, f.read()
         for answer in ("there", "made"):
             said, did = run(answer, "0")
-            self.assertIn("restart kn-immich\n", did)
+            self.assertIn("restart kn-immich.service\n", did)
             self.assertIn("search index anew", said)
             for index in ("1", ""):                               # it is there, or the database does not say: nothing restarts
                 said, did = run(answer, index)
@@ -9725,6 +9911,18 @@ class TestOnion(unittest.TestCase):
             compose = yaml.safe_load(f)
         return out, compose
 
+    def test_paperless_trusts_both_addresses_of_its_tls_hidden_service(self):
+        n = json.loads(json.dumps(SH3))
+        address = self.KEYS["vault"]["address"]
+        n["node"] = {"modules": ["vpn-client", "reverse-proxy", "paperless", "onion"],
+                     "paperless": {"onion": {"paperless": address}},
+                     "onion": {"services": {"paperless": {}}, "keys": {"paperless": self.KEYS["vault"]}, "tls": True},
+                     "reverse-proxy": dict(TLS, onion={"paperless.sh3.home": address},
+                                           onion_fullchain=TLS["tls_fullchain"], onion_privkey=TLS["tls_privkey"])}
+        out = self.render("papers-tls", n)
+        env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-paperless"]["environment"]
+        self.assertIn("PAPERLESS_CSRF_TRUSTED_ORIGINS=http://%s,https://%s" % (address, address), env)
+
     def test_a_hidden_service_answers_https_when_asked_to_and_names_no_inner_port(self):
         out, _compose = self.node("sh3-onion-plain")
         with open(os.path.join(out, "kn-nginx", "nginx.conf")) as f:
@@ -10267,7 +10465,7 @@ class TestPeople(unittest.TestCase):
         # it could not look: never a "done", and asked again
         for broken in ("dump", "table", "users"):
             code, said = run("end", D)
-            self.assertNotEqual(code, 0, broken)
+            self.assertEqual(code, 75, broken)
             self.assertNotIn("done", said, broken)
 
     def test_two_calls_at_the_accounts_wait_for_each_other(self):
@@ -10358,9 +10556,9 @@ class TestGit(unittest.TestCase):
         nobody could sign in."""
         box = os.path.join(self.tmp, "forgejo")
         os.makedirs(os.path.join(box, "bin"))
-        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") cat "$BOX/list" 2>/dev/null;; '
+        for name, body in (("curl", "exit 0"), ("forgejo", 'case "$*" in "admin auth list") [ ! -f "$BOX/away" ] && cat "$BOX/list";; '
                             '*add-oauth*) printf "ID Name\\n1\\taccounts\\tOAuth2\\ttrue\\n" > "$BOX/list";; '
-                            '*update-oauth*) [ ! -e "$BOX/broken" ];; esac')):
+                            '*update-oauth*) echo update >> "$BOX/updates"; [ ! -e "$BOX/broken" ];; esac')):
             with open(os.path.join(box, "bin", name), "w") as f:
                 f.write("#!/bin/sh\n%s\n" % body)
             os.chmod(os.path.join(box, "bin", name), 0o755)
@@ -10375,12 +10573,25 @@ class TestGit(unittest.TestCase):
                 "KIWI_OIDC_SECRET": secret, "KIWI_OIDC_ISSUER": "https://id.example.org/oauth2/openid/git-sh3"})
             self.assertNotIn(secret, r.stdout + r.stderr)
             return "AGAIN" in r.stdout
+        open(os.path.join(box, "list"), "w").close()
         self.assertEqual([start("one-secret"), start("one-secret")], [False, False])        # (a new one Forgejo takes as it runs)
+        self.assertFalse(os.path.exists(os.path.join(box, "updates")))
+        open(os.path.join(box, "away"), "w").close()
+        original = script
+        script = 'sleep() { rm "$BOX/away" || exit 1; }\n' + script
+        self.assertFalse(start("one-secret"))
+        script = original
+        self.assertFalse(os.path.exists(os.path.join(box, "away")))       # a failed list calls for another look, never an add
         self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
-        open(os.path.join(box, "broken"), "w").close()          # not changed: no start for nothing, and never one after the other
+        self.assertEqual(read(box, "updates"), "update\n")
+        script = script.replace("--admin-group admin", "--admin-group admin --restricted-group nobody")
+        self.assertEqual([start("two-secret"), start("two-secret")], [True, False])
+        open(os.path.join(box, "broken"), "w").close()
+        script = 'sleep() { exit 1; }\n' + script         # never restart on a failed change
         self.assertFalse(start("three-secret"))
-        os.unlink(os.path.join(box, "broken"))
+        script = script.replace("sleep() { exit 1; }", 'sleep() { rm "$BOX/broken"; }')    # the accounts answer on the second try
         self.assertEqual([start("three-secret"), start("three-secret")], [True, False])
+        self.assertEqual(read(box, "updates").count("update"), 5)
 
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
@@ -10632,6 +10843,26 @@ class TestRotateAttribute(unittest.TestCase):
         self.assertNotIn(-1, order)
         self.assertEqual(order, sorted(order))
 
+    def test_database_passwords_are_literal_and_stay_off_the_command_line(self):
+        for name, roles in (("immich", ["immich"]), ("paperless", ["paperless"]), ("cloud", ["oc_nextcloud", "nextcloud"])):
+            setting = next(x for x in modules.discover().get(name).settings if x.key in ("database_password", "db_password"))
+            run = setting.rotate_steps[-1]["run"]
+            pw = r"one'$1\two"
+            r = subprocess.run(["sh", "-c", 'psql() { echo "$*"; cat; }\n' + run], env=dict(os.environ, NEW=pw), capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn(pw, r.stdout)
+            self.assertIn('\\set pw `printf %s "$NEW"`\n', r.stdout)
+            for role in roles:
+                self.assertIn("ALTER USER %s WITH PASSWORD :'pw';" % role, r.stdout)
+        run = setting.rotate_steps[0]["run"]
+        self.assertIn("preg_replace_callback(", run)
+        self.assertLess(run.index('include "$f.kiwi"'), run.index('rename('))
+        self.assertLess(run.index('$CONFIG["dbpassword"]'), run.index('rename('))
+
+    def test_paperless_changes_the_password_as_its_own_user(self):
+        run = next(x for x in modules.discover().get("paperless").settings if x.key == "admin_password").rotate_run
+        self.assertIn("s6-setuidgid paperless python3 manage.py shell", run)
+
     def test_only_generated_secrets_take_it_and_only_restart(self):
         from kiwimodules.schema import Setting
         from kiwimodules.util import KiwiError
@@ -10711,7 +10942,7 @@ class TestRotateAttribute(unittest.TestCase):
         import subprocess, tempfile
         from kiwimodules import modules as modmod
         with tempfile.TemporaryDirectory() as d:
-            for name in ("psql", "su-exec", "php", "node", "python3", "sed", "env", "curl", "base64"):
+            for name in ("psql", "su-exec", "s6-setuidgid", "php", "node", "python3", "sed", "env", "curl", "base64"):
                 with open(os.path.join(d, name), "w") as f:
                     f.write('#!/bin/sh\nprintf "%s\\n" "$0 $*" >> "$LOG"\n[ "$0" != "${0%/php}" ] && exit 1\nexit 0\n')
                 os.chmod(f.name, 0o755)
