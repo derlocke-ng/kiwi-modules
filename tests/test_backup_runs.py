@@ -687,12 +687,14 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("restore-test", "paperless"), 0, self.said)
         with open(os.path.join(self.docker, "kiwi/backup/restore-test")) as f:
             self.assertIn("paperless ok ", f.read())
-        # Without a note an older copy must still pass the original dump check.
+        self.assertFalse([1 for x in self.stored() if "kiwi" in str(json.load(open(os.path.join(self.fake, "servers", x)))["tags"])])
+        # a copy that says it holds the dumps, and holds none: that is a dump missing
         for name in set(self.stored()) - first:
             path = os.path.join(self.fake, "servers", name)
             with open(path) as f:
                 snap = json.load(f)
-            snap["tags"] = snap["tags"][:2] + [t for t in snap["tags"][2:] if t == "rewrite"]
+            self.assertNotIn("/source%s/kiwi/backup/dumps/paperless" % self.docker, snap["paths"])
+            snap["paths"].append("/source%s/kiwi/backup/dumps/paperless" % self.docker)
             with open(path, "w") as f:
                 json.dump(snap, f)
         self.assertEqual(self.run_it("restore-test", "paperless"), 2, self.said)

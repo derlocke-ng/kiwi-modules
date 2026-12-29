@@ -1124,7 +1124,7 @@ $routes
 N
     # Finish both files before replacing a link. networkd can change routes in place.
     if [ -e "$remake" ] && [ -e "$sys/$ifc" ]; then
-        ip link delete "$ifc"
+        ip link delete "$ifc" || [ ! -e "$sys/$ifc" ]       # (gone meanwhile is as good)
     fi
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)

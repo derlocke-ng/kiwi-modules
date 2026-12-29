@@ -350,12 +350,10 @@ lies() { # MOUNT
 # One part of a module. 1: the server did not take it; 2: it is not stored, or not all of it, for a reason on this machine.
 # Either way the run counts as failed
 store() { # MODULE KIND MOUNTS
-    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone st id note=''
-    [[ $kind != frozen ]] || note=,kiwi-no-dump
+    local module=$1 kind=$2 m list mounts=() paths=() lost=() rc said at gone st id
     IFS=$'\t' read -ra list <<<"$3"
     for m in "${list[@]}"; do
         [[ -z ${NO_DUMP[${m%%:*}]:-} ]] || continue
-        [[ ${m%%:*} != "$DIR/dumps/$module" ]] || note=,kiwi-dump
         # A folder that is gone or empty, and the last backup has something in it: its disk is not there, say (what starts
         # the stack makes the folder anew). Stored like that, the next restore would take a backup without it
         at=$(lies "$m") || return 2
@@ -387,7 +385,7 @@ store() { # MODULE KIND MOUNTS
     said=$DIR/said
     # A failed backup can leave a snapshot. Keep these apart: the prune groups by host and tags. Only after the
     # whole app went through does rewrite add a snapshot of each part under the machine's name (the server is append-only).
-    { restic "${mounts[@]}" -- backup --host "$HOST.pending" --time "$RUN_AT" --tag "$module,$kind$note" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; st=("${PIPESTATUS[@]}"); } 3>"$DIR/saved" || return 2
+    { restic "${mounts[@]}" -- backup --host "$HOST.pending" --time "$RUN_AT" --tag "$module,$kind" "${EXCLUDES[@]}" "${paths[@]}" 2>&1 1>&3 3>&- | tee "$said" >&2 3>&-; st=("${PIPESTATUS[@]}"); } 3>"$DIR/saved" || return 2
     rc=${st[0]}
     cat "$DIR/saved"
     # 3: stored, without what could not be read. A file or two that went away while the machine was running is every
@@ -1582,15 +1580,13 @@ test_size() { # SNAPSHOT on $TARGET: "ENTRIES BYTES" a restore of it gives, as r
     echo "$n $b"
 }
 
-test_time() { # SNAPSHOT KIND: set t and read the frozen copy's dump requirement, if recorded
-    local json tags
+test_time() { # SNAPSHOT KIND MODULE: sets t, when it was made. A frozen copy without the dumps' folder was made while the app's
+              # database was stopped, its files are the copy: no dump to look for (by its paths: a tag would be a group of its own to the prune)
+    local json paths
     json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1") || return 1
     if [[ $2 == frozen ]]; then
-        tags=$(grep -o '"tags": *\[[^]]*\]' <<<"$json")
-        case $tags in
-            *'"kiwi-no-dump"'*) dumped='' ;;
-            *'"kiwi-dump"'*) dumped=1 ;;
-        esac
+        paths=$(grep -o '"paths": *\[[^]]*\]' <<<"$json")
+        [[ -z $paths || $paths == *"\"/source$DIR/dumps/$3\""* ]] || dumped=''
     fi
     t=$(grep -o '"time": *"[^"]*"' <<<"$json" | head -n 1 | sed 's/^"time": *"//; s/"$//')
     [[ -n $t ]] && t=$(date -d "$t" +%s 2>/dev/null)
@@ -1683,7 +1679,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         snap=${SNAP[$kind]#* }
         server=${server:-$(name "$TARGET")}
         ids+=${ids:+,}$snap
-        if ! WANT[$kind]=$(test_size "$snap") || ! test_time "$snap" "$kind"; then
+        if ! WANT[$kind]=$(test_size "$snap") || ! test_time "$snap" "$kind" "$m"; then
             test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "what the copy holds could not be read" || return 1
             return 2
         fi
