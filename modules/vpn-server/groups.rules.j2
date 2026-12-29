@@ -12,7 +12,7 @@
 # kiwi-server: who on the VPN may reach what ({{ hostname }}). Loaded by start.sh, and again whenever this file changes
 {# The name server has both kinds of address. These rules are for IPv4 only. #}
 {% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
-{% set mesh_ips = mesh_ips | select('ipv4') | list %}
+{% set mesh_ips = (mesh_ips | select('ipv4') | list) + ([control_ip] if control_ip and control_ip not in mesh_ips else []) %}
 {% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
 {# what answers here besides the names, for the groups below: Tor's SOCKS port, Jabber, Pi-hole's own page #}
 {% set running = running | default(module_config) %}
@@ -22,8 +22,8 @@
 {% set pihole_port = (dns_cfg.get('web_port') or (8081 if (running.get('reverse-proxy') or {}).get('network_mode') == 'vpn-server' else 80)) | string if has_dns and dns_cfg.get('network_mode') == 'vpn-server' else '' %}
 {# the control node by its page's name: it may be answered from every group, also from one that reaches nothing (a machine's one-time
    way onto the VPN for its first apply: the control node comes to it over SSH). Only answers: nothing can be opened to it by this #}
-{% set control_ips = [] %}
-{% for ip, name in dns_records if name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = control_ips.append(ip) %}{% endfor %}
+{% set control_ips = [control_ip] if control_ip and control_ip != server_ip else [] %}
+{% for ip, name in dns_records if not control_ip and name.split('.')[0] == 'control' and ip != server_ip %}{% set _ = control_ips.append(ip) %}{% endfor %}
 {% set rules %}
 {# At FORWARD a translated link already has its real addresses, which can be our own. Keep the link's refusal
    ahead of every local grant, even the answers to the control node. The link's mark is set in start.sh.
@@ -186,6 +186,12 @@
 {% endif %}
 {% endfor %}
 {% endset %}
+{% set minimum = rules.splitlines() | select('match', '^-A KIWI_GROUPS_FWD -s ') | reject('match', '.* (?:-o |icmp )') | join('\n') %}
+# minimum {{ (minimum | vpn_sums).values() | join(' ') }}
+{% if output == 'groups_minimum' %}{% set rules = minimum %}{% endif %}
+{% for net, digest in (rules | vpn_sums).items() %}
+# sum {{ net }} {{ digest }}
+{% endfor %}
 *filter
 :KIWI_GROUPS_IN - [0:0]
 :KIWI_GROUPS_FWD - [0:0]

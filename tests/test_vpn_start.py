@@ -27,7 +27,13 @@ TOOLS = {
 awk '/^\*/ {t = substr($0, 2)} /^:/ {f = "kernel/" t "." substr($1, 2); printf "" > f; close(f)}
     /^-A/ {f = "kernel/" t "." $2; print >> f; close(f)} END {if ($0 != "COMMIT") exit 1}' "try.$$" || exit 1
 echo "load $(head -n 1 "try.$$" | tr -d '*') $(grep -c '^:KIWI_TRY' "try.$$") $(cat run/kiwi-start 2>/dev/null)" >> calls; rm "try.$$" """,
-    "iptables-nft": r"""case "$*" in *" -C "*|*" -S"*) exit 1 ;; *) echo "iptables $*" >> calls ;; esac""",
+    "iptables-nft": r"""case "$*" in
+    *" -C "*) exit 1 ;;
+    *" -S") for f in kernel/"$4".KIWI_TRY_*; do [ ! -f "$f" ] || echo "-N ${f#*.}"; done ;;
+    *" -F "*) echo "iptables $*" >> calls; if [ "$3" = -t ]; then : > "kernel/$4.$6"; else : > "kernel/filter.$4"; fi ;;
+    *" -X "*) rm -f "kernel/${4}.$6" ;;
+    *) echo "iptables $*" >> calls ;;
+esac""",
     "ip": r"""echo "ip $*" >> calls; printf '%s\n' "ip $*" | grep -qE -f fail && exit 2; touch policy
 case "$1 $2" in
     "rule add") shift 2; ! grep -qxF "$*" policy || { echo "RTNETLINK answers: File exists" >&2; exit 2; }; echo "$*" >> policy ;;
@@ -35,7 +41,9 @@ case "$1 $2" in
             if (fits) gone = 1; else print } END { exit !gone }' policy > policy.new; gone=$?; mv policy.new policy; exit $gone ;;
     "rule show") grep "^pref $4 " policy; exit 0 ;;
 esac""",
-    "wg": r"""echo "wg $*" >> calls; case "$*" in "show wg0 endpoints") printf 'k\t198.51.100.7:51820\n' ;; esac; ! printf '%s\n' "wg $*" | grep -qE -f fail""",
+    "wg": r"""echo "wg $*" >> calls; case "$*" in "show wg0 endpoints") printf 'k\t198.51.100.7:51820\n' ;; esac
+printf '%s\n' "wg $*" | grep -qE -f fail && exit 1
+case "$*" in "set wg-fed peer "*) echo "$*" >> peers ;; esac""",
     "sleep": r"""[ "$1" = 5 ] || exit 1; echo >> pauses; [ -e pause ] && sh ./pause "$(($(wc -l < pauses)))" """,
     "getent": "exit 2"}
 # all else that the scripts call, and nothing more: whatever this machine has (its own iptables, ip and wg) is out of reach
@@ -52,7 +60,9 @@ class VpnStart(unittest.TestCase):
 
     def files(self, **kw):
         kw = dict(dict(groups=GROUPS, dns_records=RECORDS, admin_from_mesh=False), **kw)
-        return {n: self.render("vpn-server/" + n, **kw) for n in ("start.sh", "groups.rules", "run.sh")}
+        files = {n: self.render("vpn-server/" + n, **kw) for n in ("start.sh", "groups.rules", "run.sh")}
+        files["groups.minimum"] = self.render("vpn-server/groups.rules", output="groups_minimum", **kw)
+        return files
 
     def folder(self, **kw):
         """A folder with a rendered master's files, whose paths lead into it, and the stand-ins."""
@@ -98,14 +108,302 @@ class VpnStart(unittest.TestCase):
                 unlock_relay={"7500": CONTROL + ":7500"}, local_rings={"home": 7502}, phones_subnet="10.9.0.0/16", phones_ip="10.9.0.1",
                 unlock_tunnels=[61005])
 
+    TRANSLATED = {"away": dict(PARTNER, mesh=access.MESH, seen_as=dict(mesh="10.208.0.0/16", link="10.8.255.254"))}
+
+    def test_translation_requires_both_routes_and_marks(self):
+        for fail in ("wg set wg-fed private-key", "ip addr add .* dev wg-fed", "ip route replace default dev wg-fed table 301",
+                     "ip rule add pref 90", "ip rule add pref 100"):
+            d = self.folder(federation=self.TRANSLATED)
+            state, calls = self.start(d, fail=fail)
+            self.assertEqual(state, "open wg-fed", self.said)
+            self.assertNotIn("ip rule del pref 0 lookup local", calls)
+            self.assertFalse(any("NETMAP" in x.read_text() for x in (d / "kernel").glob("nat.*")))
+            self.assertIn("-A KIWI_OUTPUT -o wg-fed -j DROP", self.chain(d, "KIWI_OUTPUT") or [])
+            if fail.startswith(("wg ", "ip addr")):
+                self.assertFalse(any(x.startswith(("ip link set wg-fed", "wg set wg-fed peer", "ip rule add pref 90")) for x in calls))
+
+    def test_a_replacement_local_rule_really_looks_up_local(self):
+        for fail in ("", "rule add pref 100"):
+            d = self.folder(federation=self.TRANSLATED)
+            (d / "policy").write_text("pref 0 lookup local\npref 100 lookup main\n")
+            state, calls = self.start(d, fail=fail)
+            self.assertIn("ip rule add pref 100 lookup local", calls)
+            self.assertEqual(state, "open wg-fed" if fail else "open")
+            self.assertIn("pref %d lookup local" % (0 if fail else 100), (d / "policy").read_text().splitlines())
+
+    def test_an_exit_needs_every_mesh_exception(self):
+        d = self.folder(federation={"away": dict(PARTNER, exit=True)})
+        state, calls = self.start(d, fail="ip route replace throw 10.8.0.0/16")
+        self.assertEqual(state, "open wg-fed", self.said)
+        self.assertNotIn("ip route replace default dev wg-fed table 202", calls)
+        self.assertFalse(any("rule add pref 111" in line for line in calls))
+
+    def test_translations_are_withdrawn_before_a_restart_and_reinstated_last(self):
+        d = self.folder(federation=self.TRANSLATED)
+        # Observe each commit and the instant the old route goes away.
+        restore = d / "bin/iptables-nft-restore"
+        restore.write_text(restore.read_text() + """
+if grep -q NETMAP kernel/nat.KIWI_OUTPUT 2>/dev/null; then
+    grep -q 'CONNMARK --set-mark 301' kernel/mangle.KIWI_OUTPUT || echo unmarked >> unsafe
+fi
+""")
+        ip = d / "bin/ip"
+        ip.write_text(ip.read_text().replace('touch policy', '''touch policy
+if [ "$*" = "link del wg-fed" ] && grep -q NETMAP kernel/nat.KIWI_OUTPUT; then echo unrouted >> unsafe; fi'''))
+        self.assertEqual(self.start(d)[0], "open", self.said)
+        self.assertIn("-A KIWI_OUTPUT -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to 10.8.0.0/16", self.chain(d, "KIWI_OUTPUT", "nat"))
+        for refused in ("^-A KIWI_OUTPUT -d 10.208.0.0/16 -j CONNMARK", "^-A KIWI_OUTPUT -d 10.208.0.0/16 .*NETMAP"):
+            state, _ = self.start(d, refuse=refused)
+            self.assertIn("wg-fed", state)
+            self.assertFalse(any("NETMAP" in f.read_text() for f in (d / "kernel").glob("nat.*")))
+            self.assertEqual(self.start(d)[0], "open", self.said)
+        self.assertFalse((d / "unsafe").exists())
+
+    def test_a_retry_cannot_change_a_working_exit_or_leave_a_translation(self):
+        for refused in ("sport 51820 -j MARK", "-j KIWI_FED$"):
+            d = self.folder(has_vpn_client=True, federation=self.TRANSLATED)
+            state, calls = self.start(d, fail="ip link add wg-fed", pause="""
+                if [ "$1" = 12 ]; then echo retry >> calls; : > fail; echo '%s' > refuse; fi
+                [ "$1" -lt 14 ]""" % refused)
+            self.assertEqual(state, "open wg-fed", self.said)
+            later = calls[calls.index("retry") + 1:]
+            self.assertIn("ip link add wg-fed type wireguard", later)
+            self.assertFalse(any(x.startswith("ip route replace default via") for x in later))
+            self.assertTrue(any("sport 51820 -j MARK" in x for x in self.chain(d, "KIWI_OUTPUT", "mangle")))
+            self.assertFalse(any("NETMAP" in f.read_text() for f in (d / "kernel").glob("nat.*")))
+
+    def test_the_real_gateway_precedes_removal_of_the_wireguard_mark(self):
+        d = self.folder(has_vpn_client=True)
+        self.assertEqual(self.start(d)[0], "open")
+        for fail in ("^ip route replace default via 172.20.0.1$", ""):
+            state, calls = self.start(d, refuse="sport 51820 -j MARK", fail=fail)
+            self.assertEqual(state, "closed" if fail else "open without=marks,internet")
+            gateway = calls.index("ip route replace default via 172.20.0.1")
+            changes = [n for n, line in enumerate(calls) if line.startswith("load mangle 0 ")]
+            if fail:
+                self.assertFalse(changes)
+            else:
+                self.assertLess(gateway, changes[0])
+
+    def test_a_closed_retry_reuses_both_links_and_an_omitted_master_stops(self):
+        d = self.folder(**self.FULL)
+        state, calls = self.start(d, fail="^ip route replace default via 172.20.0.1$")
+        self.assertEqual(state, "closed")
+        self.assertNotIn("masters.sh", calls)
+        # A long-lived worker. The second start must leave its generation alone.
+        (d / "masters.sh").write_text('echo masters.sh >> calls\nwhile [ -n "$1" ] && [ "$(cat run/kiwi-masters)" = "$1" ]; do /bin/sleep .05; done\necho stopped >> calls\n')
+        refused = "-A KIWI_FORWARD -s 10.8.0.0/16 -d 172.20.0.0/24 -j DROP"
+        self.assertEqual(self.start(d, refuse=refused)[0], "closed")
+        generation = (d / "run/kiwi-masters").read_text()
+        self.assertTrue(generation)
+        state, calls = self.start(d, "again", refuse=refused)
+        self.assertEqual(state, "closed")
+        self.assertEqual((d / "run/kiwi-masters").read_text(), generation)
+        self.assertFalse(any(x in ("masters.sh", "ip link del wg-fed", "ip link delete wg-masters") for x in calls))
+        state, calls = self.start(d, refuse="-j KIWI_(TRY_)?MASTERS$")
+        self.assertEqual(state, "open wg-masters")
+        self.assertIn("ip link delete wg-masters", calls)
+        for _ in range(50):
+            if "stopped" in (d / "calls").read_text():
+                break
+            time.sleep(.02)
+        self.assertIn("stopped", (d / "calls").read_text())
+
+    def test_features_are_probed_before_wg0_and_only_grants_are_omitted(self):
+        for refused, want in (("-m conntrack", "open without=boot,phones"), ("--icmp-type", "open"), ("-j REJECT", "open"),
+                              ("CONNMARK", "open without=relay")):
+            d = self.folder(**self.FULL, groups=dict(GROUPS, ops=dict(GROUPS["ops"], reach=["nodes"], peers=False)))
+            for args in (["closed"], []):
+                state, calls = self.start(d, *args, refuse=refused)
+                self.assertEqual(state, "starting" if args else want, self.said)
+                self.assertEqual(sum(x.startswith("refused") for x in calls), 1, calls)
+                self.assertFalse(list((d / "kernel").glob("*.KIWI_TRY_*")))
+                rules = self.rules(d)
+                for via in ({}, {"-i": "wg-masters"}, {"-o": "wg-masters"}):
+                    for dst, port in ((CONTROL, "443"), (access.NODE, "22")):
+                        self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.8.3.8", dst, port, **via)), "ACCEPT", refused)
+                self.assertEqual(self.verdict(rules, "KIWI_INPUT", self.packet("10.8.3.8", "10.8.254.53", "53")), "ACCEPT")
+                self.assertEqual(self.verdict(rules, "KIWI_INPUT", self.packet("10.8.3.8", "10.8.254.53", "80")), "DROP")
+                if refused == "-m conntrack":
+                    self.assertTrue(any("-m state --state ESTABLISHED,RELATED" in x for x in self.chain(d, "KIWI_SHUT_VPN")))
+            self.assertIn("masters.sh", calls)
+            self.assertTrue(any("7502 " in x and x.endswith("-j KIWI_RELAY") for x in self.chain(d, "KIWI_INPUT")))
+            self.assertFalse(any(refused in f.read_text() for f in (d / "kernel").iterdir()))
+        d = self.folder()
+        self.start(d, "closed", refuse="-m conntrack|-m state")
+        self.assertIsNone(self.chain(d, "KIWI_FORWARD"))
+
+    def test_control_without_a_page_alias(self):
+        records = [r for r in RECORDS if not r[1].startswith("control.")]
+        for given in ({}, {"control_ip": CONTROL}):
+            for reach, want in ((["nodes"], "ACCEPT"), (["box:22"], "DROP")):
+                groups = dict(GROUPS, ops=dict(GROUPS["ops"], reach=reach, peers=False))
+                d = self.folder(dns_records=records, groups=groups, **given)
+                for args in (["closed"], []):
+                    self.start(d, *args)
+                    self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.9", CONTROL, "443")), want)
+                    self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.9", CONTROL, "8740")), want)
+                if given:
+                    self.assertIn("-A KIWI_SHUT_WHO -s " + CONTROL + " -j KIWI_SHUT_MAY", self.chain(d, "KIWI_SHUT_WHO"))
+
+    def test_a_missing_grant_and_a_refused_group_use_the_spare(self):
+        groups = dict(GROUPS, ops=dict(GROUPS["ops"], reach=["nodes"], peers=False))
+        d = self.folder(groups=groups)
+        path = d / "groups.rules"
+        good = path.read_text()
+        source = "-A KIWI_GROUPS_FWD -s 10.8.3.0/24 "
+        for broken in (good.replace(source + "-d " + CONTROL + " -j ACCEPT\n", ""),
+                       good.replace("COMMIT", source + "-m cgroup --path absent -j DROP\nCOMMIT")):
+            self.assertNotEqual(broken, good)
+            path.write_text(broken)
+            for args in (["closed"], []):
+                state, _ = self.start(d, *args, refuse="-m cgroup")
+                self.assertEqual(state, "starting" if args else "open")
+                for dst, port in ((CONTROL, "443"), (access.NODE, "22")):
+                    self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.7", dst, port)), "ACCEPT")
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.7", "10.8.3.17")), "DROP")
+
+    def test_one_spare_group_does_not_replace_a_newer_restriction(self):
+        d = self.folder()
+        groups = dict(GROUPS, ops=dict(GROUPS["ops"], reach=[], peers=False))
+        new = self.files(groups=groups)["groups.rules"]
+        (d / "groups.rules").write_text(new.replace("COMMIT", "-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -m cgroup --path absent -j DROP\nCOMMIT"))
+        self.assertEqual(self.start(d, refuse="-m cgroup")[0], "open", self.said)
+        self.assertEqual(self.chain(d, "KIWI_GROUPS_FWD"), [line for line in new.splitlines() if line.startswith("-A KIWI_GROUPS_FWD")])
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.8", CONTROL, "443")), "DROP")
+
+    def test_a_previous_minimum_cannot_restore_a_revoked_grant(self):
+        groups = dict(GROUPS, ops=dict(GROUPS["ops"], reach=[], peers=False))
+        d = self.folder(groups=groups)
+        (d / "groups.minimum").write_text(self.files()["groups.minimum"])
+        for name in ("groups.rules", "groups.spare"):
+            path = d / name
+            path.write_text(path.read_text().replace("COMMIT", "-A KIWI_GROUPS_FWD -s 10.8.3.0/24 -m cgroup --path absent -j DROP\nCOMMIT"))
+        self.assertEqual(self.start(d)[0], "open groups=ops")
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.8", CONTROL, "443")), "DROP")
+
+    def test_live_group_recovery_refreshes_the_minimum_and_survives_a_link_retry(self):
+        d = self.folder(**self.FULL)
+        (d / "good").write_text(self.files(**self.FULL, groups=dict(GROUPS, ops=dict(GROUPS["ops"], reach=["nodes"], peers=False)))["groups.rules"])
+        for name in ("groups.rules", "groups.spare", "groups.minimum"):
+            (d / name).write_text("")
+        pause = """case $1 in
+            1) cp good groups.rules ;;
+            2) cp kernel/filter.KIWI_SHUT_MAY rights; : > fail ;;
+            14) exit 1 ;;
+        esac"""
+        state, calls = self.start(d, fail="link add wg-fed", refuse="-s 10.8.3.0/24 -p icmp --icmp-type echo-reply", pause=pause)
+        self.assertEqual(state, "open groups=ops", self.said)
+        self.assertEqual(calls.count("ip link add wg-fed type wireguard"), 2)
+        self.assertEqual((d / "rights").read_text().splitlines(), self.chain(d, "KIWI_SHUT_MAY"))
+        for src, dst, port, want in (("3.7", CONTROL, "443", "ACCEPT"), ("3.7", access.NODE, "22", "ACCEPT"), ("3.7", access.NODE, "80", "DROP"),
+                                     ("3.7", "10.8.3.17", "22", "DROP"), ("6.7", access.NODE, "80", "ACCEPT")):
+            self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8." + src, dst, port)), want)
+        self.assertEqual((d / "firewall.state").read_text(), (d / "run/kiwi-firewall").read_text())
+
+    def test_no_checksum_from_a_rename_after_the_commit(self):
+        d = self.folder()
+        shutil.copy(d / "groups.rules", d / "first")
+        (d / "second").write_text(self.files(groups=dict(GROUPS, ops=dict(GROUPS["ops"], reach=[], peers=False)))["groups.rules"])
+        (d / "bin/mv").write_text('#!/bin/sh\ncase "$*" in *kiwi-groups*) exit 1 ;; esac\nexec %s "$@"\n' % shutil.which("mv"))
+        self.start(d, pause="case $1 in 1) cp second groups.rules ;; 2) cp kernel/filter.KIWI_GROUPS_FWD seen; cp first groups.rules ;; *) exit 1 ;; esac")
+        rule = "-A KIWI_GROUPS_FWD -s 10.8.3.0/24 -d 10.8.0.0/16 -j DROP"
+        self.assertIn(rule, (d / "seen").read_text().splitlines())
+        self.assertNotIn(rule, self.chain(d, "KIWI_GROUPS_FWD"))
+        self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.3.7", CONTROL, "443")), "ACCEPT")
+
+    def test_a_cut_during_a_live_commit_leaves_a_retry_pending(self):
+        d = self.folder()
+        (d / "bin/mv").write_text("""#!/bin/sh
+if [ -e updating ] && grep -q '^open .*groups=all' "$2"; then kill -9 "$PPID"; exit 1; fi
+exec %s "$@"
+""" % shutil.which("mv"))
+        state, _ = self.start(d, pause='[ "$1" = 1 ] || exit 1; touch updating; : > groups.rules')
+        self.assertIn("-A KIWI_GROUPS_FWD -i wg0 ! -s 10.8.0.0/24 -j KIWI_SHUT", self.chain(d, "KIWI_GROUPS_FWD"))
+        self.assertEqual(state, "starting")
+        (d / "updating").unlink()
+        (d / "pause").unlink()
+        self.assertEqual(self.start(d, "again")[0], "open groups=all")
+        self.assertEqual((d / "firewall.state").read_text(), (d / "run/kiwi-firewall").read_text())
+
+    def test_cut_addresses_survive_a_bad_conf_on_either_master(self):
+        d = self.folder(**self.FULL)
+        (d / "wg0.conf").write_text("[Interface]\nPrivateKey=P=\n# peer (a)\n[Peer]\nPublicKey=K=\nAllowedIPs=10.8.3.7/32\nAllowedIPs=10.8.3.8/32\n")
+        (d / "cut-keys").write_text("a K=\n")
+        for args in (["closed"], []):
+            self.start(d, *args, pause="case $1 in 1) rm wg0.conf ;; 2) : > wg0.conf ;; 3) echo broken > wg0.conf ;; *) exit 1 ;; esac")
+            for via in ("wg0", "wg-masters"):
+                for src in ("10.8.3.7", "10.8.3.8"):
+                    for chain, dst, port in (("KIWI_INPUT", access.MASTER, "53"), ("KIWI_FORWARD", CONTROL, "443")):
+                        self.assertEqual(self.verdict(self.rules(d), chain, self.packet(src, dst, port, **{"-i": via})), "DROP", (args, via, src))
+        self.assertEqual((d / "pauses").read_text().count("\n"), 4)
+        (d / "wg0.conf").unlink()
+        (d / "bin/sleep").write_text("#!/bin/sh\necho waited >> calls\n")
+        r = subprocess.run(["bash", "run.sh", "cut-addresses"], cwd=d, env={"PATH": str(d / "bin")})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("waited", (d / "calls").read_text())
+
+    def test_ipv6_is_closed_before_wg0(self):
+        d = self.folder(**self.FULL)
+        tool = d / "bin/ip6tables"
+        tool.write_text('#!/bin/sh\ncase "$*" in *" -C "*) exit 1 ;; esac\necho "v6 $*" >> calls\n')
+        tool.chmod(0o755)
+        for args in (["closed"], []):
+            _, calls = self.start(d, *args)
+            self.assertEqual([x for x in calls if x.startswith("v6")], ["v6 -w 5 -I " + x + " wg+ -j DROP" for x in ("INPUT 1 -i", "FORWARD 1 -i", "FORWARD 1 -o")])
+
+    def test_no_state_is_published_from_a_failed_write(self):
+        d = self.folder()
+        self.start(d)
+        files = [d / p for p in ("firewall.state", "run/kiwi-firewall")]
+        previous = [p.read_text() for p in files]
+        script = d / "start.sh"
+        script.write_text('echo() { case "$*" in starting*) return 1 ;; esac; command echo "$@"; }\n' + script.read_text())
+        _, calls = self.start(d)
+        self.assertEqual([p.read_text() for p in files], previous)
+        self.assertFalse(any(x.startswith("load ") for x in calls))
+
+    def test_wireguard_does_not_acknowledge_a_changed_file_or_failed_publication(self):
+        d = self.folder()
+        script = (d / "run.sh").read_text()
+        body = 'conf=wg0.conf cut=cut-keys loaded=loaded\n' + ''.join(function(script, name) for name in ("look", "said", "forget", "drop", "remember"))
+        body += 'echo first > wg0.conf; before=$(look); echo second > wg0.conf; echo previous > loaded; remember "$before"; [ ! -e loaded ] && [ -z "$have" ] || exit 1\n'
+        body += 'echo key > cut-keys; peers() { echo a b; }; wg() { [ "$4" != a ]; }; remember "$(look)"; [ ! -e loaded ] && [ -z "$have" ] || exit 1\n'
+        body += 'rm cut-keys; remember "$(look)"; [ -s loaded ] && [ "$have" = "$(look)" ] || exit 1; forget || exit 1\n'
+        body += 'mkdir loaded.new; remember "$(look)"; [ ! -e loaded ] && [ -z "$have" ]'
+        r = subprocess.run(["bash", "-c", body], cwd=d, capture_output=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_failed_starting_retry_waits_a_minute(self):
+        history = self.runner(["starting", "starting", "starting", "open"], (0, 10, 59, 61))
+        self.assertEqual([lines.count("start.sh again") for lines in history], [1, 1, 1, 2])
+
+    def test_each_namespace_observer_must_see_traffic(self):
+        d = self.folder()
+        passed = function((access.ROOT / "tests/netns/vpn-start.sh").read_text(), "passed")
+        observe = 'W=.; declare -A observer=([m]=$$ [c]=$$ [x]=$$ [non]=$$)\n' + passed
+
+        def count(command="passed"):
+            return subprocess.run(["bash", "-c", observe + command], cwd=d, capture_output=True, text=True)
+        for n in ("m", "c", "x", "non"):
+            (d / ("got-" + n)).write_text("203.0.113.10 udp 9200 5 0\n")
+        self.assertEqual(count().stdout, "0\n")
+        self.assertNotEqual(count("observer[x]=99999999; passed").returncode, 0)
+        (d / "got-non").write_text("")
+        self.assertNotEqual(count().returncode, 0)
+        (d / "got-non").write_text("203.0.113.10 udp 9200 1 0\n10.8.1.9 udp 9101 17 2\n")
+        self.assertEqual(count().stdout, "17\n")
+        (d / "got-c").unlink()
+        self.assertNotEqual(count().returncode, 0)
+
     def test_the_order_of_a_start(self):
         """Closed first, then what names and admins need, then the links, NAT and marks; the filter table's load is the last thing."""
         d = self.folder(**self.FULL)
         (d / "run/kiwi-start").write_text("the start before\n")
         state, calls = self.start(d)
         self.assertEqual(state, "open", self.said)
-        loads = [i for i, x in enumerate(calls) if x.startswith("load ")]
-        self.assertEqual([calls[i].split()[1] for i in loads], ["filter", "nat", "mangle", "filter"])
+        loads = [i for i, x in enumerate(calls) if x.startswith("load ") and x.split()[2] == "0"]
+        self.assertEqual([calls[i].split()[1] for i in loads], ["filter", "mangle", "nat", "filter"])
         self.assertNotIn("the start before", calls[loads[0]])       # what that one left behind changes nothing any more, from before it is closed
 
         def at(text):
@@ -199,11 +497,12 @@ class VpnStart(unittest.TestCase):
             (d / "groups.rules").write_text(text)
             self.assertEqual(self.start(d)[0], "open groups=all", text[-80:])
             self.assertEqual(self.chain(d, "KIWI_GROUPS_FWD"), ["-A KIWI_GROUPS_FWD -i wg0 ! -s 10.8.0.0/24 -j KIWI_SHUT"])
-            # a good one opens them; a bad one after that leaves the rules as they are
+            # A good file opens them. A broken replacement closes them again.
             (d / "good").write_text(good)
-            state, _calls = self.start(d, pause="case $1 in 1) cp good groups.rules ;; 2) printf '*filter\\nCOMMIT\\n' > groups.rules ;; 3) ;; *) exit 1 ;; esac")
-            self.assertEqual(state, "open", self.said)
-            self.assertEqual(self.chain(d, "KIWI_GROUPS_FWD"), [x for x in good.splitlines() if x.startswith("-A KIWI_GROUPS_FWD")])
+            state, _calls = self.start(d, pause="case $1 in 1) cp good groups.rules ;; 2) cp kernel/filter.KIWI_GROUPS_FWD loaded; printf '*filter\\nCOMMIT\\n' > groups.rules ;; 3) ;; *) exit 1 ;; esac")
+            self.assertEqual(state, "open groups=all", self.said)
+            self.assertEqual((d / "loaded").read_text().splitlines(), [x for x in good.splitlines() if x.startswith("-A KIWI_GROUPS_FWD")])
+            self.assertIn("-A KIWI_GROUPS_FWD -i wg0 ! -s 10.8.0.0/24 -j KIWI_SHUT", self.chain(d, "KIWI_GROUPS_FWD"))
 
     def test_rules_that_were_cut_off_are_never_loaded(self):
         """The text of a load ends with `whole`. Without it (a full disk, a function that failed) there is no COMMIT: an empty set would open everything."""
@@ -219,10 +518,9 @@ class VpnStart(unittest.TestCase):
         """The file changes between the look at it and the load, and back again: what is loaded in the end is what is there."""
         d = self.folder()
         first = (d / "groups.rules").read_text()
-        (d / "other").write_text(first.replace("-d 10.8.0.9 -j ACCEPT", "-d 10.8.0.7 -j ACCEPT"))
+        (d / "other").write_text(self.files(dns_records=[("10.8.0.7" if ip == access.NODE else ip, name) for ip, name in RECORDS])["groups.rules"])
         (d / "first").write_text(first)
-        (d / "bin/cp").write_text('#!/bin/sh\nif [ -e swap ]; then rm swap; %s other groups.rules; fi\nexec %s "$@"\n' % ((shutil.which("cp"),) * 2))
-        (d / "bin/cp").chmod(0o755)
+        (d / "bin/cat").write_text('#!/bin/sh\nif [ -e swap ] && [ "$1" = ./groups.rules ]; then rm swap; cp other groups.rules; fi\nexec %s "$@"\n' % shutil.which("cat"))
         see = "cp kernel/filter.KIWI_GROUPS_FWD seen.$1; "
         self.start(d, pause=see + "case $1 in 1) sed -i '2a # new' first; cp first groups.rules; : > swap ;; 2) cp first groups.rules ;; 3) ;; *) exit 1 ;; esac")
         seen = [["7" if "-d 10.8.0.7 -j ACCEPT" in x else "9" for x in (d / ("seen.%d" % n)).read_text().splitlines() if "-d 10.8.0.7 -j ACCEPT" in x or "-d 10.8.0.9 -j ACCEPT" in x]
@@ -243,10 +541,10 @@ class VpnStart(unittest.TestCase):
     def test_a_newer_start_ends_what_the_older_one_left(self):
         d = self.folder(**self.FULL)
         _state, calls = self.start(d, pause="[ $1 -lt 14 ]")
-        gates = [x for x in calls if x.startswith("load filter")]
+        gates = [x for x in calls if x.startswith("load filter 0 ")]
         self.assertGreater(len(gates), 3)                           # (the Tang servers' gate, anew at each sixth pause)
         _state, calls = self.start(d, pause="echo newer > run/kiwi-start; cp first groups.rules 2>/dev/null; [ $1 -lt 14 ]")
-        self.assertEqual(len([x for x in calls if x.startswith("load filter")]), 2)
+        self.assertEqual(len([x for x in calls if x.startswith("load filter 0 ")]), 2)
         self.assertEqual((d / "pauses").read_text(), "\n")          # (and its watch has ended)
         # nor what waits for the lock while the newer one begins: `locked` asks again
         script = "start=a\n" + "".join(re.search(r"(?m)^%s\(\) .*\n" % f, (d / "start.sh").read_text())[0] for f in ("locked", "current"))
@@ -380,7 +678,7 @@ class VpnStart(unittest.TestCase):
         """As far as its own rules give it, also a group that may reach only some machines; and with neither file one that has everything."""
         admin = dict(subnet="10.8.3.0/24", admin=True)
         for reach, both, wanted in ((["box:22"], False, "DROP ACCEPT DROP"), (["nodes"], False, "ACCEPT ACCEPT DROP"), (["all"], False, "ACCEPT ACCEPT DROP"),
-                                    (["all"], True, "ACCEPT ACCEPT DROP"), (["box:22"], True, "DROP DROP DROP")):
+                                    (["all"], True, "ACCEPT ACCEPT DROP"), (["box:22"], True, "DROP ACCEPT DROP"), (["nodes"], True, "ACCEPT ACCEPT DROP")):
             d = self.folder(groups=dict(GROUPS, ops=dict(admin, reach=reach)))
             for name in ("groups.rules", "groups.spare")[:1 + both]:
                 (d / name).write_text("")
@@ -448,7 +746,12 @@ class VpnStart(unittest.TestCase):
             state, calls = self.start(d, fail=fail)
             self.assertEqual(state, "open", self.said)
             self.assertIn("-A KIWI_FORWARD -i wg-fed -j KIWI_FED", self.chain(d, "KIWI_FORWARD"))
+            good = "set wg-fed peer KEY endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25"
+            far = "set wg-fed peer FAR endpoint 198.51.100.10:51822 allowed-ips 10.11.0.0/16 persistent-keepalive 25"
+            self.assertIn("wg " + far, calls)
+            self.assertEqual((d / "peers").read_text().splitlines(), [good] if fail == "peer FAR" else [good, far])
             self.assertIn("ip route replace 10.10.0.0/16 dev wg-fed", calls)
+            self.assertEqual("ip route replace 10.11.0.0/16 dev wg-fed" in calls, fail != "peer FAR")
         self.assertEqual(self.start(d, fail="link add wg-fed")[0], "open wg-fed")           # (what all of them need)
 
     def test_no_internet_for_a_linked_network_by_the_wrong_way(self):

@@ -220,6 +220,16 @@ def _vpn_names(records, domain):
     return lookup
 
 
+def _vpn_sums(rules):
+    """Checksum each source's rules in order, including grants before the group blocks."""
+    sums = {}
+    for line in rules.splitlines():
+        if line.startswith("-A "):
+            side, address = line.split()[2:4]
+            sums.setdefault(address if side == "-s" else "answers", hashlib.sha256()).update((line + "\n").encode())
+    return {net: value.hexdigest() for net, value in sums.items()}
+
+
 def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
     return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach"))
@@ -345,6 +355,7 @@ def _jinja():
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
+    env.filters["vpn_sums"] = _vpn_sums
     env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
     env.filters["vpn_socks"] = _vpn_socks
@@ -355,8 +366,8 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
-    env.tests["overlapping"] = lambda a, b: _network(a).overlaps(_network(b))
-    env.tests["outside"] = lambda a, b: not _network(a).subnet_of(_network(b))
+    env.tests["overlapping"] = lambda a, b: _ipv4(a) and _ipv4(b) and _network(a).overlaps(_network(b))
+    env.tests["outside"] = lambda a, b: _ipv4(a) and _ipv4(b) and not _network(a).subnet_of(_network(b))
     # an address or a range, as nginx's allow and deny take it
     env.tests["network"] = lambda value: isinstance(value, str) and "%" not in value and _network(value) is not None
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))

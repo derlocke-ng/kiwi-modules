@@ -6306,7 +6306,7 @@ class TestFederation(unittest.TestCase):
             start = as_commands(f.read())
         self.assertNotIn("ip route replace 10.8.0.0/16 dev wg-fed", start)          # never over this network's own mesh
         for hook in ("PREROUTING", "OUTPUT"):
-            self.assertIn("iptables -t nat -A %s -d 10.208.0.0/16 -j NETMAP --to 10.8.0.0/16" % hook, start)
+            self.assertIn("iptables -t nat -A %s -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to 10.8.0.0/16" % hook, start)
         self.assertIn("ip rule add pref 90 fwmark 301 table 301", start)
         self.assertIn("ip route replace 10.208.0.0/16 dev wg-fed", start)            # its own lookups find a way
         self.assertIn("echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local", start)  # the partner answers from our address
@@ -6338,12 +6338,12 @@ class TestFederation(unittest.TestCase):
         m = json.loads(json.dumps(MACHINES["gate"]))
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": dict(self.PARTNER, **{"from": []})}
         start = read(self.render("gate-link", m), "km-vpn-server/start.sh")
-        self.assertRegex(start, r"(?m)^    ip addr add [0-9.]+/32 dev wg-fed$")
+        self.assertRegex(start, r"(?m)^    ip addr add [0-9.]+/32 dev wg-fed \|\| return 1$")
         m["master"]["vpn-server"].update(server_ip="10.8.0.2", phones_subnet="10.11.0.0/16")
         out = self.render("gate-link-b", m)
         start = read(out, "km-vpn-server/start.sh")
         self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server", "start.sh")]).returncode, 0)
-        self.assertRegex(start, r"(?m)^    ip addr add 10\.8\.0\.2/16 dev wg-fed noprefixroute$")      # (the range itself: over wg0)
+        self.assertRegex(start, r"(?m)^    ip addr add 10\.8\.0\.2/16 dev wg-fed noprefixroute \|\| return 1$")      # (the range itself: over wg0)
         self.assertNotIn("/32 dev wg-fed", start)
 
     def test_what_the_masters_of_linked_networks_tell_each_other(self):
@@ -9458,7 +9458,8 @@ class TestAccess(unittest.TestCase):
         self.assertIn(" masters_rules && own_rules && ", start)
         # a loop that was killed starts again and first takes its old routes away;
         # a peer of the link carries this master's own peers, never the VPN subnet; the VPN server is well with wg0 only
-        self.assertIn("( until ! current || bash /etc/wireguard/masters.sh; do sleep 5; done )", start)
+        self.assertIn('bash /etc/wireguard/masters.sh "$start" && break', start)
+        self.assertIn('kill -0 "$pid"', function(start, "masters_work"))
         loop = read(out, "km-vpn-server/masters.sh")
         self.assertLess(loop.index('ip link delete "$link"'), loop.index("ip link add"))
         self.assertNotRegex(loop, r'allowed-ips "?\$subnet')
@@ -11390,6 +11391,19 @@ class TestGroupRepairs(unittest.TestCase):
             with self.subTest(call=call.__name__), self.assertRaisesRegex(KiwiError, "Each linked network"):
                 call(spec)
 
+    def test_vpn_subnets_are_checked_before_rendering(self):
+        renderer = modules.Renderer()
+        for setting in ("wg_subnet", "mesh_subnet", "phones_subnet"):
+            for wrong in ("10.8.0.0/33", "10.8.0.1/16", "10.8.0.0", "bogus", "2001:db8::/64"):
+                spec = modules.StackSpec("master", "gate.home", ["vpn-server"], module_config={"vpn-server": {}})
+                if setting == "mesh_subnet":
+                    spec.mesh_subnet = wrong
+                else:
+                    spec.module_config["vpn-server"][setting] = wrong
+                for call in (renderer.vpn_open, renderer.render):
+                    with self.subTest(setting=setting, wrong=wrong, call=call.__name__), self.assertRaisesRegex(KiwiError, setting):
+                        call(spec)
+
     def test_only_addresses_and_ports_that_load_reach_the_groups(self):
         for i, bad in enumerate(("10.8.0.5 10.8.0.6", "10.8.0.5/24", "10.8.0.999", "2001:db8::9/64", "2001::db8::9")):
             self.assertTrue(self.refused("record%d" % i, self.gate(records=RECORDS + [[bad, "x.home"]]))[0], bad)
@@ -11550,7 +11564,13 @@ class TestGroupRepairs(unittest.TestCase):
             p = dict(self.PARTNER, mesh=mesh, share=["sh3"], seen_as={"mesh": alias, "link": "10.8.255.254", "domain": "x.home", "dns": "10.208.0.1"})
             f, out = self.files(name, self.gate(federation={"there": p}))
             env = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-pihole"]["environment"]
-            return (env, [line for line in f["start.sh"].splitlines() if line.startswith(("iptables ", "wg set "))], f["groups.rules"])
+            commands = [line.lstrip() for line in f["start.sh"].splitlines() if line.lstrip().startswith(("iptables ", "wg set "))]
+            wg = [line for line in commands if line.startswith("wg set ")]
+            self.assertEqual(len(wg), 2)
+            self.assertIn("wg set wg-fed private-key ", wg[0])
+            self.assertIn("wg set wg-fed peer " + p["public_key"], wg[1])
+            self.assertIn(" allowed-ips 10.10.0.0/16 ", wg[1])
+            return env, commands, f["groups.rules"]
         self.assertEqual(told("network", "10.10.0.0/16", "10.208.0.0/16"), told("host", "10.10.0.7/16", "10.208.0.7/16"))
 
     def test_nested_links_have_only_their_own_shares(self):
@@ -12279,15 +12299,34 @@ PY
             rm refuse; relay_gate; look""")
         self.assertEqual(said, ["198.51.100.7", "", "", "198.51.100.7"])
         self.assertEqual([x for x in err if x.startswith("vpn-server")],
-                         ["vpn-server: the Tang servers' gate did not load: closed, tried again every 30 s"])
+                         ["vpn-server: The Tang gate did not load. It stays closed and retries every 30 seconds."])
 
     def test_a_second_start_never_keeps_the_tang_gate_of_before(self):
         """A start's rules bring the gate with them, made of what is said now, and the refresh of the start before changes nothing any more."""
-        for broken, now in (("true", ["198.51.100.7"]), ("rm wg0", [])):
-            said, _err, _ = self.gate_run("echo 192.0.2.66 > chain; %s; relay_look; relay_rules" % broken)
-            self.assertEqual([x.split()[4] for x in said if "hashlimit" in x], now, broken)
-        said, _err, _ = self.gate_run("relay_gate; look; current() { false; }; locked() { current && \"$@\"; }; echo '203.0.113.9 STREAM x' > home.example.dyndns; relay_gate; look")
-        self.assertEqual(said, ["198.51.100.7"] * 2)
+        from test_vpn_start import VpnStart
+        server = VpnStart()
+        server.setUpClass()
+        self.addCleanup(server.doCleanups)
+        d = server.folder(unlock_relay={"7500": "10.8.0.25:7500"})
+        gate = d / "kernel/filter.KIWI_RELAY"
+        self.assertEqual(server.start(d)[0], "open", server.said)
+        first = (d / "run/kiwi-start").read_text()
+        self.assertIn("-s 198.51.100.7 ", gate.read_text())
+        wg = d / "bin/wg"
+        wg.write_text(wg.read_text().replace("198.51.100.7", "203.0.113.8"))
+        self.assertEqual(server.start(d)[0], "open", server.said)
+        self.assertNotEqual(first, (d / "run/kiwi-start").read_text())
+        self.assertIn("-s 203.0.113.8 ", gate.read_text())
+        self.assertNotIn("198.51.100.7", gate.read_text())
+        # A late refresh from the first process has its original generation and the real lock.
+        script = (d / "start.sh").read_text()
+        stale = "".join(function(script, f) for f in ("current", "locked", "restore", "load", "relay_rules", "relay_load"))
+        r = subprocess.run(["sh", "-c", stale + 'start=$1; ipt=iptables-nft; relay_known="home 192.0.2.1 0"; locked relay_load', "_", first.strip()],
+                           cwd=d, env={"PATH": str(d / "bin")})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("-s 203.0.113.8 ", gate.read_text())
+        self.assertEqual(server.start(d, fail="wg show wg0 endpoints")[0], "open", server.said)
+        self.assertEqual(gate.read_text(), "")
 
     def test_the_whole_master_gives_no_tor_without_internet(self):
         tor = lambda reach: self.gate(groups={"kids": {"subnet": "10.8.6.0/24", "internet": False, "reach": reach}},      # noqa: E731
@@ -12370,7 +12409,7 @@ PY
         r = subprocess.run(["bash", "-uc", "conf=%s/conf; cut=%s/cut; ready=%s/shm/wg0.conf\n%s%s" % (d, d, d, fake, fns) +
                             line.strip() + "\n echo LOADED\nelse\n echo KEPT; drop\nfi"], capture_output=True, text=True)
         self.assertEqual(r.stdout.splitlines(), ["KEPT", "wg set wg0 peer PC= remove"], r.stderr)
-        self.assertIn("    drop\n    echo \"vpn-server: $conf did not load; wg0 keeps the peers it had\" >&2", run)
+        self.assertIn("    drop\n    echo \"vpn-server: $conf did not load. The VPN server will try again.\" >&2", run)
 
     def test_a_change_whose_strip_failed_or_came_out_empty_loads_nothing(self):
         """wg-quick strip that fails, or gives nothing (a wg0.conf written half): wg syncconf is not called, wg0 keeps its peers."""

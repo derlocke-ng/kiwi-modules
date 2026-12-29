@@ -120,14 +120,30 @@ wg_of f "$(wg pubkey < "$C/wg-fed.key")" 51822
 for w in "c 443" "c 22" "x 22" "x 8000" "x 9000" "m 53"; do set -- $w; at $1 python3 -c 'import socket, sys
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(("0.0.0.0", int(sys.argv[1]))); s.listen(500)
 while True: s.accept()[0].close()' "$2" & done
-for n in m c x non; do at $n $T sink "$W/got-$n" & done
+declare -A observer
+for n in m c x non; do
+    nsenter --net="/run/netns/$n" $T sink "$W/got-$n" & observer[$n]=$!
+done
+# A separate UDP flow reaches each observer even with wg0 down.
+at s $T send 203.0.113.1/udp/9200 203.0.113.2/udp/9200 203.0.113.3/udp/9200 203.0.113.6/udp/9200 &
 # what nobody may have, and one flow that the rules give (pl to x, UDP 9000: how long the VPN is closed)
 at lim $T send 10.8.0.5/udp/9101 10.8.0.5/tcp/22 10.8.0.25/tcp/443 10.8.0.1/tcp/443 10.8.0.1/udp/9101 & at non $T send 10.8.0.5/udp/9102 10.8.0.25/tcp/443 10.8.0.1/tcp/80 &
 at k $T send 10.8.0.5/udp/9103 10.8.0.1/udp/9103 & at f $T send 10.8.0.5/udp/9104 10.8.0.25/tcp/22 10.8.0.1/udp/9104 & at lim $T send 10.8.2.9/udp/9105 &
 : > "$W/hold"; HOLD="$W/hold" at s $T send 203.0.113.1/tcp/7500 203.0.113.1/tcp/7501 & at pl $T send 10.8.0.5/udp/9000 &
 # (the relay asks as the master itself; the stranger's own address reaches the ring here)
-passed() { cat "$W"/got-* 2>/dev/null | awk '($3 >= 9101 && $3 <= 9105) || ($1 == "10.8.0.1" && $3 == 7500) || $3 == 7501 || ($1 ~ /^10\.(8\.[12]\.9|10\.)/ && $2 == "tcp" && $3 < 1000) {n += $4; w[$1 " " $2 " " $3] += $4}
-    END {if (LIST) for (i in w) printf "      %s: %d\n", i, w[i]; else print n + 0}' LIST="${1:-}"; }
+passed() {
+    local n
+    for n in m c x non; do
+        if ! kill -0 "${observer[$n]}" 2>/dev/null || ! awk '$1 == "203.0.113.10" && $2 == "udp" && $3 == 9200 && $4 > 0 {ok=1} END {exit !ok}' "$W/got-$n"; then
+            echo "The packet observer in $n did not see the test traffic." >&2
+            return 1
+        fi
+    done
+    awk -v LIST="${1:-}" '($3 >= 9101 && $3 <= 9105) || ($1 == "10.8.0.1" && $3 == 7500) || $3 == 7501 || ($1 ~ /^10\.(8\.[12]\.9|10\.)/ && $2 == "tcp" && $3 < 1000) {n += $4; w[$1 " " $2 " " $3] += $4}
+    END {if (LIST) for (i in w) printf "      %s: %d\n", i, w[i]; else print n + 0}' "$W"/got-{m,c,x,non}
+}
+for _ in {1..50}; do passed >/dev/null 2>&1 && break; sleep 0.1; done
+passed >/dev/null || exit 1
 reach() { at "$1" $T reach "$2" "$3"; }
 minimum() {     # WORDS: the admins' way and SSH; the names
     is "$(reach adm 10.8.0.25 443) $(reach adm 10.8.0.5 22) $(reach c 10.8.0.5 22) $(reach adm 10.8.0.1 53)" "yes yes yes yes" "$1: the control node, SSH from an admin and from the control node, names"
@@ -140,7 +156,7 @@ start() { in_m env ${KILL_AT+BASH_ENV="$W/kill.sh"} KILL_AT="${KILL_AT:-}" KILL_
 clean() {       # as a new container has it. The stranger waits until wg0 is there: so does the ring in the container, which starts after it
     : > "$W/hold"; sleep 0.1
     in_m sh -c "echo gone > /run/kiwi-start; wg-quick down /etc/wireguard/wg0.conf; ip link del wg-fed; for t in filter nat mangle; do $ipt -t \$t -F; $ipt -t \$t -X; done; rm -f /run/kiwi-firewall /etc/wireguard/firewall.state
-        for i in 80 81 90 110 111; do while ip rule del pref \$i; do :; done; done" >/dev/null 2>&1
+        for i in 80 81 90 91 110 111; do while ip rule del pref \$i; do :; done; done" >/dev/null 2>&1
 }
 redial() { local n; for _ in $(seq 200); do ! at m ip link show wg0 >/dev/null 2>&1 || { rm -f "$W/hold"; break; }; sleep 0.01; done; for n in c x adm lim non pl k; do dial $n "${P[m]}" 51820; done; }      # (a tunnel notices a new wg0 after 15 s)
 up() { redial & in_m bash /etc/wireguard/start.sh closed > "$W/closed.log" 2>&1; in_m wg-quick up /etc/wireguard/wg0.conf > "$W/up.log" 2>&1; }
@@ -149,9 +165,11 @@ wg_again() { dial f "$(wg pubkey < "$C/wg-fed.key")" 51822; sleep 1; }       # (
 settle() { for _ in $(seq 20); do ! all_of_them || return 0; sleep 0.3; done; no "$1: the VPN does not come up"; tail -n 5 "$W"/*.log; }
 dialled() { for _ in $(seq 40); do [ "$(in_m wg show wg0 latest-handshakes | awk '$2 > 0' | wc -l)" -lt 6 ] || return; sleep 0.3; done; }
 count() {       # WORDS COMMAND...: nothing passes meanwhile that should not
-    local words=$1 a b; shift; a=$(passed); passed 1 | sort > "$W/before"; "$@"; sleep 0.3; b=$(passed); is $((b - a)) 0 "$words: packets that should not pass"
+    local words=$1 a b; shift; a=$(passed) || exit 1
+    passed 1 | sort > "$W/before"; "$@"; sleep 0.3; b=$(passed) || exit 1
+    is $((b - a)) 0 "$words: packets that should not pass"
     passed 1 | sort | comm -13 "$W/before" - | sed 's/$/ (from the beginning)/'; }
-put_back() { local f; for f in start.sh groups.rules run.sh; do cp "$W/good/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; rm -f "$W/slow"; }     # (never into a file that a shell reads)
+put_back() { local f; for f in start.sh groups.rules groups.spare run.sh; do cp "$W/good/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; rm -f "$W/slow"; }     # (never into a file that a shell reads)
 has() { case " $want " in *" $1 "*) echo "== $1"; return 0 ;; esac; return 1; }
 
 if has first; then
@@ -181,11 +199,18 @@ if has broken; then
     awk '/ -j DROP$/ && !n++ {$0 = "???"} 1' "$W/good/groups.rules" > "$C/groups.rules"; broken "a refusal that cannot be read"
     # one group's rules are refused by the kernel (a match that names no cgroup), and only they
     sed 's/^COMMIT$/-A KIWI_GROUPS_FWD -s 10.8.1.0\/24 -m cgroup --path no-such\/group -j DROP\n&/' "$W/good/groups.rules" > "$C/groups.rules"
+    count "a damaged group with a good spare" start; is "$(word)" open "the spare loads"; full "a good spare"
+    # Give the kernel a complete file containing the unsupported match.
+    sum=$(awk '$1 == "-A" && $3 == "-s" && $4 == "10.8.1.0/24"' "$C/groups.rules" | sha256sum)
+    sed -i "s|^# sum 10.8.1.0/24 .*|# sum 10.8.1.0/24 ${sum%% *}|" "$C/groups.rules"
+    cp "$C/groups.rules" "$C/groups.spare"
     count "a refused group" start; is "$(word)" "open groups=guests" "a refused group: how it stands"
     is "$(reach lim 10.8.0.5 8000) $(reach adm 10.8.0.5 9000) $(reach pl 10.8.0.5 9000)" "no yes yes" "a refused group: it, the admin, a client outside the groups"
     cp "$W/good/groups.rules" "$C/groups.rules"; sleep 7; is "$(word)" open "a refused group: 7 s after a good file"; full "a refused group, a good file"
-    sed 's/^COMMIT$/-A KIWI_GROUPS_FWD -s 10.8.1.0\/24 -m cgroup --path no-such\/group -j DROP\n&/' "$W/good/groups.rules" > "$C/groups.rules"
-    count "refused while it runs" sleep 7; full "refused while it runs: the rules from before"; put_back; sleep 6; start       # (a new start: the one before took no rights from the refused file)
+    cp "$C/groups.spare" "$C/groups.rules"
+    count "refused while it runs" sleep 7; is "$(word)" "open groups=guests" "only the refused group closes"; minimum "refused while it runs"
+    is "$(reach lim 10.8.0.5 8000)" no "the refused group stays closed"
+    put_back; sleep 6; start       # (a new start: the one before took no rights from the refused file)
     is "$(rules | diff - "$W/reference" | wc -l)" 0 "lines that differ at the end"
 fi
 no="-m cgroup --path no-such\/group"         # (a match that this kernel refuses, as it names no cgroup)
@@ -199,7 +224,9 @@ if has refused; then
     sed -i "s/ -m hashlimit / $no&/" "$C/start.sh"; left "the rate limits are refused" "open without=limits"
     is "$(in_m $ipt -S KIWI_RELAY | grep -c -- '-A KIWI_RELAY -s [0-9./]* -j ACCEPT')" "$(in_m $ipt -S KIWI_RELAY | grep -c '^-A')" "the gate's addresses without a limit"; put_back
     sed -i "s/^nat -A [A-Z_]* /&$no /" "$C/start.sh"; left "all of NAT is refused" "open without=internet,containers,relay"
-    is "$(in_m $ipt -S KIWI_FORWARD | grep -c -- '-i wg0 -o eth0 -j DROP')" 1 "no way to the Internet"; put_back
+    stack=$(awk '/^filter -A KIWI_FORWARD -i wg0 -o eth0 ! -d / {print $10; exit}' "$C/start.sh")
+    in_m $ipt -C KIWI_FORWARD -i wg0 -o eth0 ! -d "$stack" -j DROP || no "no way to the Internet"
+    put_back
     # a link by itself, and tried again by itself
     refuse KIWI_FED; count "a linked network's rule is refused" start; is "$(word)" "open wg-fed" "how it stands"; minimum "without the link"
     is "$(reach lim 10.8.0.5 8000) $(reach pl 10.8.0.5 9000) $(reach f 10.8.0.5 8000)" "yes yes no" "the group, a client outside the groups, the linked network"; put_back
@@ -225,12 +252,12 @@ if has run; then        # run.sh is the container's first process: a cut peer st
 fi
 if has kill; then
     rm -f "$W/said"; KILL_AT='' start; steps=$(wc -l < "$W/said.n"); is "$(rules | diff - "$W/reference" | wc -l)" 0 "lines that differ when a start is counted"
-    from=$(passed); locked=0 left=0 n=0 missed=0
+    from=$(passed) || exit 1; locked=0 left=0 n=0 missed=0
     for (( at = 1; at <= steps; at += ${EVERY:-1} )); do
         n=$((n + 1)); rm -f "$W/said"; KILL_AT=$at start; said=$(cat "$W/said") || missed=$((missed + 1))
         got="$(reach adm 10.8.0.25 443) $(reach adm 10.8.0.5 22) $(reach adm 10.8.0.1 53)"
         [ "$got" = "yes yes yes" ] || { locked=$((locked + 1)); echo "      cut off before command $at ($said): $got"; }
-        start again; now=$(passed); [ "$now" = "$from" ] || { echo "      command $at ($said): $((now - from)) passed"; from=$now; }
+        start again; now=$(passed) || exit 1; [ "$now" = "$from" ] || { echo "      command $at ($said): $((now - from)) passed"; from=$now; }
         [ "$(word)" = open ] && rules | cmp -s - "$W/reference" || { left=$((left + 1)); echo "      command $at ($said): $(word), other rules than before"; rules | diff - "$W/reference" | head -n 4; }
     done
     echo "      cut off before each of $n commands of $steps"
@@ -249,7 +276,7 @@ if has kill; then
         n=$((n + 1)); cold $at; if [ -s "$W/said" ]; then missed=$((missed + past)) past=0; else past=$((past + 1)); fi
         ! in_m ip link show wg0 >/dev/null 2>&1 || { left=$((left + 1)); echo "      cut off before command $at ($(cat "$W/said")): wg0 is up"; }
         if [ $((n % 4)) = 1 ]; then hots=$((hots + 1)); hot || { stayed=$((stayed + 1)); echo "      command $at: the run.sh after it, without a clean container: $(word)"; }; fi
-        now=$(passed); [ "$now" = "$from" ] || { echo "      command $at: $((now - from)) passed"; from=$now; }
+        now=$(passed) || exit 1; [ "$now" = "$from" ] || { echo "      command $at: $((now - from)) passed"; from=$now; }
     done
     is "$stayed" 0 "times of $hots that a run.sh after it, with what was left behind, did not open"
     echo "      cut off before each of $((n - past)) commands of a container's first start, $past more came after its end"

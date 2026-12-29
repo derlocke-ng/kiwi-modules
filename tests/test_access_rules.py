@@ -143,12 +143,12 @@ class AccessRules(unittest.TestCase):
                      *[f"-A INPUT -i wg0 -p tcp --dport {p} -j DROP" for p in (80, 443, 8081)],
                      "-A INPUT -p udp -m udp --dport 51820 -j ACCEPT", "-A INPUT -p tcp -m tcp --dport 80 -j ACCEPT",
                      "-A FORWARD -i wg0 -j ACCEPT", "-A FORWARD -o wg0 -j ACCEPT", "\nRULES\n",
-                     f"ip route replace {MESH} dev wg0", "load_groups", "while sleep 5", "locked load_groups")
+                     f"ip route replace {MESH} dev wg0", "load_groups", "while sleep 5", "locked change load_groups")
         self.assertNotIn("-A INPUT -i wg0 -p tcp", self.start(admin_from_mesh=True))
         rules = self.groups(groups={"quiet": group(1, reach=[], internet=False)})
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END\n" +
-                    "\n".join(lines(start, "iptables ")) + "\niptables -S FORWARD 3 | grep -q KIWI_GROUPS_FWD\n"
-                    "iptables -S INPUT 3 | grep -q KIWI_GROUPS_IN")      # (1 and 2: the names' address has nothing but names)
+                    "\n".join(lines(start, "iptables ")) + "\niptables -S FORWARD 1 | grep -q KIWI_CUT\niptables -S INPUT 1 | grep -q KIWI_CUT\n"
+                    "iptables -S FORWARD 4 | grep -q KIWI_GROUPS_FWD\niptables -S INPUT 4 | grep -q KIWI_GROUPS_IN")
 
     def test_admin_and_boot_sources(self):
         start = self.start(dns_records=RECORDS + [(MASTER, "control.home")], unlock_tunnels=[61005],
@@ -189,7 +189,7 @@ class AccessRules(unittest.TestCase):
         # A custom image can have nft commands alongside a legacy default. Our image has already tried the kernel.
         with tempfile.TemporaryDirectory() as d:
             path = Path(d)
-            for name in ("cat", "flock", "sha256sum", "awk", "grep", "date", "mv", "cp", "sort", "bash"):
+            for name in ("cat", "flock", "sha256sum", "awk", "grep", "date", "mv", "cp", "chmod", "rm", "sort", "bash"):
                 (path / name).symlink_to(shutil.which(name))
             for name in ("ip", "sleep", "wg-quick", "iptables", "iptables-restore", "iptables-nft", "iptables-nft-restore", "kiwi-iptables"):
                 (path / name).write_text('#!/bin/sh\necho "${0##*/} $*" >> calls\ncase "${0##*/} $*" in wg-quick*|sleep*|"ip rule del"*) exit 1 ;; esac\n')
@@ -343,7 +343,7 @@ class AccessRules(unittest.TestCase):
         start = self.start(federation={"away": p}, translated=True)
         self.ordered(start, "-i wg0 -p tcp --dport 5353 -j DROP", "-i wg0 -p udp --dport 5353 -j DROP",
                      *[x for hook in ("PREROUTING", "OUTPUT") for x in (f"-t mangle -A {hook} -d 10.208.0.0/16 -j CONNMARK --set-mark 301",
-                                                                       f"-t nat -A {hook} -d 10.208.0.0/16 -j NETMAP --to {MESH}")],
+                                                                       f"-t nat -A {hook} -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to {MESH}")],
                      f"-i wg-fed -s {MESH} -m conntrack --ctstate NEW -j CONNMARK --set-mark 301",
                      "-A PREROUTING ! -i wg-fed -m connmark --mark 301 -j MARK --set-mark 301",
                      "-A OUTPUT -m connmark --mark 301 -j MARK --set-mark 301",
