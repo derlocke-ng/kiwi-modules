@@ -355,16 +355,19 @@ def resolve_settings(role, host, modset=None):
 def _admin_pages(host, role, ms):
     # Ask nginx_blocks for the actual names: a page can have two, or be switched off.
     pages = {name: [] for name, cfg in host.module_settings.items() if "public_admin" in cfg}
-    if pages and host.module_settings.get("reverse-proxy", {}).get("public"):
+    proxy = host.module_settings.get("reverse-proxy", {})
+    onion = proxy.get("onion") or {}
+    if pages and (proxy.get("public") or onion):
         renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
         _, servers = renderer.nginx_blocks(spec, list(pages), renderer.base_context(spec, host.modules))
         for s in servers:
-            if s["public"]:
+            name = s["server_name"] if s["public"] else onion.get(s["server_name"])
+            if name:
                 if s["admin_page"]:
-                    pages[s["module"]].append(s["server_name"])
+                    pages[s["module"]].append(name)
                 for loc in s["extra_locations"]:
                     if loc["admin"]:
-                        pages[s["module"]].append(s["server_name"] + loc["path"].split()[-1])
+                        pages[s["module"]].append(name + loc["path"].split()[-1])
     for name, names in pages.items():
         if host.module_settings[name]["public_admin"]:
             if not names:

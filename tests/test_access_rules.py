@@ -263,6 +263,17 @@ class AccessRules(unittest.TestCase):
         self.kernel("\n".join(s for s in lines(start, "iptables ") if "KIWI_RELAY" in s
                               or "750" in s or "CONNMARK" in s or s.startswith(prefix)))
 
+    def test_docker_web_ports_are_only_for_the_bridge_and_reply_through_it(self):
+        for names in (dict(public_names=["chat.example.org"]), dict(exposed={"names": {"box.example.org": NODE}})):
+            start = self.start(runtime="docker", has_vpn_client=True, **names)
+            self.ordered(start, "-A INPUT ! -i eth0 -p tcp -m multiport --dports 10080,10443 -j DROP",
+                         "-A INPUT -i wg0 -j KIWI_GROUPS_IN")
+            for port in (10080, 10443):
+                self.assertIn(f"-A OUTPUT -p tcp --sport {port} ! -d {MESH} -j MARK --set-mark 65", start)
+            self.kernel("\n".join(s for s in lines(start, "iptables ") if "10080" in s or "10443" in s))
+        for start in (self.start(runtime="docker", has_vpn_client=True), self.start(public_names=["chat.example.org"])):
+            self.assertNotRegex(start, "10080|10443")
+
     def test_federation_entry_and_exit(self):
         partner = {"endpoint": "198.51.100.9", "public_key": "KEY", "mesh": "10.10.0.0/16",
                    "from": [], "share": ["notes", "box:22"], "internet": True}
@@ -613,7 +624,8 @@ iptables -t mangle -S KIWI_HOME 3 | grep -q DROP
         self.assertNotIn("listen 8043;", via)
         block = hidden.split("server_name chat.onion;")[1]
         self.assertEqual(self.acl(block.split("location /admin")[0]), [])
-        self.assertEqual(self.acl(block), ["deny 10.8.3.0/24", "deny 10.9.3.0/24", "deny all", "allow all"])
+        self.ordered(block, "location /admin {", "return 403", "location /feed {", "allow all;")
+        self.assertEqual(self.acl(block), ["allow all"])
         self.assertIn("listen 8044 ssl;", hidden)
         self.ordered(block, "listen 8043 default_server;", "listen 8044 ssl default_server;", "server_name _;", "return 444;")
 

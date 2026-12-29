@@ -3873,7 +3873,7 @@ if [ "$1" = list ]; then [ -s "$D/nft.in" ]; exit; fi
 if [ -n "$NFT_FAIL" ]; then cat >/dev/null; exit 1; fi
 cat > "$D/nft.in"
 """), ("ufw", r"""
-echo "$LC_ALL $*" >> "$D/ufw.calls"
+echo "$LC_ALL$LANGUAGE $*" >> "$D/ufw.calls"
 [ -z "$UFW_HANG" ] || sleep 30
 echo "${UFW_STATUS-Status: inactive}"
 exit "${UFW_EXIT:-0}"
@@ -3938,7 +3938,7 @@ esac
     def test_ufw_can_be_off_broken_or_busy(self):
         self._firewalld()
         out = self.render("busy", self._ports_node("busy", "mesh"))
-        self.assertEqual(self._run_ports(out, STATUS="252"), "")
+        self.assertEqual(self._run_ports(out, STATUS="252", LANGUAGE="de_DE:de"), "")
         for env in (dict(UFW_STATUS=""), dict(UFW_STATUS="Status: active?"), dict(UFW_STATUS="Status: active", UFW_EXIT="1"),
                     dict(UFW_STATUS="WARN: broken rule\nStatus: active"), dict(UFW_HANG="yes")):
             self.assertIn("ufw", self._run_ports(out, STATUS="252", **env))
@@ -3952,6 +3952,29 @@ esac
             f.write("raise ImportError\n")
         self.assertIn("ufw", self._run_ports(out, STATUS="252", UFW_STATUS="Status: active", PYTHONPATH=self.tmp))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "vpn-ports.ufw")))
+
+    def test_removing_ports_after_uninstalling_the_firewall_needs_no_retry(self):
+        self._firewalld()
+        out = self.render("removed", self._ports_node("removed", "vpn-client"))
+        script = read(out, "kiwi/vpn-ports.sh").split("\nopen_ports()")[0]
+        # Only the tools needed for cleanup are still installed.
+        tools = os.path.join(self.tmp, "bin")
+        os.mkdir(tools)
+        for tool in ("flock", "mkdir", "rm"):
+            os.symlink(shutil.which(tool), os.path.join(tools, tool))
+        for name in ("ufw", "firewalld"):
+            state = os.path.join(self.tmp, "vpn-ports." + name)
+            with open(state, "w") as f:
+                f.write("saved rule\n")
+            with open(state + ".sh", "w") as f:
+                f.write(script + '\nset_ports "$@"\n')
+            for action in ("apply", "gone"):
+                r = subprocess.run(["/bin/bash", state + ".sh", action, state] + (["rule"] if action == "apply" else []),
+                                   env={"PATH": tools}, capture_output=True)
+                self.assertEqual((r.returncode, r.stderr), (0, b""))
+                for suffix in ("", ".sh"):
+                    self.assertEqual(os.path.exists(state + suffix), action == "apply")
+                self.assertFalse(os.path.exists(state + ".service"))
 
     def test_firewalld_on_the_mesh(self):
         self._firewalld()

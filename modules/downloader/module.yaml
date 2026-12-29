@@ -111,7 +111,7 @@ settings:
   - key: public_admin
     type: bool
     label: Public admin page
-    help: "Opens its admin page for the Internet, under its public name."
+    help: "Opens its admin page under its public name and at its onion address, if it has one."
     default: false
   - key: jdownloader
     type: bool

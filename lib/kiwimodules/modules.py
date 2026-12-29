@@ -386,8 +386,8 @@ def _expression(env, text):
 
 
 def mesh_subnets(spec, ordered):
-    """The ranges this machine is reached from over the VPN: the network's VPN subnet, and with the mesh app the second
-    master's range for phones with the plain WireGuard app (mesh.mesh_b): that master translates it to the VPN subnet,
+    """The network's VPN subnet and the second master's range for phones with the plain WireGuard app
+    (mesh.mesh_b on a node, vpn-server.phones_subnet on that master). That master translates it to the VPN subnet,
     and a phone that came through it has its address at the same place there (docs/design/one-address.md). An allow
     line that names the first names each (kiwi2, 18 Dec 2026: the control page answered 403 to everyone who came
     through the second master)."""
@@ -397,6 +397,9 @@ def mesh_subnets(spec, ordered):
     if "mesh" in ordered and mesh.get("mesh_b"):
         a, b = str(mesh.get("mesh_a") or first).strip(), str(mesh["mesh_b"]).strip()
         out = [x for x in dict.fromkeys([a or first, b]) if x]
+    phones = (spec.module_config.get("vpn-server") or {}).get("phones_subnet")
+    if "vpn-server" in ordered and phones and phones not in out:
+        out.append(phones)
     return out
 
 
@@ -994,9 +997,12 @@ class Renderer:
     def proxy_on_host(spec, ordered, base):
         """Where the machine itself reaches its own reverse proxy (the research of 13 Dec 2026: a master's names led
         to 127.0.0.1, where nothing answers): the address it listens at when one is set, the container whose
-        network it shares (a master's WireGuard server publishes 443 only for public names), else 127.0.0.1."""
+        network it shares (a master's WireGuard server publishes 443 only for public names), else 127.0.0.1.
+        On Docker go straight to the container. A connection through the published port can look like an IPv6 visitor."""
         if "reverse-proxy" not in ordered:
             return "127.0.0.1"
+        if spec.runtime == "docker":
+            return base["proxy_netns_ip"]
         cfg = spec.module_config.get("reverse-proxy") or {}
         listen = str(cfg.get("listen") or "").strip()
         if listen and listen != "0.0.0.0":

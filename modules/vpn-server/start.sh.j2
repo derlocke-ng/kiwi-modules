@@ -41,6 +41,11 @@ iptables -t mangle -A FORWARD -p tcp -m tcp --tcp-flags SYN,RST SYN -j TCPMSS --
 # master and its containers start towards the mesh still have to get back (below, NAT)
 iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 iptables -A FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
+{% set docker_web = runtime == 'docker' and (public_names or (exposed or {}).get('names')) %}
+{% if docker_web %}
+# Docker's targets for the published web ports must not be another way in from the VPN.
+iptables -A INPUT ! -i eth0 -p tcp -m multiport --dports 10080,10443 -j DROP
+{% endif %}
 
 # the groups, and what each may reach: groups.rules beside this script. The rules stand in chains of their own, before the wg0
 # accept-all below (iptables stops at the first match). The file is loaded as a whole, and again whenever it changes: a machine
@@ -318,7 +323,7 @@ iptables -t mangle -A OUTPUT -p tcp --sport 80 ! -d {{ mesh_subnet }} -j MARK --
 iptables -t mangle -A OUTPUT -p tcp --sport 443 ! -d {{ mesh_subnet }} -j MARK --set-mark 65
 {% endif %}
 {# other ports strangers reach here: Jabber in this network, and what is handed on to a node #}
-{% set open = [] %}
+{% set open = [10080, 10443] if docker_web else [] %}
 {% set xm = module_config.get('xmpp', {}) %}
 {% if has_xmpp and xm.get('xmpp_domain') and not xm.get('separate') %}{% set _ = open.extend([5222, 5223, 5269]) %}{% endif %}
 {% for port in open %}

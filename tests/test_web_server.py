@@ -1,6 +1,6 @@
 """The reverse proxy: what one name can break or tell, and a renewed certificate cut in the middle. The scripts run as they are
 rendered, with a stand-in for podman and nginx."""
-from http.client import HTTPResponse
+from http.client import HTTPResponse, RemoteDisconnected
 import os
 import re
 import shutil
@@ -145,7 +145,7 @@ class AdminPages(unittest.TestCase):
         settings = {n: s for n, m in ms.modules.items() for s in m.settings if s.key == "public_admin"}
         self.assertEqual(set(settings), {app for app, _, _ in self.pages})
         for s in settings.values():
-            self.assertEqual((s.type, s.default, s.help), ("bool", False, "Opens its admin page for the Internet, under its public name."))
+            self.assertEqual((s.type, s.default, s.help), ("bool", False, "Opens its admin page under its public name and at its onion address, if it has one."))
         self.assertFalse(any(s.get("admin") for s in ms.get("downloader").nginx["servers"]))
 
     def test_each_public_name_keeps_its_certificate_and_its_own_switch(self):
@@ -176,8 +176,9 @@ class AdminPages(unittest.TestCase):
                     self.assertEqual(any(page in w and "closed for the Internet" in w and app + ".public_admin" in w
                                          for w in m.warnings), app not in opened)
                     self.assertEqual("if ($kiwi_outside)" in site.split("proxy_pass")[0], app not in opened)
-            for name in ("jabber.sh3.home", "chat.onion", "containers.onion"):
-                self.assertIn("if ($kiwi_outside)", sites[name])
+            self.assertIn("if ($kiwi_outside)", sites["jabber.sh3.home"])
+            for name, app in (("chat.onion", "xmpp"), ("containers.onion", "portainer")):
+                self.assertEqual("return 403" in sites[name], app not in opened)
             self.assertFalse(any("does nothing" in w for w in m.warnings))
 
     def test_only_names_that_answer_count(self):
@@ -216,6 +217,9 @@ class AdminPages(unittest.TestCase):
                 conf = b.files["kn-nginx/nginx.conf"][0]
                 block = next(s for s in blocks(conf) if "server_name vault.example.org;" in s)
                 self.assertEqual(re.findall(r"set_real_ip_from (.*);", block), expected)
+                peers = conf.split("geo $realip_remote_addr $kiwi_master {")[1].split("}")[0]
+                self.assertEqual(re.findall(r"(\S+) 1;", peers), expected)
+                self.assertLess(block.index("if ($kiwi_bad_proxy)"), block.index("if ($kiwi_banned)"))
                 own = b.files["kiwi/fail2ban-own.sh"][0]
                 self.assertEqual(re.findall(r"http://(.*?)/\.well-known/kiwi-own", own), expected)
                 if mesh:
@@ -233,17 +237,26 @@ class AdminPages(unittest.TestCase):
                 self.stack_of(dict(test_render.SH3, node={"modules": ["reverse-proxy", "vault"], "vault": {"vault_domain": "https://vault.example.org"},
                                                           "reverse-proxy": dict(test_render.TLS, public=True, via=via)}))
 
+    def test_docker_web_ports_are_reserved_in_the_vpn_servers_namespace(self):
+        gate = test_render.MACHINES["gate"]
+        for port in (10080, 10443):
+            master = dict(gate["master"], dns={"web_port": port, "pihole_hostname": "dns.example.org"},
+                          **{"reverse-proxy": dict(test_render.TLS, public=True)})
+            with self.assertRaisesRegex(KiwiError, "both listen on %d" % port):
+                self.stack_of(dict(gate, master=master), runtime="docker")
+
     def serve(self, conf, node=None):
         # The real sites, with temporary paths, loopback listeners and one backend that says what reached it.
         d = self.enterContext(tempfile.TemporaryDirectory())
-        sockets = [socket.socket() for _ in range(4)]
+        sockets = [socket.socket() for _ in range(9)]
         for s in sockets:
             s.bind(("127.0.0.1", 0))
-        http, https, forwarded, app = [s.getsockname()[1] for s in sockets]
+        http, https, forwarded, app, tor_http, tor_https, published_http, published_https, relay = [s.getsockname()[1] for s in sockets]
         for s in sockets:
             s.close()
         subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=box.home",
                         "-keyout", d + "/privkey.pem", "-out", d + "/fullchain.pem"], check=True, capture_output=True)
+        conf = conf.replace("/etc/nginx/onion-", "/etc/nginx/")
         os.makedirs(d + "/.well-known/acme-challenge", exist_ok=True)
         with open(d + "/.well-known/acme-challenge/token", "w") as f:
             f.write("challenge")
@@ -256,14 +269,18 @@ class AdminPages(unittest.TestCase):
     server { listen 127.0.0.1:%s; return 200 "$http_x_real_ip $http_upgrade"; }
 """ % app)
         conf = re.sub(r"set \$(backend|join) https?://[^;]+;", r"set $\1 http://127.0.0.1:%d;" % app, conf)
-        for port, local in ((80, http), (443, https), (8443, forwarded)):
+        for port, local in ((80, http), (443, https), (8443, forwarded), (8043, tor_http), (8044, tor_https),
+                            (10080, published_http), (10443, published_https)):
+            conf = conf.replace('"%d:' % port, '"%d:' % local)
             conf = re.sub(r"listen %s\b" % port, "listen 127.0.0.1:%s" % local, conf)
+        conf = conf.replace("~^8443:", "~^%d:" % forwarded)
         if node:
             stream = os.path.join(os.path.dirname(shutil.which("nginx")), "../lib/nginx/modules/ngx_stream_module.so")
             if os.path.isfile(stream):
                 conf = "load_module %s;\n" % os.path.abspath(stream) + conf
             elif "--with-stream " not in subprocess.run(["nginx", "-V"], capture_output=True, text=True).stderr:
                 self.skipTest("needs nginx stream")
+            conf = conf.replace("127.0.0.2:8443", "127.0.0.2:%s" % relay)
             conf = conf.replace("127.0.0.1:8443", "127.0.0.1:%s" % forwarded)
             conf = conf.replace(rules.NODE + ":8443", "127.0.0.1:%s" % node.forwarded).replace(rules.NODE + ":80", "127.0.0.1:%s" % node.http)
         with open(d + "/nginx.conf", "w") as f:
@@ -283,10 +300,16 @@ class AdminPages(unittest.TestCase):
             except ConnectionRefusedError:
                 time.sleep(.02)
 
-        def ask(host, path="/", source="127.0.0.2", visitor="", plain=False):
+        def ask(host, path="/", source="127.0.0.2", visitor="", plain=False, tor=None, published=False):
             port = http if plain else forwarded if visitor else https
+            if published:
+                port = published_http if plain else published_https
+            if tor:
+                port, plain = (tor_http, True) if tor == 8043 else (tor_https, False)
             conn = socket.create_connection(("127.0.0.1", port), timeout=3, source_address=(source, 0))
-            if visitor:
+            if visitor == "UNKNOWN":
+                conn.sendall(b"PROXY UNKNOWN\r\n")
+            elif visitor:
                 family, dest = ("TCP6", "::1") if ":" in visitor else ("TCP4", "127.0.0.1")
                 conn.sendall(("PROXY %s %s %s 45678 443\r\n" % (family, visitor, dest)).encode())
             if not plain:
@@ -343,8 +366,80 @@ class AdminPages(unittest.TestCase):
                 self.assertEqual(ask("containers.example.org", "/", source, visitor)[0], 403)
             self.assertEqual(ask("vault.example.org", "/api", source, plain=True)[:2], (301, "https://vault.example.org/api"))
             self.assertEqual(ask("vault.example.org", "/.well-known/acme-challenge/token", source, plain=True)[2], b"challenge")
-        self.assertEqual(ask("containers.example.org", visitor="10.8.0.7")[0], 403)
-        self.assertEqual(ask("vault.example.org", visitor="203.0.113.8")[2], b"127.0.0.2 websocket")
+            with self.assertRaises((ConnectionResetError, RemoteDisconnected)):
+                ask("containers.example.org", source=source, visitor="UNKNOWN")
+        with self.assertRaises((ConnectionResetError, RemoteDisconnected)):
+            ask("vault.example.org", visitor="10.8.0.7")
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_who_can_open_each_page(self):
+        # The Internet may be let into /admin. It was never open to the LAN, containers or linked networks.
+        masters = ["127.0.0.3", "127.0.0.4"]
+        links = {"allow": ["198.18.1.0/24"], "deny": ["10.8.255.0/24"]}
+        onion = {host: host.split(".")[0] + ".onion" for _, host, _ in self.pages}
+        data = self.node(["dns", "xmpp"], via=masters, federation=links, onion=onion,
+                         onion_fullchain=test_render.TLS["tls_fullchain"], onion_privkey=test_render.TLS["tls_privkey"])
+        data["node"]["modules"].append("mesh")
+        data["node"]["mesh"] = {"mesh_b": "10.9.0.0/16"}
+        data["node"]["vpn-client"] = test_render.MACHINES["gate"]["master"]["vpn-client"]
+        _, bundle = self.stack_of(data)
+        ask = self.serve(bundle.files["kn-nginx/nginx.conf"][0])
+        first, second = masters
+        internet = "203.0.113.8"
+        pages = [("containers.example.org", "/"), ("dns.example.org", "/admin"), ("vault.example.org", "/"),
+                 ("vault.example.org", "/admin"), ("chat.example.org", "/admin")]
+        # Who                       TCP peer     PROXY visitor    Tor    closed  opened  public  /admin  /admin opened
+        for who, source, visitor, tor, *expected in [
+            ("Internet",            "127.0.0.2", "",              None,   403,    200,    200,    403,    200),
+            ("Internet via master 1", first,     internet,        None,   403,    200,    200,    403,    200),
+            ("Internet via master 2", second,    internet,        None,   403,    200,    200,    403,    200),
+            ("stranger's PROXY",    "127.0.0.1", internet,        None,   None,   None,   None,   None,   None),
+            ("VPN",                 first,      "10.8.0.7",       None,   200,    200,    200,    200,    200),
+            ("phone on master 2",   second,     "10.9.0.7",       None,   200,    200,    200,    200,    200),
+            ("LAN",                 first,      "192.168.1.7",    None,   200,    200,    200,    403,    403),
+            ("own container",       first,      "172.128.0.100",  None,   200,    200,    200,    403,    403),
+            ("linked network",      first,      "198.18.1.7",     None,   200,    200,    200,    403,    403),
+            ("denied linked network", first,    "10.8.255.7",     None,   403,    403,    403,    403,    403),
+            ("Tor",                 "127.0.0.1", "",              8043,   403,    200,    200,    403,    200),
+            ("Tor with TLS",        "127.0.0.1", "",              8044,   403,    200,    200,    403,    200),
+        ]:
+            for (host, path), status in zip(pages, expected):
+                with self.subTest(who=who, host=host, path=path):
+                    if status is None:
+                        with self.assertRaises((ConnectionResetError, RemoteDisconnected)):
+                            ask(host, path, source, visitor)
+                    else:
+                        self.assertEqual(ask(onion[host] if tor else host, path, source, visitor, tor=tor)[0], status)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_onion_without_public_names(self):
+        for opened in (False, True):
+            proxy = dict(test_render.TLS, onion={"portainer.sh3.home": "ui.onion", "vault.sh3.home": "vault.onion"})
+            data = dict(test_render.SH3, node={"modules": ["vpn-client", "reverse-proxy", "portainer", "vault"],
+                                               "reverse-proxy": proxy, "portainer": {"public_admin": opened}, "vault": {"public_admin": opened}})
+            machine, bundle = self.stack_of(data)
+            self.assertFalse(any("does nothing" in w for w in machine.warnings))
+            self.assertEqual(any("vault.onion/admin is closed" in w for w in machine.warnings), not opened)
+            ask = self.serve(bundle.files["kn-nginx/nginx.conf"][0])
+            self.assertEqual(ask("vault.onion", tor=8043)[0], 200)
+            for host, path in (("vault.onion", "/admin"), ("ui.onion", "/")):
+                self.assertEqual(ask(host, path, source="127.0.0.1", tor=8043)[0], 200 if opened else 403)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_phones_on_the_second_master(self):
+        gate = test_render.MACHINES["gate"]
+        master = dict(gate["master"], modules=["vpn-client", "vpn-server", "reverse-proxy", "dns", "xmpp"],
+                      xmpp={"xmpp_domain": "chat.example.org"}, dns={"pihole_hostname": "dns.example.org"})
+        master["vpn-server"] = dict(master["vpn-server"], phones_subnet="10.9.0.0/16")
+        master["reverse-proxy"] = dict(test_render.TLS, public=True, access={"admin": ["10.8.5.0/24"]})
+        for opened in (False, True):
+            master["xmpp"]["public_admin"] = opened
+            _, bundle = self.stack_of(dict(gate, master=master))
+            # Stand in for the phone range on loopback, including the group without admin access.
+            ask = self.serve(bundle.files["km-nginx/nginx.conf"][0].replace("10.9.", "127.9."))
+            self.assertEqual(ask("dns.example.org", source="127.9.0.7")[0], 200)
+            self.assertEqual(ask("chat.example.org", "/admin", "127.9.0.7")[0], 200)
+            self.assertEqual(ask("chat.example.org", "/admin", "127.9.5.7")[0], 403)
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
     def test_nginx_checks_the_https_visitor_before_upgrade(self):
@@ -361,10 +456,10 @@ class AdminPages(unittest.TestCase):
                 self.assertEqual(ask(host, path, "127.0.0.1", "10.8.0.7")[0], 200)
         self.assertEqual(ask("backup.example.org", "/sh3.home/config")[0], 200)
         self.assertEqual(ask("backup.example.org", "/sh3.home/config", "127.0.0.1", "203.0.113.8")[0], 200)
-        for visitor in ("10.8.0.1", "192.168.1.13", "fd00::7", "fe80::1", "::1", "172.128.0.1"):
+        self.assertEqual(ask("containers.example.org", "/", "127.0.0.1", "172.128.0.1"), refused)
+        for visitor in ("10.8.0.1", "192.168.1.13", "fd00::7", "fe80::1", "::1", "172.128.0.100"):
             self.assertEqual(ask("containers.example.org", "/", "127.0.0.1", visitor)[0], 200, visitor)
         self.assertEqual(ask("containers.example.org", source="127.0.0.1")[2], b"127.0.0.1 websocket")
-        self.assertEqual(ask("containers.example.org", visitor="10.8.0.7"), refused)    # PROXY from someone else
         self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.5.1")[0], 200)
         self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.255.1")[0], 200)
         self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.255.2")[0], 403)
@@ -386,7 +481,7 @@ class AdminPages(unittest.TestCase):
         site.nginx = dict(site.nginx, also="second.example.org", vpn_name="ui", alias="redirect.box.home",
                           servers=[dict(server_name="other.example.org", admin=True, proxy_pass="http://portainer")],
                           extra_locations=[dict(path="/api", config="allow all;", proxy=True)])
-        proxy = dict(public=True, via=MASTER, federation={"alias": {"domain": "home", "as": "there.home"}})
+        proxy = dict(public=True, via=MASTER, federation={"allow": ["127.4.0.0/16"], "alias": {"domain": "home", "as": "there.home"}})
         spec = modules.StackSpec("node", "box.home", ["mesh", "reverse-proxy", "portainer"], domain="home",
                                  vpn_ip="127.2.0.7", mesh_subnet="127.2.0.0/16", files={"mesh/config_a": "config"},
                                  module_config={"mesh": {"mesh_b": "127.3.0.0/16"}, "reverse-proxy": proxy,
@@ -395,7 +490,7 @@ class AdminPages(unittest.TestCase):
         self.assertEqual(ask("other.example.org")[0], 200)
         for name in ("ui.example.org", "second.example.org", "ui.box.home", "ui.box.there.home", "redirect.box.home"):
             self.assertEqual(ask(name, "/api")[0], 403, name)
-            for source in ("127.2.0.1", "127.3.0.8"):
+            for source in ("127.2.0.1", "127.3.0.8", "127.4.0.7"):
                 self.assertEqual(ask(name, "/api", source)[0], 301 if name == "redirect.box.home" else 200, (name, source))
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
@@ -412,6 +507,58 @@ class AdminPages(unittest.TestCase):
             self.assertEqual(ask("vault.example.org", "/", "127.0.0.1", visitor)[0], 200, visitor)
         self.assertEqual(ask("vault.sh3.home", "/admin")[0], 403)
         self.assertEqual(ask("jabber.sh3.home", "/admin")[0], 403)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_docker_published_ports_do_not_trust_the_bridge_gateway(self):
+        # The gateway stands in for IPv6 clients of docker-proxy, even with a private bridge range.
+        gateway = "127.20.0.1"
+        for public in (False, True):
+            data = self.node(["dns", "xmpp"], via="127.0.0.1")
+            if not public:
+                data["node"]["modules"] = ["vpn-client", "reverse-proxy", "vault", "portainer"]
+                data["node"]["reverse-proxy"] = dict(test_render.TLS)
+            data["node"]["docker_subnet"] = "127.20.0.0/24"
+            _, bundle = self.stack_of(data, runtime="docker")
+            service = bundle.compose["services"]["kn-nginx"]
+            self.assertEqual(service["ports"], ["80:10080", "443:10443"])
+            proxy = service["networks"]["knet-node"]["ipv4_address"]
+            self.assertIn((proxy, "vault.sh3.home"), bundle.hosts)
+            ask = self.serve(bundle.files["kn-nginx/nginx.conf"][0])
+            self.assertEqual(ask("containers.example.org", source=gateway, published=True)[0], 403)
+            for source in (gateway, "127.20.0.100"):
+                self.assertEqual(ask("containers.example.org", source=source)[0], 200)
+            self.assertEqual(ask("containers.example.org", source="127.20.0.100", published=True)[0], 200)
+            self.assertEqual(ask("vault.example.org", source=gateway, plain=True, published=True)[0], 301 if public else 403)
+            self.assertEqual(ask("vault.example.org", source=gateway, published=True)[0], 200 if public else 403)
+            if public:
+                self.assertEqual(ask("dns.example.org", source=gateway, published=True)[0], 200)
+                self.assertEqual(ask("chat.example.org", "/admin", gateway, published=True)[0], 200)
+                self.assertEqual(ask("chat.example.org", "/admin", gateway)[0], 403)
+                self.assertEqual(ask("vault.example.org", "/api", gateway, plain=True, published=True)[:2], (301, "https://vault.example.org/api"))
+                self.assertEqual(ask("vault.example.org", "/.well-known/acme-challenge/token", gateway, plain=True, published=True)[2], b"challenge")
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_docker_master_does_not_hand_on_the_gateway_as_a_lan_visitor(self):
+        gate = test_render.MACHINES["gate"]
+        master = dict(gate["master"], docker_subnet="172.20.0.0/24", dns={"pihole_hostname": "gate.example.org"})
+        _, bundle = self.stack_of(self.node(["xmpp"], via="127.0.0.1"))
+        # On the node the master's bridge looks like a LAN. It must not be handed on as the source.
+        node = self.serve(bundle.files["kn-nginx/nginx.conf"][0].replace("172.16.0.0/12", "127.16.0.0/12"))
+        names = {name: rules.NODE for name in ("containers.example.org", "vault.example.org", "chat.example.org")}
+        for via in (None, node):
+            master["reverse-proxy"] = dict(test_render.TLS, public=True, exposed={"names": names} if via else {})
+            _, b = self.stack_of(dict(gate, master=master), runtime="docker")
+            self.assertIn("443:10443/tcp", b.compose["services"]["km-vpn-server"]["ports"])
+            conf = b.files["km-nginx/nginx.conf"][0].replace("172.20.0.", "127.20.0.")
+            ask = self.serve(conf, via)
+            gateway = "127.20.0.1"
+            self.assertEqual(ask("gate.example.org", source=gateway, published=True)[0], 403)
+            self.assertEqual(ask("gate.example.org", source=gateway)[0], 200)
+            self.assertEqual(ask("gate.example.org", source="127.20.0.7", published=True)[0], 200)
+            if via:
+                self.assertEqual(ask("containers.example.org", source=gateway, published=True)[0], 403)
+                self.assertEqual(ask("vault.example.org", source=gateway, published=True)[0], 200)
+                self.assertEqual(ask("chat.example.org", "/admin", gateway, published=True)[0], 200)
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
     def test_the_master_answers_its_own_name_and_hands_on_a_nodes(self):

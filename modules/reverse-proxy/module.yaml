@@ -14,7 +14,11 @@ dependencies:
   optional: [vpn-client, cloud, vault, downloader, dns, portainer]
 
 network:
-  listen_ports: ["80/tcp", "443/tcp"]
+  listen_ports:
+    - 80/tcp
+    - 443/tcp
+    - "{% if runtime == 'docker' and (not network_mode or public_names or (exposed or {}).get('names')) %}10080/tcp{% endif %}"
+    - "{% if runtime == 'docker' and (not network_mode or public_names or (exposed or {}).get('names')) %}10443/tcp{% endif %}"
   needs_vpn_dnat: false
   # on the host only with an address of its own; inside the WireGuard server's
   # namespace (a master) it answers on the mesh address and nothing is published
@@ -109,7 +113,7 @@ settings:
     type: object
     group: Generated
     label: Linked network access
-    help: "Filled in by kiwi-server from federation.yaml: which addresses of linked networks may open which of this machine's names (names: name -> allow, deny), and the linked networks shut out of the rest (deny)."
+    help: "Filled in by kiwi-server from federation.yaml: linked networks allowed on the whole machine (allow), access to individual names (names: name -> allow, deny), and linked networks shut out of the rest (deny)."
     default: {}
   - key: access
     type: object
