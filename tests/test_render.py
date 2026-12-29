@@ -7584,6 +7584,7 @@ esac
         self.assertEqual((again[:2], members), ((0, []), ""))
         self.assertIn("system oauth2 create-public kiwi-display-name Display name https://id.sh3.home/display-name", first[2])
         self.assertIn("system oauth2 add-redirect-url kiwi-display-name https://id.sh3.home/display-name/back", first[2])
+        self.assertIn("system oauth2 disable-consent-prompt kiwi-display-name", first[2])
         # Kanidm's own way back, which a new version of it may bring, does not last past the next apply; and one that does
         # not take the change is no success
         self.assertEqual(setup_of({}, "idm_all_persons", stuck=True)[0][0], 1)
@@ -7723,6 +7724,7 @@ esac
                     '  *recover-account*) echo \'{"new_password": "x"}\' ;;\n'
                     '  *show-basic-secret*) echo sekret ;;\n'
                     '  *"oauth2 list"*) echo "name: old-sh3" ;;\n'
+                    '  *disable-consent-prompt*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; [ -n "$REFUSED" ] && echo "HTTP Error: 403 Forbidden" >&2 || echo Success ;;\n'
                     '  *" kanidm "*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; echo "$*" | grep -o "KANIDM_URL=[^ ]*" >> ' + log + '.url ;;\n'
                     'esac\n')
         os.chmod(fake, 0o755)
@@ -7734,6 +7736,7 @@ esac
             open(log, "w").close()
             r = subprocess.run(["sh", script, "oauth"] + list(words), capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("consent", r.stderr)
             with open(log) as f:
                 return json.loads(r.stdout), f.read().splitlines()
         answer, cmds = oauth("immich-sh3", "Immich on sh3", "https://immich.sh3.home", "https://immich.sh3.home/auth/login",
@@ -7761,6 +7764,13 @@ esac
         self.assertIn("system oauth2 create git-sh3 Forgejo on sh3 https://git.sh3.home", cmds)
         self.assertIn("system oauth2 warning-insecure-client-disable-pkce git-sh3", cmds)
         self.assertIn("system oauth2 update-scope-map git-sh3 idm_all_persons openid email profile groups", cmds)
+        # the network's own app asks nobody for consent, and nothing is said of a client that was there (old-sh3: made by hand, say).
+        # Kanidm's command line ends well when it refuses: what it says counts, and the app has its login all the same
+        self.assertEqual([c for c in cmds if "consent" in c], ["system oauth2 disable-consent-prompt git-sh3"])
+        r = subprocess.run(["sh", script, "oauth", "git-sh3", "Forgejo", "https://git.sh3.home", "https://git.sh3.home/cb"],
+                           capture_output=True, text=True, env=dict(os.environ, REFUSED="1"))
+        self.assertEqual((r.returncode, json.loads(r.stdout)["secret"]), (0, "sekret"), r.stderr)
+        self.assertIn("Kanidm keeps its consent page for git-sh3: HTTP Error: 403 Forbidden", r.stderr)
         # only a group's members (the game page): the group is made, everyone else is no longer mapped
         _answer, cmds = oauth("control-sh3", "Game page on sh3", "https://play.sh3.home", "https://play.sh3.home/back", "--group", "games")
         self.assertIn("system oauth2 add-redirect-url control-sh3 https://play.sh3.home/back", cmds)
