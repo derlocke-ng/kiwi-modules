@@ -885,13 +885,15 @@ exec %s "$@"
 
     def test_closed_never_gives_what_open_refuses(self):
         """Random groups, one inside another too: each way that is there while the VPN is closed is one that groups.rules gives, whichever of its two files is
-        good. With one of them an admin and the control node have the control node and SSH just as with the open rules."""
+        good, and also when the kernel refuses every rule with a port in it. With one of them an admin and the control node have the control node and SSH
+        just as with the open rules."""
         pick = random.Random(568)
         given = {n: 0 for n in ("both", "spare", "none")}
-        for n in range(45):
+        for n in range(90):
             nets = ["10.8.3.0/24", "10.8.3.64/26", "10.8.0.0/24", "10.8.0.24/31", "10.8.2.0/23", "10.8.0.0/22"] if n % 3 < 2 else ["10.8.3.0/24", "10.8.3.64/26", "10.8.2.0/24", "10.8.6.0/24"]
             groups = {"g%d" % i: dict(subnet=net, reach=pick.choice([["all"], ["all"], [], ["all", "box"], ["nodes"], ["apps"], ["c"], ["c:443"], ["box:22"], ["10.8.0.0/25"]]),
-                                      peers=pick.random() < .6, internet=pick.random() < .7, admin=pick.random() < .6)
+                                      peers=pick.random() < .6, internet=pick.random() < .7, admin=pick.random() < .6,
+                                      block=pick.choice([[], [], ["box:22"], ["c:443"], ["box"], ["peers"]]))
                       for i, net in enumerate(pick.choices(nets, k=pick.randint(1, 4)))}
             plain = pick.random() < .5
             d = self.folder(groups=groups, admin_from_mesh=plain)
@@ -902,8 +904,9 @@ exec %s "$@"
             good = list(given)[n % 3]
             for name in {"both": (), "spare": ("groups.rules",), "none": ("groups.rules", "groups.spare")}[good]:
                 (d / name).write_text("*filter\nCOMMIT\n")
-            self.start(d, "closed")
+            self.start(d, "closed", refuse="SHUT_MAY .* --dport " if n >= 45 else "")
             closed = self.rules(d)
+            self.assertTrue(closed, self.said)
             for src in ("10.8.3.7", "10.8.3.70", "10.8.0.60", access.NODE, "10.8.2.5", CONTROL):
                 at = ipaddress.ip_address(src)
                 admin = src == CONTROL or plain and at in ipaddress.ip_network("10.8.0.0/24") or any(g["admin"] for g in groups.values() if at in ipaddress.ip_network(g["subnet"]))
@@ -914,7 +917,7 @@ exec %s "$@"
                         if src != dst:
                             self.assertFalse((now, then) == ("ACCEPT", "DROP"), (good, packet, groups))
                             given[good] += now == "ACCEPT"
-                            if good != "none" and "-p" not in rest and admin and (dst == CONTROL or rest["port"] == "22"):
+                            if n < 45 and good != "none" and "-p" not in rest and admin and (dst == CONTROL or rest["port"] == "22"):
                                 self.assertEqual(now, then, (good, packet, groups))
         self.assertTrue(all(x > 60 for x in given.values()), given)
 

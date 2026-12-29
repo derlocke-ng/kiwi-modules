@@ -83,7 +83,7 @@ class SeveralGroups(unittest.TestCase):
     NODE2 = "10.8.0.11"
     LINKS = {"plain": dict(mesh="10.30.0.0/16", public_key="A" * 44, endpoint="a.example:51822"),
              "moved": dict(mesh="10.8.0.0/16", public_key="B" * 44, endpoint="b.example:51822", domain="moved", dns="10.8.0.1",
-                           seen_as=dict(mesh="10.40.0.0/16", domain="moved", dns="10.40.0.1"))}
+                           seen_as=dict(mesh="10.40.0.0/16", domain="moved", dns="10.40.0.1", link="10.8.255.254"))}
     GIVES = {
         "nothing": dict(reach=[], peers=False, internet=False), "net": dict(reach=[], peers=False),
         "apps": dict(reach=["apps"]), "alone": dict(reach=["all"], peers=False, internet=False),
@@ -96,6 +96,7 @@ class SeveralGroups(unittest.TestCase):
 
     def render(self, **kw):
         kw.setdefault("federation", self.LINKS)
+        self.assertTrue(modules._vpn_links(kw["federation"], MESH), "module.yaml refuses this fixture")
         records = RECORDS[:2] + [(NODE, "notes.box.home"), (self.NODE2, "other.home")]
         got = AccessRules.render(AccessRules, "vpn-server/groups.rules", dns_records=records, has_xmpp=True, **kw)
         return Chain(got), got
@@ -240,7 +241,7 @@ class SeveralGroups(unittest.TestCase):
     def test_a_translated_link_does_not_take_local_peers(self):
         for mesh in (MESH, "10.8.0.0/15"):
             with self.subTest(mesh=mesh):
-                link = dict(self.LINKS["moved"], mesh=mesh)
+                link = dict(self.LINKS["moved"], mesh=mesh, seen_as=dict(self.LINKS["moved"]["seen_as"], mesh=mesh.replace("10.8.", "10.40.")))
                 chain, _ = self.render(groups={"a": group(3, reach=["apps"])}, federation={"moved": link})
                 self.assertTrue(chain.lets("10.8.3.1", "10.8.1.1", 22))
                 self.assertFalse(chain.lets("10.8.3.1", "10.8.1.1", 22, "wg-fed", mark=301))
