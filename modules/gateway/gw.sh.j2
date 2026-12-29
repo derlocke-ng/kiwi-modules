@@ -258,7 +258,7 @@ remove() {
             systemctl disable "${unit##*/}" || return 1
             rm -f "$unit"
         fi
-        rm -f "$state/remove.sh" "$state/remove.sh.new" "$state/first"
+        rm -f "$state/remove.sh" "$state/remove.sh.new" "$state/first" "$state/firewall.state" "$state/firewall.state.new"
         rmdir "$state" 2>/dev/null || true
     elif [[ $action = retry ]]; then
         return 1
@@ -398,6 +398,81 @@ lan_rules() {
     replies_mark
 }
 
+{% if lan_groups %}
+# The groups of the home network (kiwi-server docs/design/lans.md): what each may reach in the mesh through here. What a group
+# was not given is dropped, a client in no group goes on as before.
+lan_list() {
+    cat <<'RULES'
+{% for r in lan_groups %}
+{% set w = (r | string).split() %}
+{% if r is not lan_rule %}
+# lan group rule {{ r | string | replace('\n', ' ') | replace('\r', ' ') }}: not understood, left out
+{% elif w | length == 2 and w[1] == 'all' %}
+-A KIWI_GW_LAN -s {{ w[0] }} -j RETURN
+{% elif w | length == 2 %}
+-A KIWI_GW_LAN -s {{ w[0] }} -j DROP
+{% else %}
+{# the same machine at its address in the second master's range #}
+{% for to in w[2] | parallel(mesh_subnets) %}
+{% set match = '-m conntrack --ctorigdst' if proxy_ip and to is holding(vpn_ip) else '-d' %}
+{% for p in w[3].split(',') %}
+{% if p == 'any' %}
+-A KIWI_GW_LAN -s {{ w[0] }} {{ match }} {{ to }} -j RETURN
+{% else %}
+-A KIWI_GW_LAN -s {{ w[0] }} {{ match }} {{ to }} -p {{ p.split(':')[0] }} --dport {{ p.split(':')[1] }} -j RETURN
+{% endif %}
+{% endfor %}
+{% endfor %}
+{% endif %}
+{% endfor %}
+RULES
+}
+lan_chain() { { printf '*filter\n:%s - [0:0]\n' "$1"; cat; echo COMMIT; } | iptables-restore -w 5 --noflush; }     # all of it, or none
+# As the VPN server's firewall.state, for kiwi-server: open|closed, since when, and the groups that miss a rule
+lan_state() {
+    local word='' second='' rest=''
+    read -r word second rest 2>/dev/null < "$state/firewall.state"
+    [[ $word = "$1" && $rest = "${2:-}" ]] || second=$(date +%s)
+    echo "$1 $second${2:+ $2}" > "$state/firewall.state.new" && mv -f "$state/firewall.state.new" "$state/firewall.state"
+}
+# What the kernel refuses is left out as on the VPN server: what the rule gave stays closed until it stands, and the other rules
+# work. Every group's DROP is there before anything of it opens. SSH and the pages at this machine's own LAN address are not in this chain.
+lan_groups() {
+    local rule net good='' left=''
+    if lan_list | lan_chain KIWI_GW_LAN; then lan_state open; return 0; fi
+    lan_list | grep -e ' -j DROP$' | lan_chain KIWI_GW_LAN || return 1
+    while read -r rule; do
+        [[ $rule = -A* ]] || continue
+        if [[ $rule = *' -j DROP' ]] || lan_chain KIWI_GW_TRY <<< "${rule/KIWI_GW_LAN/KIWI_GW_TRY}" 2>/dev/null; then
+            good+=$rule$'\n'
+        else
+            read -r _ _ _ net _ <<< "$rule"
+            [[ ,$left, = *",$net,"* ]] || left+=${left:+,}$net
+            echo "[kiwi-gw] The firewall left out a rule of group:$net. What it allows stays closed: ${rule#* -s }" >&2
+        fi
+    done < <(lan_list)
+    iptables -w 5 -F KIWI_GW_TRY 2>/dev/null
+    iptables -w 5 -X KIWI_GW_TRY 2>/dev/null
+    if ! printf '%s' "$good" | lan_chain KIWI_GW_LAN; then
+        left=$(lan_list | awk '$1 == "-A" && !seen[$4]++ {printf "%s%s", c, $4; c = ","}')
+        echo "[kiwi-gw] The LAN groups stay closed: $left" >&2
+    fi
+    lan_state open "${left:+groups=$left}"
+    return 0                # (a full disk closes nothing: the rules are in)
+}
+lan_again() {       # the whole list once more while a rule is missing
+    grep -q ' groups=' "$state/firewall.state" 2>/dev/null && lan_list | lan_chain KIWI_GW_LAN 2>/dev/null || return 0
+    lan_state open
+    echo "[kiwi-gw] All rules of the LAN groups stand now"
+}
+lan_closed() {
+    rules_del keep
+    lan_state closed
+    echo "[kiwi-gw] The firewall refused the rules of the LAN groups. The LAN's way into the VPN is closed. SSH to this machine remains available. It will try again in 10 seconds." >&2
+    exit 1
+}
+
+{% endif %}
 if [[ -z $PUB_IFACE ]]; then
     PUB_IFACE=$(ip -o route get 8.8.8.8 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
 fi
@@ -436,6 +511,9 @@ case "${1:-start}" in
 {% endif %}
             ip route show table 128 2>/dev/null | grep -q "^throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET" 2>/dev/null || true
             endpoints_add || exit 1
+{% if lan_groups %}
+            lan_again
+{% endif %}
 {% if mesh %}
             mesh_exit
 {% endif %}
@@ -486,6 +564,12 @@ ip route replace table 128 default via "$CONTAINER_IP"
 {% endif %}
 ip route show table 128 | grep -Fq "throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET"
 lan_rules
+{% if lan_groups %}
+# The groups' rules are there before the LAN is let in
+lan_groups || lan_closed
+{% else %}
+rm -f "$state/firewall.state"
+{% endif %}
 # LAN clients: no access to the docker network, mesh allowed, internet through the tunnel.
 if [[ -n $BRIDGE ]]; then
     iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT
@@ -501,39 +585,18 @@ iptables -I FORWARD -i kiwi-mesh-site -o kiwi-mesh-+ -j ACCEPT
 iptables -I FORWARD -i kiwi-mesh-+ -o kiwi-mesh-site -j ACCEPT
 {% endif %}
 {% if lan_groups %}
-# The groups of the home network (kiwi-server docs/design/lans.md): what each may reach in the
-# mesh through here. Checked before the ACCEPT above; what a group was not given is dropped,
-# a client in no group goes on as before.
-iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN
-{% for r in lan_groups %}
-{% set w = (r | string).split() %}
-{% if r is not lan_rule %}
-# lan group rule {{ r | string | replace('\n', ' ') | replace('\r', ' ') }}: not understood, left out
-{% elif w | length == 2 and w[1] == 'all' %}
-iptables -A KIWI_GW_LAN -s {{ w[0] | shquote }} -j RETURN
-{% elif w | length == 2 %}
-iptables -A KIWI_GW_LAN -s {{ w[0] | shquote }} -j DROP
-{% else %}
-{# the same machine at its address in the second master's range #}
-{% for to in w[2] | parallel(mesh_subnets) %}
-{% set match = '-m conntrack --ctorigdst' if proxy_ip and to is holding(vpn_ip) else '-d' %}
-{% for p in w[3].split(',') %}
-{% if p == 'any' %}
-iptables -A KIWI_GW_LAN -s {{ w[0] | shquote }} {{ match }} {{ to | shquote }} -j RETURN
-{% else %}
-iptables -A KIWI_GW_LAN -s {{ w[0] | shquote }} {{ match }} {{ to | shquote }} -p {{ p.split(':')[0] | shquote }} --dport {{ p.split(':')[1] | shquote }} -j RETURN
-{% endif %}
-{% endfor %}
-{% endfor %}
-{% endif %}
-{% endfor %}
-iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN
+# Every way into the VPN leads through the groups' chain first, in one commit: checked before the ACCEPT above
+iptables-restore -w 5 --noflush <<RULES || lan_closed
+*filter
+-I FORWARD -i "$PUB_IFACE" -d $VPN_SUBNET -j KIWI_GW_LAN
 {% for m in (mesh_subnets or [])[1:] %}
-iptables -I FORWARD -i "$PUB_IFACE" -d {{ m }} -j KIWI_GW_LAN
+-I FORWARD -i "$PUB_IFACE" -d {{ m }} -j KIWI_GW_LAN
 {% endfor %}
 {% if vpn_ip and proxy_ip %}
-iptables -I FORWARD -i "$PUB_IFACE" -d "$PROXY_IP" -m conntrack --ctstate DNAT --ctorigdst "$OWN_MESH_IP" -j KIWI_GW_LAN
+-I FORWARD -i "$PUB_IFACE" -d $PROXY_IP -m conntrack --ctstate DNAT --ctorigdst $OWN_MESH_IP -j KIWI_GW_LAN
 {% endif %}
+COMMIT
+RULES
 {% endif %}
 # Refresh the exceptions together with the drops after firewalld and the wait for WireGuard.
 endpoints_add || exit 1

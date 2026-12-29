@@ -224,10 +224,10 @@ kill() { [ "$1" = -0 ]; }
         warnings, b = self.warnings({"gateway": dict(lan_groups=rules + ["192.168.1.0/24 drop"])})
         for r in rules[:2]:
             self.assertIn(r, warnings)
-        commands = [s for s in b.files["kiwi/gw.sh"][0].splitlines() if s.startswith("iptables -A KIWI_GW_LAN")]
+        commands = [s for s in b.files["kiwi/gw.sh"][0].splitlines() if s.startswith("-A KIWI_GW_LAN")]
         self.assertEqual([s.split(" -d ")[-1] for s in commands],
                          ["10.8.0.5 -p tcp --dport 443 -j RETURN", "10.8.0.5 -p udp --dport 53 -j RETURN",
-                          "iptables -A KIWI_GW_LAN -s 192.168.1.0/24 -j DROP"])
+                          "-A KIWI_GW_LAN -s 192.168.1.0/24 -j DROP"])
 
     def test_unknown_docker_proxy_namespace(self):
         b = self.stack({"reverse-proxy": dict(network_mode="missing")}, runtime="docker", dns_records=[("10.8.0.25", "a.box.home")])
@@ -372,8 +372,8 @@ ip6tables() { rules v6 "$@"; }
         *) return 1 ;;
     esac
 }
-iptables() { echo "iptables $*" >>"$T/log"; [[ "$*" != *"-C "* ]]; }
-iptables-restore() { cat >>"$T/log"; }
+iptables() { echo "iptables $*" >>"$T/log"; [[ "$*" != *"-C "* && ( -z $REFUSE || ! "iptables $*" =~ $REFUSE ) ]]; }
+iptables-restore() { local t; t=$(cat); if [[ -n $REFUSE && $t =~ $REFUSE ]]; then echo "iptables-restore: refused" >&2; return 1; fi; echo "$t" >>"$T/log"; }
 nft() { echo "nft $*" >>"$T/log"; [ "$1" != -f ] || cat >>"$T/log"; }
 wg() { echo "kiwi-mesh-a key 192.0.2.1:51820"; }
 ping() { echo "ping $*" >>"$T/log"; return 1; }
@@ -391,11 +391,12 @@ export -f ip iptables iptables-restore nft systemctl
         log = Path(self.tmp, "log")
         log.write_text("")
         e = dict(os.environ, T=self.tmp, KIWI_GW_IPV4_CONF=self.tmp, KIWI_GW_STATE=self.tmp + "/state",
-                 BR="", JOB="", FW="", ON="", PATH=self.tmp + ":" + os.environ["PATH"])
+                 BR="", JOB="", FW="", ON="", REFUSE="", PATH=self.tmp + ":" + os.environ["PATH"])
         e.update(env)
         r = subprocess.run(["bash", "-c", stub + script.replace("/var/lib/kiwi-gateway", e["KIWI_GW_STATE"]), "bash", action],
                            timeout=10, capture_output=True, text=True, env=e)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.said = r.stdout + r.stderr
         return log.read_text()
 
     def test_gateway_no_bridge(self):
@@ -485,6 +486,54 @@ export -f ip iptables iptables-restore nft systemctl
         self.assertNotIn("KIWI_GW_LAN", log)
         self.assertNotIn("-D FORWARD", log)
         self.assertIn("hook forward", log)
+
+    def test_lan_group_without_its_drop(self):
+        """The kernel refuses the rule that holds a group of the home network to what it was given, or the way into its chain:
+        the group kept all of the VPN (a review, 29 Dec 2026). Nothing opens until the rule is there."""
+        script = self.gateway().files["kiwi/gw.sh"][0]
+        state = Path(self.tmp, "state/firewall.state")
+        for refuse in ("-s 192.168.1.0/24 -j DROP", "-I FORWARD .*-j KIWI_GW_LAN"):
+            log = self.run_gateway(script, BR="br0", REFUSE=refuse, code=1)
+            opened = set()
+            for x in log.splitlines():
+                if x.startswith("iptables -I FORWARD -i lan0 "):
+                    opened.add(x)
+                opened.discard(x.replace(" -D ", " -I "))
+            self.assertEqual(opened, set())
+            self.assertNotIn("-t nat -I", log)
+            self.assertNotIn("INPUT -i lan0", log)                      # SSH to the machine itself is never closed with it
+            self.assertRegex(state.read_text(), r"^closed \d+\n$")
+            self.assertIn("The LAN's way into the VPN is closed. SSH to this machine remains available.", self.said)
+        log = self.run_gateway(script, BR="br0")                        # (the unit's next start)
+        self.assertRegex(state.read_text(), r"^open \d+\n$")
+        self.assertLess(log.index("-A KIWI_GW_LAN -s 192.168.1.0/24 -j DROP"), log.index("-I FORWARD -i lan0 ! -o lan0"))
+        self.assertLess(log.index("-I FORWARD -i lan0 ! -o lan0"), log.index('-I FORWARD -i "lan0" -d 10.8.0.0/16 -j KIWI_GW_LAN'))
+
+    def test_lan_group_without_one_rule(self):
+        """One rule refused: what it gives stays closed, the rest of the group's rules and the other groups work, the machine says so,
+        and the watch puts the rule in as soon as the kernel takes it."""
+        two = ["192.168.1.0/24 to 10.8.0.30 tcp:443,tcp:22", "192.168.1.0/24 drop", "192.168.2.0/24 to 10.8.0.30 tcp:22", "192.168.2.0/24 drop"]
+        script = self.stack({"gateway": {"lan_groups": two}, "mesh": {}}, pub_iface="lan0", files={"mesh/config_a": b"wg"}).files["kiwi/gw.sh"][0]
+        state = Path(self.tmp, "state/firewall.state")
+
+        def chain(log):
+            return [x.split(" -s ")[1] for x in log.split("*filter\n:KIWI_GW_LAN - [0:0]\n")[-1].split("COMMIT")[0].splitlines()]
+        log = self.run_gateway(script, BR="br0", REFUSE="192.168.1.0/24 -d 10.8.0.30 -p tcp --dport 443")
+        ssh = "-d 10.8.0.30 -p tcp --dport 22 -j RETURN"
+        self.assertEqual(chain(log), ["192.168.1.0/24 " + ssh, "192.168.1.0/24 -j DROP", "192.168.2.0/24 " + ssh, "192.168.2.0/24 -j DROP"])
+        self.assertIn("The firewall left out a rule of group:192.168.1.0/24. What it allows stays closed: "
+                      "192.168.1.0/24 -d 10.8.0.30 -p tcp --dport 443 -j RETURN", self.said)
+        self.assertIn("iptables-restore: refused", self.said)
+        self.assertRegex(state.read_text(), r"^open \d+ groups=192.168.1.0/24\n$")
+        self.assertIn("iptables -w 5 -X KIWI_GW_TRY", log)
+        self.run_gateway(script, "watch", REFUSE="--dport 443")
+        self.assertIn("groups=", state.read_text())
+        log = self.run_gateway(script, "watch")
+        self.assertEqual(len(chain(log)), 5)
+        self.assertRegex(state.read_text(), r"^open \d+\n$")
+        self.assertNotIn("KIWI_GW_LAN", self.run_gateway(script, "watch"))
+        self.run_gateway(script, "stop")
+        self.assertFalse(Path(self.tmp, "state").exists())
 
     def test_gateway_change_and_stop(self):
         old = self.gateway(iface="eth0.10").files["kiwi/gw.sh"][0]
@@ -631,7 +680,7 @@ esac
     def test_gateway_local_proxy(self):
         for mesh in (True, False):
             script = self.gateway(mesh).files["kiwi/gw.sh"][0]
-            self.assertIn('--ctstate DNAT --ctorigdst "$OWN_MESH_IP" -j KIWI_GW_LAN', script)
+            self.assertIn('--ctstate DNAT --ctorigdst $OWN_MESH_IP -j KIWI_GW_LAN', script)
             self.assertIn("--ctorigdst 10.8.0.25 -p tcp --dport 443 -j RETURN", script)
 
     def warnings(self, apps, master=False, runtime="podman"):

@@ -11304,11 +11304,11 @@ class TestLanGroups(unittest.TestCase):
         self.assertEqual(subprocess.run(["bash", "-n", path]).returncode, 0)
         with open(path) as f:
             gw = f.read()
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.20.0/24 -j DROP", gw)
-        self.assertIn("iptables -A KIWI_GW_LAN -s 192.168.30.0/24 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -d 10.8.0.25 -p tcp --dport 443 -j RETURN", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -j DROP", gw)
+        self.assertIn("\n-A KIWI_GW_LAN -s 192.168.30.0/24 -j RETURN", gw)
         self.assertIn("# lan group rule bogus: not understood, left out", gw)
-        self.assertLess(gw.index('-d "$VPN_SUBNET" -j ACCEPT'), gw.index('-d "$VPN_SUBNET" -j KIWI_GW_LAN'))   # inserted later: checked first
+        self.assertLess(gw.index('-d "$VPN_SUBNET" -j ACCEPT'), gw.index('-d $VPN_SUBNET -j KIWI_GW_LAN'))   # inserted later: checked first
         self.assertNotIn("KIWI_GW_LAN -s", self._gw_without_groups())
 
     def _gw_without_groups(self):
