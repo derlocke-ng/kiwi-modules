@@ -104,8 +104,10 @@ class Apps(unittest.TestCase):
                         for path in (token, Path(d, "token.new")):
                             path.write_text("test")
                             for status in (1, 0):
-                                fake = 'tok=$1; k() { return "$result"; }\n'
-                                r = subprocess.run(["sh", "-ec", fake + revoke, "setup", str(token)], env=dict(os.environ, result=str(status)))
+                                # (Kanidm's command line ends well for a deletion that the server refused: 29 Dec 2026)
+                                fake = 'tok=$1 work=$2; k() { [ "$2" != list ] || { echo "name: other"; [ "$result" = 0 ] || echo "name: kiwi-signup"; }; }\n'
+                                r = subprocess.run(["sh", "-ec", fake + revoke, "setup", str(token), d], env=dict(os.environ, result=str(status)),
+                                                   stderr=subprocess.DEVNULL)
                                 self.assertEqual((r.returncode, path.exists()), (status, bool(status)))
 
     def test_signup_proxy(self):
