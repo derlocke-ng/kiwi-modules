@@ -443,11 +443,18 @@ class AdminPages(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
     def test_play_keeps_the_normal_path_and_the_query(self):
-        node = {"modules": ["vpn-client", "reverse-proxy", "control"], "reverse-proxy": test_render.TLS, "control": {"play_page": True}}
-        _, b = self.stack_of(dict(test_render.SH3, node=node))
-        ask = self.serve(b.files["kn-nginx/nginx.conf"][0], reply="$request_uri")
-        status, _, path = ask("play.sh3.home", "/worlds/./new%20game?room=one&players=2")
-        self.assertEqual((status, path), (200, b"/play/worlds/new%20game?room=one&players=2"))
+        for name in ("", "play.example.org"):       # its own name is for the VPN; one of the person's own, on a public proxy, is for everybody
+            node = {"modules": ["vpn-client", "reverse-proxy", "control"], "reverse-proxy": dict(test_render.TLS, public=bool(name), via="127.0.0.1"),
+                    "control": {"play_page": True, "play_hostname": name}}
+            _, b = self.stack_of(dict(test_render.SH3, node=node))
+            ask = self.serve(b.files["kn-nginx/nginx.conf"][0], reply="$request_uri")
+            for source, visitor, status in ((("127.0.0.1", "10.8.0.7", 200), ("127.0.0.1", "203.0.113.8", 200)) if name else
+                                            (("127.0.0.1", "", 200), ("127.0.0.2", "", 403))):      # (127.0.0.2: nobody of this network)
+                with self.subTest(name=name, source=source, visitor=visitor):
+                    got, _, path = ask(name or "play.sh3.home", "/worlds/./new%20game?room=one&players=2", source, visitor)
+                    self.assertEqual(got, status)
+                    if got == 200:
+                        self.assertEqual(path, b"/play/worlds/new%20game?room=one&players=2")
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
     def test_nginx_checks_the_https_visitor_before_upgrade(self):
