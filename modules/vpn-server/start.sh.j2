@@ -49,11 +49,12 @@ state() {
 again=${1:-}
 if [ "$again" = again ] && grep -q '^open ' /run/kiwi-firewall 2>/dev/null; then exit 0; fi
 state starting '' || exit 1
-if command -v ip6tables >/dev/null 2>&1; then
-    for hook in INPUT FORWARD; do
-        ip6tables -w 5 -C "$hook" -i wg+ -j DROP 2>/dev/null || ip6tables -w 5 -I "$hook" 1 -i wg+ -j DROP || exit 1
-    done
-    ip6tables -w 5 -C FORWARD -o wg+ -j DROP 2>/dev/null || ip6tables -w 5 -I FORWARD 1 -o wg+ -j DROP || exit 1
+# The VPN carries IPv4 only: WireGuard takes no other address from a peer. These rules say it once more. A kernel without IPv6
+# refuses them, and the VPN starts all the same
+no_ipv6() { ip6tables -w 5 -C "$@" -j DROP 2>/dev/null || { hook=$1; shift; ip6tables -w 5 -I "$hook" 1 "$@" -j DROP 2>/dev/null; }; }
+if [ -e /proc/net/if_inet6 ] && command -v ip6tables >/dev/null 2>&1; then
+    { no_ipv6 INPUT -i wg+ && no_ipv6 FORWARD -i wg+ && no_ipv6 FORWARD -o wg+; } ||
+        echo "vpn-server: The kernel refused the IPv6 rules. WireGuard itself takes no IPv6 from the VPN." >&2
 fi
 
 # ---- rules, and a load of them ------------------------------------------------------------------------------------------------

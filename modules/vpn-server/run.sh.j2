@@ -30,15 +30,13 @@ said() {        # SUM: wg0 has the wg0.conf with this SHA-256 now (the one looke
 peers() {       # load: wg0.conf without the peers that were cut off; cut: the keys of those (a next key goes with the first one); addresses: theirs
   awk -v list="$cut" -v want="$1" '
     function done_with() {
-        if (peer && (!key || (out && !ips && !first))) bad = 1
+        if (peer && !key) bad = 1
         if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key
         n = split(ips, ip, /[ ,]+/); for (i = 1; i <= n; i++) if (out) gave[ip[i]]; else has[ip[i]]
         text = ips = ""; out = 0 }
     BEGIN {
         while ((r = getline line < list) > 0) {
-            if (line == "") continue
-            if (line !~ /^[^ ]+ [^ ]+$/) bad = 1
-            gone[line] = 1
+            gone[line] = 1      # (a line that names no peer cuts nobody off, and the others count)
         }
         if (r < 0) bad = 1
     }

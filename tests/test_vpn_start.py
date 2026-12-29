@@ -71,7 +71,8 @@ class VpnStart(unittest.TestCase):
         for name in ("bin", "run", "kernel"):
             (d / name).mkdir()
         for name, text in self.files(**kw).items():
-            (d / name).write_text(text.replace("/etc/wireguard/", "./").replace("/run/", "run/").replace("/proc/1/fd/1", "./log"))
+            (d / name).write_text(text.replace("/etc/wireguard/", "./").replace("/run/", "run/").replace("/proc/1/fd/1", "./log")
+                                  .replace("/proc/net/if_inet6", "./if_inet6"))
         shutil.copy(d / "groups.rules", d / "groups.spare")
         for name in SYSTEM:
             (d / "bin" / name).write_text('#!/bin/sh\nexec %s "$@"\n' % shutil.which(name))        # (no links: a test that puts its own here must not write through one)
@@ -345,12 +346,33 @@ exec %s "$@"
 
     def test_ipv6_is_closed_before_wg0(self):
         d = self.folder(**self.FULL)
+        (d / "if_inet6").write_text("")
         tool = d / "bin/ip6tables"
         tool.write_text('#!/bin/sh\ncase "$*" in *" -C "*) exit 1 ;; esac\necho "v6 $*" >> calls\n')
         tool.chmod(0o755)
         for args in (["closed"], []):
             _, calls = self.start(d, *args)
             self.assertEqual([x for x in calls if x.startswith("v6")], ["v6 -w 5 -I " + x + " wg+ -j DROP" for x in ("INPUT 1 -i", "FORWARD 1 -i", "FORWARD 1 -o")])
+
+        # Refused, or a kernel without IPv6: the VPN starts all the same (nobody is locked out for what WireGuard refuses anyway)
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        for there in (True, False):
+            if not there:
+                (d / "if_inet6").unlink()
+            state, _ = self.start(d)
+            self.assertEqual(state.split()[0], "open")
+            self.assertEqual("refused the IPv6 rules" in self.said, there)
+
+    def test_a_damaged_line_in_the_cut_list_cuts_nobody_else_off(self):
+        """One line that names no peer kept the VPN down for everybody. The good lines count all the same."""
+        d = self.folder(**self.FULL)
+        (d / "wg0.conf").write_text("[Interface]\nPrivateKey=P=\n# peer (a)\n[Peer]\nPublicKey=K=\nAllowedIPs=10.8.3.7/32\n"
+                                    "# pc (b)\n[Peer]\nPublicKey=L=\n# other (c)\n[Peer]\nPublicKey=M=\nAllowedIPs=10.8.3.9/32\n")
+        (d / "cut-keys").write_text("garbage\na K=\nb L=\none two three\n")      # (b: a PC at home, its address is its node's now)
+        for args in (["closed"], []):
+            self.start(d, *args)
+            got = [self.verdict(self.rules(d), "KIWI_INPUT", self.packet(src, access.MASTER, "53")) for src in ("10.8.3.7", "10.8.3.9")]
+            self.assertEqual((got[0], got[1] in ("ACCEPT", None)), ("DROP", True), args)
 
     def test_no_state_is_published_from_a_failed_write(self):
         d = self.folder()
