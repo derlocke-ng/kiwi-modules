@@ -385,7 +385,12 @@ case "${1:-}" in
 {% else %}
         # Only remove the account we made for this page. Deleting its file alone leaves a working token.
         if [ -f "$tok" ] || [ -f "$tok.new" ]; then
-            k service-account delete kiwi-signup >/dev/null
+            # Kanidm keeps an account of a privileged group, and its command line ends well all the same: out of the group first,
+            # and the file only goes once the account is gone.
+            k group remove-members idm_people_admins kiwi-signup >/dev/null 2>&1 || true
+            k service-account delete kiwi-signup >/dev/null 2>&1 || true
+            k service-account list > "$work/services" 2>/dev/null && [ -s "$work/services" ] && ! grep -qx "name: kiwi-signup" "$work/services" ||
+                { echo "accounts: Kanidm did not delete the sign-up page's account" >&2; exit 1; }
             rm -f "$tok" "$tok.new"
         fi
 {% endif %}
