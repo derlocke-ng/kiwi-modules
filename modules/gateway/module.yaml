@@ -31,9 +31,11 @@ firewall:
 templates:
   compose: docker-compose.yml.j2
   gateway_script: gw.sh.j2
+  guard: kn-gateway-guard.service.j2
   systemd_service: kn-gateway.service.j2
 
 outputs:
+  guard: { kind: host_unit, name: kn-gateway-guard.service, when: pub_iface }
   gateway_script: { path: "kiwi/gw.sh", mode: 0755 }
   systemd_service: { kind: host_unit, name: kn-gateway.service }
 

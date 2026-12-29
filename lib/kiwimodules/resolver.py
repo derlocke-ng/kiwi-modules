@@ -361,9 +361,131 @@ def resolve_settings(role, host, modset=None):
     host.role_files = files
     host.module_files = module_files
     if role.stack:
+        _network_warnings(host)
         _app_warnings(host, role, ms, raw)
         _admin_pages(host, role, ms)
     return host.role_settings
+
+
+def _lan_rule(rule):
+    w = rule.split()
+    if not w or not modmod._ipv4(w[0], bits=True):
+        return False
+    if len(w) == 2:
+        return w[1] in ("all", "drop")
+    if len(w) != 4 or w[1] != "to" or not modmod._ipv4(w[2], bits=True):
+        return False
+    for part in w[3].split(","):
+        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
+            return False
+    return True
+
+
+def _network_warnings(host):
+    apps = host.module_settings
+
+    def warn(key, value, reason):
+        _warn(host, "%s: %s %r: %s" % (host.hostname, key, value, reason))
+
+    def port(key, value):
+        digits = str(value).lstrip("0")
+        if not (re.fullmatch("[0-9]{1,5}", digits) and int(digits) <= 65535):
+            warn(key, value, "use a port from 1 to 65535")
+
+    dns = apps.get("dns", {})
+    if dns.get("dhcp_enabled"):
+        for key in ("dhcp_start", "dhcp_end", "dhcp_router"):
+            if not modmod._address(dns[key], 4):
+                warn("dns." + key, dns[key], "DHCP needs an IPv4 address")
+    for name, address in dns.get("extra_records", {}).items():
+        if not modmod._host(name.rstrip(".")) or not (modmod._address(address, 4) or modmod._address(address, 6)):
+            warn("dns.extra_records", name + "=" + address, "use a host name and one IPv4 or IPv6 address")
+    if "netboot" in apps:
+        nb = apps["netboot"]
+        if dns.get("dhcp_enabled") and not nb["address"]:
+            _warn(host, "Set netboot.address to this machine's LAN address so Pi-hole can answer PXE requests.")
+        if bool(nb["tls_fullchain"]) != bool(nb["tls_privkey"]):
+            _warn(host, "Give netboot.tls_fullchain and netboot.tls_privkey together.")
+        for key in ("http_port", "https_port"):
+            port("netboot." + key, nb[key])
+        if nb["http_port"] == nb["https_port"]:
+            warn("netboot.http_port", nb["http_port"], "choose a different netboot.https_port")
+
+    server = apps.get("vpn-server", {})
+    phones = modmod._network(server.get("phones_subnet"))
+    links = server.get("federation")
+    for name, link in links.items() if isinstance(links, dict) else ():
+        seen = link.get("seen_as") if isinstance(link, dict) else None
+        alias = modmod._network(seen.get("mesh")) if isinstance(seen, dict) else None
+        if phones and alias and phones.overlaps(alias):
+            warn("vpn-server.federation.%s.seen_as.mesh" % name, seen["mesh"], "overlaps phones_subnet %s" % server["phones_subnet"])
+    for key, rings in (("tang.rings", apps.get("tang", {}).get("rings", {})), ("vpn-server.local_rings", server.get("local_rings", {}))):
+        for name, value in rings.items():
+            port(key + "." + name, value)
+    for value, dest in server.get("unlock_relay", {}).items():
+        port("vpn-server.unlock_relay", value)
+        port("vpn-server.unlock_relay." + value, dest.rsplit(":", 1)[-1])
+
+    if "vip" in apps:
+        vip = apps["vip"]
+        if not vip["password"]:
+            _warn(host, "vip.password is empty. The bundled image uses the shared fallback password kiwi.")
+        if not modmod._ipv4(vip["address"], bits=True):
+            warn("vip.address", vip["address"], "use an IPv4 address with an optional prefix")
+        router = vip["router_id"] or int(vip["address"].split("/")[0].split(".")[-1])
+        if not 1 <= router <= 255:
+            warn("vip.router_id", router, "use a VRRP router ID from 1 to 255")
+        if vip["interface"] and not re.fullmatch(r"[A-Za-z0-9_.-]{1,15}", vip["interface"]):
+            warn("vip.interface", vip["interface"], "check the LAN interface name")
+        for peer in vip["peers"]:
+            if not modmod._address(peer, 4):
+                warn("vip.peers", peer, "use a LAN IPv4 address")
+        for addr in vip["check_ping"]:
+            if not modmod._host(addr) and not modmod._address(addr, 6):
+                warn("vip.check_ping", addr, "use an address or host name")
+
+    if "fail2ban" in apps:
+        jail = apps["fail2ban"]
+        port("fail2ban.ssh_port", jail["ssh_port"])
+        for key in ("findtime", "bantime", "bantime_max"):
+            if key == "bantime" and jail[key] == "-1":
+                continue
+            duration = re.sub(r"\s+", "", jail[key])
+            if not re.fullmatch(r"(?:[0-9]+(?:s|sec|second|m|min|minute|h|hour|d|day|w|week|mo|month|y|year)s?)+|[0-9]+", duration, re.I):
+                warn("fail2ban." + key, jail[key], "check the duration, for example 10m or 1h")
+        for addr in jail["ignore"]:
+            if not modmod._network(addr) and not modmod._host(addr):
+                warn("fail2ban.ignore", addr, "use an address, network or host name")
+    for app, keys in (("turn", ("user_quota", "total_quota", "session_kbps", "total_mbps")), ("fail2ban", ("maxretry", "ratelimit"))):
+        for key in keys:
+            minimum = 1 if key == "maxretry" else 0
+            if app in apps and apps[app][key] < minimum:
+                warn(app + "." + key, apps[app][key], "use %d or more" % minimum)
+    for rule in apps.get("gateway", {}).get("lan_groups", []):
+        if not _lan_rule(rule):
+            warn("gateway.lan_groups", rule, "check the subnet, destination and ports")
+    if "cache" in apps and not apps["cache"]["registries"]:
+        _warn(host, "cache.registries is empty. There is no registry mirror to answer /v2/.")
+
+    keys = apps.get("onion", {}).get("keys")
+    for name, data in keys.items() if isinstance(keys, dict) else ():
+        if not isinstance(data, dict):
+            _warn(host, "Each onion.keys entry needs an address and keys.")
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", str(name)):
+            warn("onion.keys service name", name, "check the service name")
+        if not re.fullmatch(r"[a-z2-7]{56}\.onion", str(data.get("address", ""))):
+            warn("onion.keys address", data.get("address"), "check the v3 onion address")
+        for field in ("secret", "public"):
+            try:
+                if not base64.b64decode(data.get(field) or "", validate=True):
+                    raise ValueError
+            except (TypeError, ValueError):
+                _warn(host, "onion.keys for %s needs a base64 %s key." % (name, field))
+        clients = data.get("clients")
+        for client, key in clients.items() if isinstance(clients, dict) else ():
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", str(client)) or not re.fullmatch(r"[A-Za-z2-7]{52}", str(key)):
+                _warn(host, "Check the client name and base32 key in onion.keys for %s." % name)
 
 
 def _app_warnings(host, role, ms, raw):

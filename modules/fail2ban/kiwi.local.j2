@@ -8,9 +8,9 @@ bantime.maxtime = {{ bantime_max }}
 findtime = {{ findtime }}
 maxretry = {{ maxretry }}
 banaction = iptables-multiport
-# never: this machine, the mesh (with a second master its range for phones too), the docker network, {% if ignore_home and node_type != 'master' %}home networks (private
+# never: this machine, the mesh (with a second master its range for phones too), the docker network, {% if ignore_home and (node_type != 'master' or at_home) %}home networks (private
 # addresses on a machine at home: who is inside a home is a person of it), {% endif %}and what the fleet names
-ignoreip = 127.0.0.1/8 ::1 {{ (mesh_subnets or [mesh_subnet]) | join(' ') }} {{ docker_subnet }}{% if ignore_home and node_type != 'master' %} 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7{% endif %} {{ ignore | join(' ') }}
+ignoreip = 127.0.0.1/8 ::1 {{ (mesh_subnets or [mesh_subnet]) | join(' ') }} {{ docker_subnet }}{% if ignore_home and (node_type != 'master' or at_home) %} 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7{% endif %} {{ ignore | join(' ') }}
 
 [sshd]
 enabled  = true
@@ -79,8 +79,24 @@ maxretry = 40
 # where nginx says it refused one; generous, as a busy household behind one address opens many
 [kiwi-nginx-door]
 enabled  = true
-port     = http,https
+{% set tcp, udp = ['http', 'https'], [] %}
+{% for p in exposed.ports if not f2b_behind %}
+{% set _ = (udp if p.proto == 'udp' else tcp).append(p.port | string) %}
+{% endfor %}
+{% if runtime == 'docker' and node_type == 'master' and (public_names or exposed.names) %}
+{% set _ = tcp.extend(['10080', '10443']) %}
+{% endif %}
+port     = {{ tcp[:15] | join(',') }}
+{% if udp or tcp | length > 15 %}
+# iptables multiport takes up to 15 ports per rule.
+{% for proto, ports in [('tcp', tcp), ('udp', udp)] %}
+{% for batch in ports | batch(15) %}
+{{ 'action   = ' if proto == 'tcp' and loop.first else '           ' }}iptables-multiport[name=door-{{ proto }}-{{ loop.index }}, actname=door-{{ proto }}-{{ loop.index }}, chain=FORWARD, protocol={{ proto }}, port="{{ batch | join(',') }}"]
+{% endfor %}
+{% endfor %}
+{% else %}
 {{ ban }}
+{% endif %}
 filter   = nginx-limit-req
 failregex = ^\s*\[[a-z]+\] \d+#\d+: \*\d+ limiting connections by zone "kiwi_door", client: <HOST>,
 logpath  = /var/log/nginx/error.log

@@ -1,0 +1,17 @@
+[Unit]
+Description=Keep LAN traffic on the VPN during boot
+DefaultDependencies=no
+After=firewalld.service
+Wants=network-pre.target
+Before=network-pre.target kn-gateway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment={{ ('LAN=' ~ pub_iface) | replace('%', '%%') | tojson }}
+Environment="STACK={{ docker_subnet }}"
+ExecStart=/bin/bash -c 'iptables -C FORWARD -i "$$LAN" -o "$$LAN" -j DROP || iptables -I FORWARD -i "$$LAN" -o "$$LAN" -j DROP'
+ExecStart=/bin/bash -c 'set -- FORWARD -i "$$LAN" -d "$$STACK" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP; iptables -C "$$@" || iptables -I "$$@"'
+
+[Install]
+WantedBy=multi-user.target

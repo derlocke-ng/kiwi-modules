@@ -26,3 +26,6 @@ WantedBy=multi-user.target
 # an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
 [X-Kiwi]
 Needed=yes
+# A reload would discard other runtime rules.
+Gone=f=/var/lib/kiwi-gateway/policy; if [ -f "$f" ]; then firewall-cmd -q --policy=kiwi-lan-gateway --remove-egress-zone=ANY; firewall-cmd -q --permanent --delete-policy=kiwi-lan-gateway && rm -f "$f"; fi
+Gone=for r in --permanent ''; do f=/var/lib/kiwi-gateway/site${r}; if [ -f "$f" ]; then firewall-cmd -q $r --zone=trusted --remove-interface=kiwi-mesh-site && rm -f "$f"; fi; done

@@ -7,7 +7,8 @@ rt={{ runtime }}
 was=$(cat /run/kiwi-fail2ban-own 2>/dev/null)
 {% if has_vpn_server %}
 machines=" {{ mesh_ips | join(' ') }} "
-now=$($rt exec {{ container_prefix }}-vpn-server wg show wg0 dump 2>/dev/null | awk 'NR > 1 { split($4, a, "/"); e = $3; sub(/:[0-9]+$/, "", e); gsub(/\[|\]/, "", e); print a[1], e }' |
+dump=$($rt exec {{ container_prefix }}-vpn-server wg show wg0 dump 2>/dev/null) || exit 1
+now=$(printf '%s\n' "$dump" | awk 'NR > 1 { split($4, a, "/"); e = $3; sub(/:[0-9]+$/, "", e); gsub(/\[|\]/, "", e); print a[1], e }' |
       while read -r mesh ip; do case "$machines" in *" $mesh "*) [ "$ip" != "(none)" ] && echo "$ip" ;; esac; done | sort -u | tr '\n' ' ')
 # the nodes it hands visitors on to ask for the list too (port 80, from the mesh only)
 list={{ docker_dir }}/{{ container_prefix }}-nginx/own/list
@@ -17,20 +18,28 @@ fi
 {% else %}
 # Each master sees the homes connected to it. Ask over the mesh, or from the VPN client where it has the tunnel.
 ask() {
+    failed=0
 {% for ip in module_config['reverse-proxy'].via | as_list | unique %}
 {% if has_vpn_client and not has_mesh %}
-    $rt exec {{ container_prefix }}-vpn-client wget -q -T 10 -O - http://{{ ip }}/.well-known/kiwi-own
+    $rt exec {{ container_prefix }}-vpn-client wget -q -T 10 -O - http://{{ ip }}/.well-known/kiwi-own || failed=1
 {% else %}
-    curl -fsS --noproxy '*' -m 10 http://{{ ip }}/.well-known/kiwi-own
+    curl -fsS --noproxy '*' -m 10 http://{{ ip }}/.well-known/kiwi-own || failed=1
 {% endif %}
     echo
 {% endfor %}
+    return "$failed"
 }
-now=$(ask 2>/dev/null | tr -s ' \t\r' '\n' | grep -E '^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^[0-9a-f:]*::[0-9a-f:.]*$' | awk '!seen[$0]++' | tr '\n' ' ')
+# If one master is down, keep its addresses too.
+partial=''
+reply=$(ask 2>/dev/null) || partial=1
+now=$(printf '%s\n' "$reply" | tr -s ' \t\r' '\n' | grep -E '^([0-9]{1,3}[.]){3}[0-9]{1,3}$|^([0-9a-f]{1,4}:){7}[0-9a-f]{1,4}$|^[0-9a-f:]*::[0-9a-f:.]*$' | awk '!seen[$0]++' | tr '\n' ' ')
 # no addresses from the master: those it told last stay, and are told to a fail2ban that started anew. The log says it
 # once, and once when they are there again
 said=/run/kiwi-fail2ban-own.none
 if [ -n "$now" ]; then
+    if [ -n "$partial" ]; then
+        for ip in ${was%@*}; do case " $now " in *" $ip "*) ;; *) now="$now$ip " ;; esac; done
+    fi
     [ ! -e "$said" ] || { rm -f "$said"; echo "fail2ban: the master names the network's own public addresses again"; }
 else
     now=${was%@*}
@@ -40,7 +49,18 @@ else
 fi
 {% endif %}
 # a restarted fail2ban forgets what it was told: its start time is part of what is remembered
-now="$now@$($rt inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ container_prefix }}-fail2ban 2>/dev/null)"
+started=$($rt inspect -f '{% raw %}{{.State.StartedAt}}{% endraw %}' {{ container_prefix }}-fail2ban 2>/dev/null) || exit 1
+# Only expire addresses we added to this running server. Keep explicit exceptions.
+old=''
+keep={{ (ignore | join(' ')) | shquote }}
+if [ -n "$now" ] && [ -n "$started" ] && [ "${was#*@}" = "$started" ]; then
+    for ip in ${was%@*}; do
+        case " $now $keep ::1 " in *" $ip "*|*" $ip/32 "*|*" $ip/128 "*) ;; *) old="$old $ip" ;; esac
+    done
+elif [ -z "$now" ]; then
+    now=${was%@*}
+fi
+now="$now@$started"
 [ "$now" = "$was" ] && exit 0
 # one call into the container: every jail, every address, never banned and let out
 printf '%s\n' "${now%@*}" | $rt exec -i {{ container_prefix }}-fail2ban sh -c '
@@ -49,7 +69,10 @@ printf '%s\n' "${now%@*}" | $rt exec -i {{ container_prefix }}-fail2ban sh -c '
     [ -n "$jails" ] || exit 1               # (it starts and has none yet: told in a minute, not remembered as told)
     for j in $jails; do
         for ip in $ips; do
-            fail2ban-client set "$j" addignoreip "$ip" >/dev/null 2>&1
+            fail2ban-client set "$j" addignoreip "$ip" >/dev/null 2>&1 || exit 1
             fail2ban-client set "$j" unbanip "$ip" >/dev/null 2>&1
         done
-    done' && printf '%s' "$now" > /run/kiwi-fail2ban-own
+        for ip in $1; do
+            fail2ban-client set "$j" delignoreip "$ip" >/dev/null 2>&1 || exit 1
+        done
+    done' sh "$old" && printf '%s' "$now" > /run/kiwi-fail2ban-own

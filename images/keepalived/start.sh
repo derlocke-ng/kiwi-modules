@@ -28,7 +28,7 @@ track=""
 if [ "${VIP_CHECK_DNS:-0}" = 1 ]; then
     checks="$checks
 vrrp_script dns {
-    script \"/usr/bin/dig +time=1 +tries=2 +short @127.0.0.1 localhost A\"
+    script \"/usr/bin/dig +time=1 +tries=2 +short @${VIP_DNS_TARGET:-127.0.0.1} localhost A\"
     interval 3
     fall 2
     rise 2

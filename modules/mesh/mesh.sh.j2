@@ -891,7 +891,12 @@ N
     trap 'names_back; site_down || true; rm -f "$q"; rm -rf "${looks:?}"' EXIT; trap 'exit 0' TERM INT
     tick=0; can=''; pcs_count=1
     while :; do
-        began=${EPOCHREALTIME/[.,]/}
+        if [[ -v EPOCHREALTIME ]]; then
+            began=${EPOCHREALTIME/[.,]/}
+        else
+            began=$(date +%s%6N)   # Bash 4.4
+            EPOCHSECONDS=$(( began / 1000000 ))
+        fi
         if [ -z "$own" ]; then own=$(address) || own=''; fi
         if (( tick % every == 0 )); then
             if able; then can=1; else can=''; fi; key_now=$(own_key | sha256sum)
@@ -986,6 +991,13 @@ N
                 fi
             done
         fi
+{% if not config_b_present %}
+        # Retire the old link only once the remaining master answers.
+        if [ -n "$netd" ] && [ -e "$sys/kiwi-mesh-b" ] && [ ! -e "$dir/b.conf" ] && [ -s "$dir/a.conf" ] &&
+            [[ -n ${MASTER[a]} && $pinged = *" ${MASTER[a]} "* ]] && command -v ping >/dev/null; then
+            ip link delete kiwi-mesh-b 2>/dev/null || true
+        fi
+{% endif %}
         says
         if (( tick % every == 0 )); then
             for name in "${!n_line[@]}"; do          # (a route the gateway's own script flushed)
@@ -1017,21 +1029,28 @@ N
         fi
         tick=$(( tick + 1 ))
         # (the rest of this second: a look takes as long as its slowest answer)
-        spent=$(( ${EPOCHREALTIME/[.,]/} - began ))
+        if [[ -v EPOCHREALTIME ]]; then spent=$(( ${EPOCHREALTIME/[.,]/} - began ))
+        else spent=$(( $(date +%s%6N) - began )); fi
         if (( spent < 1000000 )); then sleep "0.$(printf '%06d' $(( 1000000 - spent )))"; fi
     done
 fi
 changed=0
 put() {     # FILE MODE GROUP: the text on stdin, written only when it is another
-    local tmp; tmp=$(mktemp)
-    cat > "$tmp"
+    local tmp
+    tmp=$(mktemp "$1.XXXXXX")
+    install -m "$2" -o root -g "$3" /dev/stdin "$tmp" || { rm -f "$tmp"; return 1; }
     if [ -f "$1" ] && [ "$(<"$tmp")" = "$(<"$1")" ]; then rm -f "$tmp"; return 0; fi
-    install -m "$2" -o root -g "$3" "$tmp" "$1"; rm -f "$tmp"; changed=1
+    sync "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
+    changed=1
 }
 own=$(address) || own=''
 one() {     # LETTER
     local c=$dir/$1.conf ifc=kiwi-mesh-$1 key psk pub ep addr mtu allowed=$subnet routes
-    [ -s "$c" ] && [ -n "$subnet" ] || { rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"; return 0; }
+    if [ ! -s "$c" ] || [ -z "$subnet" ]; then
+        if [ -e "$net/50-$ifc.netdev" ] || [ -e "$net/50-$ifc.network" ]; then changed=1; fi
+        rm -f "$net/50-$ifc.netdev" "$net/50-$ifc.network" "$net/$ifc.key" "$net/$ifc.psk"
+        return 0
+    fi
     key=$(field Interface PrivateKey "$c"); addr=$(field Interface Address "$c"); addr=${addr%%/*}; addr=${addr%%,*}
     pub=$(field Peer PublicKey "$c"); psk=$(field Peer PresharedKey "$c"); ep=$(field Peer Endpoint "$c")
     # (without wireguard-tools nobody here could connect it: systemd-networkd does, to what the config says)
@@ -1080,9 +1099,7 @@ $named
 AllowedIPs=$allowed{{ ',0.0.0.0/0' if gateway else '' }}
 PersistentKeepalive=25
 N
-    # systemd-networkd keeps the key and the peer an interface was made with: with others it is made anew
-    if [ "$changed" = 1 ] && [ -e "${KIWI_MESH_SYS:-/sys/class/net}/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
-    [ "$changed" = 0 ] || was=1
+    local remake=$changed
     changed=0
     put "$net/50-$ifc.network" 0644 root <<N
 [Match]
@@ -1093,9 +1110,11 @@ MTUBytes=$mtu
 Address=$own/32
 $routes
 N
-    # (systemd-networkd takes away what the file no longer names, an address or a route: by hand the interface is made anew)
-    if [ "$changed" = 1 ] && [ -z "$netd" ] && [ -e "$sys/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
-    [ "$was" = 0 ] || changed=1
+    # Finish both files before replacing a link. networkd can change routes in place.
+    if [ "$remake" = 1 ] || { [ "$changed" = 1 ] && [ -z "$netd" ]; }; then
+        if [ -e "$sys/$ifc" ]; then ip link delete "$ifc" 2>/dev/null || true; fi
+    fi
+    if [ "$was" = 1 ] || [ "$remake" = 1 ]; then changed=1; fi
 }
 # (the ports it opens on the VPN first: kn-vpn-ports.service has them loaded, unless somebody took them away)
 ports=${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}

@@ -354,6 +354,7 @@ def _jinja():
     # A small image without bash or Python: Linux lists listening sockets with the port in hex and state 0A.
     env.filters["listening"] = lambda port: "grep -qsE '^[[:space:]]*[0-9]+: [[:xdigit:]]+:%04X [^ ]+ 0A ' /proc/net/tcp /proc/net/tcp6" % int(port)
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
+    env.filters["shdouble"] = lambda value: re.sub(r'["$`\\]', lambda m: "\\" + m[0], str(value))
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["bad_brackets"] = _bad_brackets
@@ -818,6 +819,7 @@ class StackSpec:
         # this machine's own parts that have a standby: they run only while it holds a permission for
         # them (kiwi-server's kiwi-lease), so nothing starts them but that: not an apply, not a boot
         self.leased = tuple(m for m in (leased or ()) if m in self.modules)
+        self.warnings = []
         self.at_home = bool(at_home)            # a master at home: its own connection is the home line
         self.docker_dir = docker_dir.rstrip("/")
         self.docker_subnet = docker_subnet or DEFAULT_SUBNET[node_type]
@@ -1064,7 +1066,7 @@ class Renderer:
             "runtime": spec.runtime,
             # the mesh is behind the WireGuard server on a master, behind the VPN client on a node;
             # a machine off the mesh (vpn: false) has none, even with a commercial VPN as its exit
-            "mesh_via": "" if "vpn-client" in spec.without else
+            "mesh_via": "" if "vpn-client" in spec.without or "mesh" in ordered else
                         ips.get("vpn-server" if spec.node_type == "master" else "vpn-client", ""),
         }
         for n in ordered:
@@ -1270,7 +1272,7 @@ class Renderer:
                 if svc in services:
                     raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
                 services[svc], owners[svc] = body, name
-                if name in ready:               # made, not started: `up` leaves a service of a profile alone
+                if name in ready or READY in ((body or {}).get("profiles") or []):
                     body = services[svc] = dict(body or {}, profiles=[READY])
                     bundle.ready_services.append(svc)
                     module_services.setdefault(name, []).append(svc)
@@ -1296,7 +1298,7 @@ class Renderer:
             for net, body in (nets.get("networks") or {}).items():
                 networks.setdefault(net, body)
         bundle.module_services = module_services
-        on_stub = self.check_ports(services)
+        on_stub = self.check_ports(services, self.host_ports(spec, ordered, base, services, owners), spec.warnings)
         bundle.no_resolved_stub = any(svc not in bundle.ready_services and self.ms.get(owners[svc]).host.get("disable_resolved_stub")
                                       for svc in on_stub)
         self.check_listen_ports(spec, ordered, base, services, module_services)
@@ -1331,6 +1333,9 @@ class Renderer:
                     out.add(str(cfg[s.key]))
                 if s.generate_each and not s.generate_hash_of:
                     out.update(str(v) for v in (cfg.get(s.key) or {}).values() if v)
+            if name == "vpn-client":
+                env = cfg.get("extra_env") or {}
+                out.update(str(env[k]) for k in ("OPENVPN_USER", "OPENVPN_PASSWORD") if env.get(k))
             if name == "games":
                 # A password can be given with the server, or directly in the game's environment.
                 for server in (cfg.get("servers") or {}).values():
@@ -1414,6 +1419,19 @@ class Renderer:
                     ask = "/usr/local/bin/kiwi-stack mounted " + " ".join(shlex.quote(b) for b in binds)
                     body["x-kiwi-check"] = " && ".join(x for x in (body.get("x-kiwi-check"), ask) if x)
 
+    def host_ports(self, spec, ordered, base, services, owners):
+        """Host network services bind directly. Their ports are absent from Compose ports."""
+        for svc, body in services.items():
+            name = owners[svc]
+            if name not in ("turn", "netboot", "dhcp-relay") or body.get("network_mode") != "host":
+                continue
+            ctx = self.module_context(spec, ordered, base, name)
+            for raw in self.ms.get(name).open_ports:
+                entry = self.expand(raw, ctx, "modules/%s/module.yaml network.open_ports" % name)
+                if name == "netboot" and entry in ("67/udp", "4011/udp") and body["environment"].get("NETBOOT_DHCP") == "pihole":
+                    continue
+                yield svc, entry
+
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:
         service:X) share its port space: two modules declaring the same
@@ -1449,6 +1467,16 @@ class Renderer:
                         raise KiwiError("%s: %s and %s both listen on %s/%s inside %s's network namespace — "
                                         "give one another port" % (spec.hostname, other, name, port, proto or "tcp", ns))
                     names.append(name)
+        # A master's Tang rings each listen in the VPN server's namespace.
+        if "tang" in ordered and spec.node_type == "master":
+            ctx = self.module_context(spec, ordered, base, "tang")
+            ns = base["container_prefix"] + "-vpn-server"
+            for ring, port in ctx["rings"].items():
+                names = seen.setdefault((ns, str(port).lstrip("0"), "tcp"), [])
+                name = "tang.rings." + ring
+                for other in names:
+                    spec.warnings.append("%s and %s both listen on %s/tcp inside %s." % (other, name, port, ns))
+                names.append(name)
 
     def add_host_names(self, spec, base, services):
         """Inside the containers the host's own service names must reach the
@@ -1479,7 +1507,7 @@ class Renderer:
                 body["dns"] = list(servers)      # one that answers every name last (Quad9 left some out)
 
     @staticmethod
-    def check_ports(services):
+    def check_ports(services, host_ports=(), warnings=None):
         """Two services publishing the same host port fail at the second
         `up`, not at render — so it is an error here, naming both. Return
         the services that publish on systemd-resolved's loopback addresses."""
@@ -1504,6 +1532,17 @@ class Renderer:
                         raise KiwiError("host port %s/%s is published by both %s and %s — change one "
                                         "(the modules' *_port / *_bind settings)" % (host_port, proto, other, svc))
                 seen.append((proto, lo, hi, bind, svc))
+        # A host daemon may bind a different address, so an overlap is only a warning.
+        for svc, entry in host_ports:
+            port, _, proto = entry.partition("/")
+            try:
+                lo, hi = _port_range(port)
+            except KiwiError:
+                continue    # a setting outside the port range has its own warning
+            for other_proto, start, end, bind, other in seen:
+                if warnings is not None and svc != other and proto == other_proto and start <= hi and lo <= end:
+                    warnings.append("Host port %s/%s may be used by both %s and %s." % (max(start, lo), proto, other, svc))
+            seen.append((proto, lo, hi, "", svc))
         return on_stub
 
     # ---- nginx aggregation ---------------------------------------------------------

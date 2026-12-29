@@ -478,6 +478,15 @@ class TestNetbootServer(unittest.TestCase):
                     return e.code, e.read()
         return httpd.base, https, get
 
+    def test_https_accepts_another_installer_during_a_handshake(self):
+        import ssl
+        _, https, _ = self.serve()
+        dest = ("127.0.0.1", int(https.rsplit(":", 1)[1]))
+        ctx = ssl.create_default_context(cafile=self.cert)
+        with socket.create_connection(dest, timeout=3), socket.create_connection(dest, timeout=3) as client:
+            with ctx.wrap_socket(client, server_hostname=dest[0]) as ready:
+                self.assertIsNotNone(ready.version())
+
     def test_its_own_files_go_once_also_when_asked_for_at_the_same_time(self):
         """Seen in a review: Debian's preseed fetched five times while its other file had not gone, and four GETs
         of live.ign at the same time all answered. Each own file is taken before it is sent: one request gets it."""

@@ -462,7 +462,7 @@ class AccessRules(unittest.TestCase):
                           mesh_subnets=[MESH, "10.9.0.0/16"])
         self.assertEqual(lines(two, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
             f"{source} -d {MASTER} -j RETURN", f"{source} -d {MASTER.replace('10.8.', '10.9.', 1)} -j RETURN", f"{source} -j DROP")])
-        self.assertEqual(lines(two, 'iptables -I FORWARD -i "$PUB_IFACE" -d')[1:3], [
+        self.assertEqual([x for x in lines(two, 'iptables -I FORWARD') if x.endswith('-j KIWI_GW_LAN')][:2], [
             'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
             'iptables -I FORWARD -i "$PUB_IFACE" -d 10.9.0.0/16 -j KIWI_GW_LAN'])
         default = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[])
@@ -482,13 +482,14 @@ class AccessRules(unittest.TestCase):
                          "iptables -F KIWI_GW_LAN", "iptables -X KIWI_GW_LAN",
                          'iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
+                         'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
                          'iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN',
                          'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
                          'iptables -I FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW '
                          '-m conntrack ! --ctstate DNAT -j DROP')
             self.assertEqual(lines(gw, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
-                f"{source} -d {NODE} -p tcp --dport 443 -j RETURN", f"{source} -d {NODE} -p udp --dport 53 -j RETURN",
+                f"{source} -m conntrack --ctorigdst {NODE} -p tcp --dport 443 -j RETURN",
+                f"{source} -m conntrack --ctorigdst {NODE} -p udp --dport 53 -j RETURN",
                 f"{source} -d {MASTER} -j RETURN", f"{source} -j DROP", "192.168.4.0/24 -j RETURN")])
             if via == "vpn-client":
                 self.ordered(gw, "iptables -t nat -N KIWI_GW_NAT", '-A KIWI_GW_NAT -s "$DOCKER_SUBNET" -j RETURN',
@@ -504,7 +505,7 @@ class AccessRules(unittest.TestCase):
                 if " -I " in cmd and "KIWI_GW_LAN" not in cmd:
                     self.assertIn(cmd.replace(" -I ", " -D "), cleanup)
             self.ordered(cleanup, "-t nat -F KIWI_GW_NAT", "-t nat -X KIWI_GW_NAT")
-            remove = cleanup.split("endpoints_del")[1].split("ip route flush")[0]
+            remove = cleanup.replace("endpoints_del", ":").split("ip route flush")[0]
             self.kernel("bash -ec " + shlex.quote("\n".join(variables + commands) + """
 iptables -S FORWARD 3 | grep -q KIWI_GW_LAN
 iptables -S KIWI_GW_LAN 4 | grep -q DROP

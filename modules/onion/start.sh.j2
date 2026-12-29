@@ -9,16 +9,16 @@ mkdir -p "$D"
 # a service that is no longer one leaves with its key
 for old in "$D"/*; do
     [ -d "$old" ] || continue
-    case " {% for name in keys %}{{ name }} {% endfor %}" in *" $(basename "$old") "*) ;; *) rm -rf "$old" ;; esac
+    case " {% for name in keys %}{{ name | shdouble }} {% endfor %}" in *" $(basename "$old") "*) ;; *) rm -rf "$old" ;; esac
 done
 {% for name, k in keys.items() %}
-mkdir -p "$D/{{ name }}/authorized_clients"
-printf '%s' '{{ k.secret }}' | base64 -d > "$D/{{ name }}/hs_ed25519_secret_key"
-printf '%s' '{{ k.public }}' | base64 -d > "$D/{{ name }}/hs_ed25519_public_key"
-printf '%s\n' '{{ k.address }}' > "$D/{{ name }}/hostname"
-rm -f "$D/{{ name }}"/authorized_clients/*.auth
+mkdir -p "$D/{{ name | shdouble }}/authorized_clients"
+printf '%s' {{ k.secret | shquote }} | base64 -d > "$D/{{ name | shdouble }}/hs_ed25519_secret_key"
+printf '%s' {{ k.public | shquote }} | base64 -d > "$D/{{ name | shdouble }}/hs_ed25519_public_key"
+printf '%s\n' {{ k.address | shquote }} > "$D/{{ name | shdouble }}/hostname"
+rm -f "$D/{{ name | shdouble }}"/authorized_clients/*.auth
 {% for client, key in (k.clients or {}).items() %}
-printf '%s\n' 'descriptor:x25519:{{ key }}' > "$D/{{ name }}/authorized_clients/{{ client }}.auth"
+printf '%s\n' {{ ('descriptor:x25519:' ~ key) | shquote }} > "$D/{{ name | shdouble }}/authorized_clients/{{ client | shdouble }}.auth"
 {% endfor %}
 {% endfor %}
 chown -R tor:tor /var/lib/tor
@@ -33,7 +33,7 @@ trap 'kill "$tor" 2>/dev/null; wait "$tor"; exit 0' TERM INT
 # Tor itself (the first two minutes after a start); three rounds in a row with one that answers
 # nothing, and Tor ends: the container starts anew.
 # What it found is written down for the status pages (kiwi-check: name, address, answer, when).
-ADDRESSES="{% for name, k in keys.items() if not k.clients %}{{ name }}={{ k.address }} {% endfor %}"
+ADDRESSES="{% for name, k in keys.items() if not k.clients %}{{ name | shdouble }}={{ k.address | shdouble }} {% endfor %}"
 CHECK=${KIWI_CHECK:-/var/lib/tor/kiwi-check}
 (
     [ -n "${ADDRESSES% }" ] || exit 0
