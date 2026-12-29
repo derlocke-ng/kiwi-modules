@@ -191,7 +191,6 @@ class SeveralGroups(unittest.TestCase):
 
     def test_device_and_block_settings_are_checked_before_render(self):
         for settings, reason in [
-                (dict(member_of={"a": []}), "device_ips"),
                 (dict(device_ips=["bad"]), "mapping"),
                 (dict(device_ips={"a": NODE + "/32"}), "device_ips"),
                 (dict(member_of={"a": [], "b": []}, device_ips={"a": NODE, "b": NODE}), "device_ips"),
@@ -199,12 +198,17 @@ class SeveralGroups(unittest.TestCase):
                 (dict(no_group_subnet="bad"), "no_group_subnet"),
                 (dict(groups={"a": group(3)}, no_group_subnet="10.8.3.0/25"), "no_group_subnet"),
                 (dict(groups={"a": group(3, block=["box:022"])}), "block"),
-                (dict(groups={"a": group(3, block=["gate:53"])}), "DNS"),
-                (dict(groups={"a": group(3, block=["typo:22"])}), "typo")]:
+                (dict(groups={"a": group(3, block=["gate:53"])}), "DNS")]:
             spec = modules.StackSpec("master", "gate.home", ["vpn-server"], domain="home", dns_records=RECORDS,
                                      module_config={"vpn-server": settings})
             with self.subTest(settings=settings), self.assertRaisesRegex(modules.KiwiError, reason):
                 AccessRules.renderer.vpn_open(spec)
+
+    def test_a_removed_machine_and_a_device_without_an_address_stop_no_apply(self):
+        """kiwi-server checks a member before it knows its address, and a machine can go while a group still blocks it."""
+        chain, _ = self.render(groups={"a": group(3, block=["gone", "gone:22", "gone.home", "box:22"])}, member_of={"late": ["a"]}, device_ips={})
+        self.assertFalse(chain.lets("10.8.3.1", NODE, 22))
+        self.assertTrue(chain.lets("10.8.3.1", NODE, 23))
 
     def test_a_port_block_covers_both_protocols_here_and_on_a_node(self):
         groups = dict(full=group(3), careful=group(4, reach=[], block=["box:19132", "gate:19132"]))

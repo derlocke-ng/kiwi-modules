@@ -256,18 +256,13 @@ def _vpn_names(records, domain):
     return lookup
 
 
-def _bad_block(groups, records, domain, hostname, server_ip, links):
-    """Unlike a missing grant, a misspelled refusal could give access."""
+def _bad_block(groups, records, domain, hostname, server_ip):
+    """A block that the VPN server cannot keep. A name that is unknown here is none: the machine was removed, or is not set up yet."""
     lookup = _vpn_names(records, domain)
     for group in (groups or {}).values():
-        for target in group.get("block") or []:
-            if target in ("all", "nodes", "apps", "admin", "internet", "peers") or target in (links or {}) or _ipv4(target):
-                continue
-            host, _, port = target.partition(":")
-            ip = server_ip if host in (hostname, hostname.split(".")[0]) else lookup(host, port)[0]
-            if not ip:
-                return "The VPN group block names an unknown destination %s." % target
-            if ip == server_ip and port == "53":
+        for target in (group or {}).get("block") or []:
+            host, _, port = str(target).partition(":")
+            if port == "53" and (host in (hostname, hostname.split(".")[0], server_ip) or lookup(host, port)[0] == server_ip):
                 return "Remove %s from block because the VPN server always provides DNS." % target
     return ""
 
@@ -313,12 +308,14 @@ def vpn_merged(groups, names):
 
 
 def _vpn_device_error(members, addresses, groups):
+    """(One without an address is no error: kiwi-server leaves out who has the access of the address's range anyway, and stops by itself
+    when it cannot read one.)"""
     seen = set()
     for name in members or {}:
         if "device." + name in (groups or {}):
             return "The group name device.%s is already used by member_of." % name
         address = (addresses or {}).get(name)
-        if not address or address in seen:
+        if address and address in seen:
             return "Give %s its own IPv4 address in device_ips." % name
         seen.add(address)
     return ""
@@ -335,7 +332,8 @@ def vpn_devices(groups, member_of=None, addresses=None, links=None, closed="", i
     error = _vpn_device_error(member_of, addresses, groups)
     if error:
         raise KiwiError(error)
-    out = {"device." + name: dict(vpn_merged(groups, member_of[name]), subnet=addresses[name] + "/32") for name in sorted(member_of or {})}
+    out = {"device." + name: dict(vpn_merged(groups, member_of[name] or []), subnet=addresses[name] + "/32")
+           for name in sorted(member_of or {}) if (addresses or {}).get(name)}
     ranges = dict(groups)
     if closed:
         ranges["-none-"] = {"subnet": closed, "reach": [], "peers": False, "internet": False}
