@@ -226,6 +226,17 @@ class SeveralGroups(unittest.TestCase):
                 self.assertFalse(chain.lets("10.8.3.1", "10.8.0.10", 22))
                 self.assertEqual(chain.lets("10.8.3.1", "10.5.0.1", 22), net == "10.0.0.0/8")
 
+    def test_a_blocked_internet_wins_over_an_address_of_another_group(self):
+        for reach in ("1.1.1.1", "1.1.1.0/24", "0.0.0.0/0"):
+            for block in (["internet"], ["internet", "peers"]):
+                with self.subTest(reach=reach, block=block):
+                    groups = dict(ext=group(3, reach=[reach, "192.168.9.0/24"], internet=False), no=group(4, reach=[], block=block))
+                    chain, _ = self.render(groups=groups, member_of={"d": list(groups)}, device_ips={"d": "10.8.3.5"})
+                    self.assertTrue(chain.lets("10.8.3.6", "1.1.1.1", 443))
+                    self.assertFalse(chain.lets("10.8.3.5", "1.1.1.1", 443))
+                    self.assertTrue(chain.lets("10.8.3.5", "192.168.9.7", 443))      # (a LAN behind a machine is not the Internet)
+                    self.assertEqual(chain.lets("10.8.3.5", "10.8.0.10", 22), "peers" not in block)
+
     def test_a_translated_link_does_not_take_local_peers(self):
         for mesh in (MESH, "10.8.0.0/15"):
             with self.subTest(mesh=mesh):

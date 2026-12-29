@@ -652,6 +652,8 @@ exec %s "$@"
                 else:
                     got = have.get(word, "").startswith(value[:-1]) if value.endswith("+") else have.get(word) == value
                 fits, wanted = fits and got == wanted, True
+            if fits and value == "RETURN":
+                return None
             if fits:
                 said = "DROP" if value == "REJECT" else value if value in ("ACCEPT", "DROP") else self.verdict(rules, value, packet)
                 if said:
@@ -691,6 +693,23 @@ exec %s "$@"
         self.assertIn("-s 10.8.6.1/32 -d 10.8.0.9 -p tcp --dport 22 -j DROP", (d / "seen").read_text())
         self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", access.NODE)), "DROP")
         self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", CONTROL, "443")), "ACCEPT")
+
+    def test_a_new_block_survives_a_damaged_rule_in_the_file_that_brings_it(self):
+        def config(*block):
+            return dict(groups=dict(GROUPS, ops=access.group(3, admin=True, block=list(block))), member_of={"a": ["ops"]}, device_ips={"a": "10.8.6.1"})
+        d = self.folder(**config("internet"))
+        there = self.folder(**config("internet", "box:22"))
+        new = {name: (there / name).read_text() for name in ("groups.rules", "groups.spare", "groups.minimum")}
+        text = new["groups.rules"]
+        line = next(x for x in text.splitlines() if x.startswith("-A KIWI_GROUPS_FWD -s 10.8.6.1/32 -d 10.8.0.9"))
+        for spare in (new["groups.spare"], ""):
+            for name, body in (("rules", text.replace(line + "\n", "", 1)), ("spare", spare), ("minimum", new["groups.minimum"])):
+                (d / ("next." + name)).write_text(body)
+            self.start(d, pause='[ "$1" = 1 ] || exit 1; for f in rules spare minimum; do cp next.$f groups.$f; done')
+            with self.subTest(spare=bool(spare)):
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", access.NODE)), "DROP")
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", self.packet("10.8.6.1", CONTROL, "443")), "ACCEPT")
+            d = self.folder(**config("internet"))
 
     def test_closed_retires_the_watch_before_it_can_retry(self):
         d = self.folder(**self.FULL)

@@ -172,13 +172,14 @@ whole_file() {
         { bad = 1 }
         END {
             for (net in want) if (!want[net] || !(net in sum)) bad = 1
-{# A complete file can still be from before the device override or block. Check only the sources built into this script. #}
+{# A complete file can still be from before the device override or block. Check only the sources built into this script. Not in a file
+   that comes while this runs: it is newer than the script, and an entry it no longer has was taken away on purpose. #}
 {% set full, least = policy.rules | vpn_sums, policy.minimum | vpn_sums %}
 {% for name, g in all_groups.items() %}
 {% if g.block or name == '-none-' or ('of' in g and g.admin) %}
             if (kind != "live" && sum["{{ g.subnet }}"] != (kind == "minimum" ? "{{ least[g.subnet] }}" : "{{ full[g.subnet] }}")) bad = 1
 {% elif 'of' in g %}
-            if (!want["{{ g.subnet }}"]) bad = 1
+            if (kind != "live" && !want["{{ g.subnet }}"]) bad = 1
 {% endif %}
 {% endfor %}
             exit bad || !end
@@ -225,11 +226,11 @@ read_groups() {
     fi
     if [ -n "$bad" ]; then
         backup=$(cat "$spare" 2>/dev/null) || backup=''
-        if printf '%s\n' "$backup" | whole_file; then
+        if printf '%s\n' "$backup" | whole_file "${shut:-$1}"; then
             if [ "$shut" = all ]; then groups=$backup               # (its names: every group stays closed until a good file is there)
             else
                 repaired=$(from_spare) || return 1
-                if printf '%s\n' "$repaired" | whole_file; then groups=$repaired; fi
+                if printf '%s\n' "$repaired" | whole_file "$1"; then groups=$repaired; fi
             fi
             bad=$(check_groups "$groups") || return 1
         fi
@@ -241,7 +242,7 @@ read_groups() {
         source=$(cat /etc/wireguard/groups.minimum 2>/dev/null) || source=''
         # A previous minimum can give back a right the new file took away.
         if [ -n "$groups" ] && [ "$(printf '%s\n' "$groups" | grep '^# minimum ')" != "$(printf '%s\n' "$source" | grep '^# minimum ')" ]; then source=''; fi
-        if ! printf '%s\n' "$source" | whole_file minimum || ! missing=$(check_groups "$source") || [ -n "$missing" ]; then
+        if ! printf '%s\n' "$source" | whole_file "${1:-minimum}" || ! missing=$(check_groups "$source") || [ -n "$missing" ]; then
             leave group:rights
             return 0
         fi
