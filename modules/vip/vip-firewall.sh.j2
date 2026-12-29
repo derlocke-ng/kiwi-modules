@@ -1,0 +1,39 @@
+#!/bin/bash
+# VRRP (IP protocol 112) from the other machine of the pair, in firewalld and ufw. Without it a machine hears the other one only
+# once it has sent something itself (then it passes as an answer): the standby took the address for a moment at each start.
+# From the pair's addresses only, never from anywhere: whoever sends VRRP can take the address.
+set -euo pipefail
+last=${KIWI_VIP_STATE:-/var/lib/kiwi-vip}
+{% set rule_name = 'VRRP' %}
+{% set rules_name = 'the rule for VRRP' %}
+
+{% include 'mesh/firewalld.sh.j2' %}
+{% include 'mesh/set-ports.sh.j2' %}
+# The other machine may still be at the address it had before: it was off, or this apply did not reach it. So that one stays
+# allowed until the next change. An apply that knows no address of it (kiwi-server fills them in) changes nothing.
+now="{{ peers | as_list | select('ipv4_address') | unique | sort | join(' ') }}" was='' before=''
+mkdir -p "$last"
+if [ -s "$last/peers" ]; then { read -r was && read -r before; } < "$last/peers" || true; fi
+[ -n "$now" ] || now=$was
+[ -n "$now" ] || exit 0
+if [ "$now" != "$was" ]; then
+    before=$was
+    printf '%s\n' "$now" "$before" > "$last/peers.new" && sync "$last/peers.new" && mv -f "$last/peers.new" "$last/peers"
+fi
+from=()
+for a in $now $before; do [[ " ${from[*]} " == *" $a "* ]] || from+=("$a"); done
+
+# ufw has no rule for VRRP before 0.36.2. A chain in front of its own: its rules never see these packets, and a reload of ufw
+# leaves the chain alone.
+if command -v ufw >/dev/null 2>&1; then
+    { printf '*filter\n:kiwi-vip - [0:0]\n'; printf -- '-A kiwi-vip -s %s -j ACCEPT\n' "${from[@]}"; echo COMMIT; } | iptables-restore -w 5 --noflush \
+        && { iptables -w 5 -C INPUT -p 112 -j kiwi-vip 2>/dev/null || iptables -w 5 -I INPUT -p 112 -j kiwi-vip; } \
+        || echo "ufw: could not set {{ rules_name }}" >&2
+fi
+
+iface={{ interface | shquote }}
+[ -n "$iface" ] || iface=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+[ -n "$iface" ] || exit 0      # no LAN yet: firewalld has the rule of the last apply
+rules=()
+for a in "${from[@]}"; do rules+=("rule family=\"ipv4\" source address=\"$a\" protocol value=\"vrrp\" accept"); done
+set_ports apply "$last/vrrp.firewalld" "${rules[@]}" || echo "firewalld: could not set {{ rules_name }}" >&2

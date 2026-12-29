@@ -1,0 +1,17 @@
+[Unit]
+Description=kiwi stack: VRRP between the pair in firewalld and ufw
+Wants=network-online.target
+After=network-online.target firewalld.service ufw.service kiwi-stack.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=-/bin/bash {{ docker_dir }}/kiwi/vip-firewall.sh
+
+[Install]
+WantedBy=multi-user.target
+
+[X-Kiwi]
+# The bundle may already be gone. Keep any rule we could not remove for the next try.
+Gone=s=/var/lib/kiwi-vip/vrrp.firewalld; if [ -s "$s" ]; then /bin/bash "$s.sh" gone "$s"; fi; rm -f /var/lib/kiwi-vip/peers
+Gone=if iptables -w 5 -D INPUT -p 112 -j kiwi-vip 2>/dev/null; then iptables -w 5 -F kiwi-vip; iptables -w 5 -X kiwi-vip; fi
