@@ -648,7 +648,7 @@ recorded() { # PATH: as restic names it among a snapshot's paths in its JSON: cl
     printf '%s' "${s//>/\\u003e}"
 }
 
-put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begin, what is here is as it was
+put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begin, what is here is as it was (look: 3 when the server did not say)
     local module=$1 kind=$2 m list held mounts=() left=()
     IFS=$'\t' read -ra list <<<"$3"
     [[ -n ${list[*]:-} ]] || return 0
@@ -660,6 +660,7 @@ put_back() { # MODULE KIND MOUNTS TARGET SNAPSHOT [look]      2: it did not begi
     held=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$5")
     if [[ $held != *'"paths"'* ]]; then
         echo "backup: $module ($kind): what snapshot $5 holds could not be read" >&2
+        [[ ${6:-} != look ]] || return 3
         return 2
     fi
     for m in "${list[@]}"; do
@@ -1679,10 +1680,16 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         fi
         if (( at == 0 || t < at )); then at=$t; fi
         # the folders by their paths, as a restore looks before it begins: a copy from before a folder setting changed reads
-        # back whole, and a restore of it puts nothing back
+        # back whole, and a restore of it puts nothing back. What this script itself keeps there is none of the app's data
         [[ $kind == frozen ]] && folders=${FROZEN[$m]} || folders=${BULK[$m]}
-        if ! put_back "$m" "$kind" "$folders" "$TARGET" "$snap" look; then
-            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "its newest copy holds none of the folders it has now: a restore would put nothing back" || return 1
+        IFS=$'\t' read -ra list <<<"$folders"
+        folders=''
+        for f in "${list[@]}"; do [[ $f == "$DIR"/dumps/* || $f == "$DIR"/holds/* ]] || folders+=$f$'\t'; done
+        put_back "$m" "$kind" "$folders" "$TARGET" "$snap" look; rc=$?
+        if (( rc != 0 )); then
+            why="its newest copy holds none of the folders it has now: a restore would put nothing back"
+            (( rc != 3 )) || why="what the copy holds could not be read"
+            test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "$why" || return 1
             return 2
         fi
     done
