@@ -774,3 +774,10 @@ esac
         warnings, b = self.warnings({"cache": dict(registries=[])})
         self.assertIn("cache.registries", warnings)
         self.assertIn("kn-cache-files", b.services)
+        # its site asks a container that runs, which says 404 for a registry: not a mirror that is not there (502 each time)
+        for apps, server in ((dict(registries=[]), "files:8080"), (dict(registries=[], files=False), "apt:3142"), ({}, "docker:5000"),
+                             (dict(registries=["quay.io"]), "quay:5000")):
+            b = self.stack({"cache": apps, "reverse-proxy": {}})
+            name, _, port = server.partition(":")
+            self.assertIn("set $backend http://kn-cache-%s;" % server, b.files["kn-nginx/nginx.conf"][0])
+            self.assertIn("kn-cache-" + name, b.services)
