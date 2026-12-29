@@ -10,7 +10,7 @@ library/python:3.15-alpine
 library/registry:3.1.4
 pihole/pihole:latest
 pihole/pihole:2026.11.0
-qmcgaw/gluetun:v3
+qmcgaw/gluetun:v3.41.4
 linuxserver/fail2ban:1.1.0
 coredns/coredns:1.15.0
 certbot/certbot:latest

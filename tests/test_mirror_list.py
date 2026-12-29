@@ -43,6 +43,11 @@ class MirrorListTest(unittest.TestCase):
         for line in mirrored():
             self.assertRegex(line, r"^[a-z0-9._-]+/[a-z0-9._/-]+:[A-Za-z0-9._-]+$")
 
+    def test_the_vpn_clients_image_is_one_version(self):
+        """Every machine's way into the VPN: another gluetun comes with a release, not with the next pull."""
+        for ref in hub_images("vpn-client"):
+            self.assertRegex(ref, r"^qmcgaw/gluetun:v\d+\.\d+\.\d+$")
+
 
 if __name__ == "__main__":
     unittest.main()
