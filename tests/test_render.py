@@ -9482,7 +9482,7 @@ exec 3>&1
         for server in ("builds.coreos.fedoraproject.org 1;", "cdimage.debian.org 1;"):
             self.assertIn(server, files)
         self.assertIn("proxy_ssl_verify on;", files)
-        self.assertIn("max_size=20g", files)
+        self.assertEqual(files.count("max_size=10240m"), 2)
         # it says its machine's LAN address itself (kiwi-stack asks before it pulls), looked at every minute
         self.assertIn("location = /lan {", site)
         self.assertIn("set $lan http://kn-cache-files:8080; proxy_pass $lan;", site)

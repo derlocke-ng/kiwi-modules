@@ -997,6 +997,13 @@ esac
         self.assertNotIn("test'key", warnings)
         subprocess.run([DASH, "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
 
+    def test_both_folders_of_the_image_cache_share_its_size(self):
+        for size, half in (("20g", 10240), ("5g", 2560), ("300m", 150), ("1m", 1)):
+            conf = self.stack({"cache": dict(files_size=size)}).files["kn-cache/files-nginx.conf"][0]
+            self.assertTrue(conf.startswith("# The install images"))
+            self.assertEqual(re.findall("max_size=([^ ]+)", conf), ["%dm" % half] * 2)
+        self.assertIn("max_size=7g ", self.stack({"cache": dict(apt_size="7g")}).files["kn-cache/apt-nginx.conf"][0])
+
     def test_empty_registry_list(self):
         warnings, b = self.warnings({"cache": dict(registries=[])})
         self.assertIn("cache.registries", warnings)
