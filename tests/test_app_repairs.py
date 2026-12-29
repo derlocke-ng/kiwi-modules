@@ -2,9 +2,11 @@
 import fcntl
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import quote
 import unittest
@@ -30,7 +32,7 @@ class Apps(unittest.TestCase):
         return self.renderer.render(spec)
 
     def test_review_payment_json(self):
-        email, password = '"a"@box.home', 'words: # " $x\nnext'
+        email, password = '"a"@box.home', 'words: # " $x é\U0001f600\U0001f95d \'q\' \\s <1>\nnext'
         for rt in ("podman", "docker"):
             b = self.stack({"btcpay": dict(admin_email=email, admin_password=password)}, runtime=rt)
             env = dict(s.replace("$$", "$").split("=", 1) for s in b.compose["services"]["kn-btcpay"]["environment"])
@@ -38,9 +40,100 @@ class Apps(unittest.TestCase):
                 data, mode = b.files["kiwi/env/kn-btcpay.env"]
                 self.assertEqual(mode, 0o600)
                 self.assertIn("KIWI_ADMIN_PASSWORD=" + env["KIWI_ADMIN_PASSWORD"], data.splitlines())
-            script = b.files["kn-btcpay/start.sh"][0].split("    size=")[0] + '    echo "$body"\n}\nadmin'
-            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=True)
-            self.assertEqual(json.loads(result.stdout), dict(email=email, password=password, isAdministrator=True))
+            with tempfile.TemporaryDirectory() as tmp:
+                said, state = self.run_payment(b.files["kn-btcpay/start.sh"][0], env, tmp)
+                self.assertEqual(state["asked"][0], dict(email=email, password=password, isAdministrator=True))
+                self.assertTrue(os.path.exists(tmp + "/kiwi-admin"), said)      # (so its login worked, with the same password)
+                self.assertNotIn(password.split("\n")[0], said)
+
+    PAY = r"""
+import base64, http.server, json, os, sys
+tmp = sys.argv[1]
+addr, port = os.environ["BTCPAY_BIND"].split(":")
+state = json.load(open(tmp + "/state")) if os.path.exists(tmp + "/state") else {}
+state.setdefault("binds", []).append(addr); state.setdefault("asked", [])
+def save(): json.dump(state, open(tmp + "/new", "w")); os.replace(tmp + "/new", tmp + "/state")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def answer(self, code):
+        save(); self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
+    def do_POST(self):
+        ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        state["asked"].append(ask)
+        if state.get("late"): state["late"] -= 1; return self.answer(503)
+        if state.get("admin"): return self.answer(401)
+        if len(ask["password"]) < 6: return self.answer(422)
+        state["admin"] = [ask["email"], ask["password"]]; self.answer(201)
+    def do_GET(self):
+        login = base64.b64decode(self.headers["Authorization"].split()[1]).decode()
+        self.answer(200 if login == ":".join(state["admin"]) and not state.get("no_login") else 401)
+save()
+http.server.HTTPServer((addr, int(port)), H).serve_forever()
+"""
+
+    def run_payment(self, script, env, tmp, state=None, secs=20):
+        """start.sh against a stand-in for BTCPay, until it is open to all and has been asked, or stays closed. What it said, what the stand-in saw."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = str(s.getsockname()[1])
+        Path(tmp, "pay.py").write_text(self.PAY)
+        if state is not None:
+            Path(tmp, "state").write_text(json.dumps(state))
+        script = (script.replace("/app/docker-entrypoint.sh", "%s %s/pay.py %s" % (sys.executable, tmp, tmp)).replace("49392", port)
+                  .replace("/datadir", tmp).replace("sleep 5", "sleep 0.1"))
+        self.assertTrue(script.startswith("#!/bin/bash\n"))
+        with open(tmp + "/said", "w") as out:
+            p = subprocess.Popen(["bash", "-c", script], stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                 env=dict(os.environ, **dict(env, BTCPAY_BIND="0.0.0.0:" + port)))
+            try:
+                for _ in range(secs * 10):
+                    time.sleep(0.1)
+                    said = Path(tmp, "said").read_text()
+                    seen = json.loads(Path(tmp, "state").read_text()) if os.path.exists(tmp + "/state") else {}
+                    if "stays closed" in said or (seen.get("binds") or [""])[-1] == "0.0.0.0" and (seen["asked"] or not env["KIWI_ADMIN_PASSWORD"]):
+                        break
+                time.sleep(0.5)
+            finally:
+                os.killpg(p.pid, 9)
+                p.wait()
+        return Path(tmp, "said").read_text(), json.loads(Path(tmp, "state").read_text())
+
+    def pay(self, state=None, mark=False, name="", tor=False, password="Admin-pass-1"):
+        """(binds in their order, is the mark there, what was said) of one start, with a public name, a Tor address or neither."""
+        proxy = dict(public="example" in name, via=["10.8.0.1"] if "example" in name else [], onion={"pay.box.home": "x.onion"} if tor else {})
+        b = self.stack({"btcpay": dict(admin_password=password, pay_hostname=name), "reverse-proxy": proxy})
+        env = dict(x.replace("$$", "$").split("=", 1) for x in b.compose["services"]["kn-btcpay"]["environment"])
+        with tempfile.TemporaryDirectory() as tmp:
+            if mark:
+                Path(tmp, "kiwi-admin").touch()
+            said, seen = self.run_payment(b.files["kn-btcpay/start.sh"][0], env, tmp, state or {})
+            self.assertNotIn(password or "-pass-", said)
+            return [x for x in seen["binds"]], os.path.exists(tmp + "/kiwi-admin"), said
+
+    def test_strangers_reach_the_payment_page_only_once_it_has_an_admin(self):
+        both = ["127.0.0.1", "0.0.0.0"]
+        there = {"admin": ["me@box.home", "changed since"]}
+        for what in (dict(name="pay.example.org"), dict(tor=True)):
+            with self.subTest(what=what):
+                self.assertEqual(self.pay(**what)[:2], (both, True))
+                self.assertEqual(self.pay(dict(late=3), **what)[:2], (both, True))           # it was still starting
+                self.assertEqual(self.pay(there, **what)[:2], (both, True))                  # an earlier version, or a restore, without the mark
+                self.assertEqual(self.pay(there, password="", **what)[:2], (both, True))     # made by hand: nobody is locked out
+                self.assertEqual(self.pay(there, mark=True, **what)[:2], (["0.0.0.0"], True))
+                for word in ("", "short"):
+                    binds, mark, said = self.pay(password=word, **what)
+                    self.assertEqual((binds, mark), (["127.0.0.1"], False))
+                    self.assertIn("btcpay.admin_password", said)
+                binds, mark, said = self.pay(dict(no_login=True), **what)                    # all the same there is an admin now, and it is asked again
+                self.assertEqual((binds, mark), (both, True))
+                self.assertIn("did not let the new admin in", said)
+
+    def test_inside_the_network_the_payment_page_opens_at_once(self):
+        for name in ("", "shop.box.home"):
+            self.assertEqual(self.pay(name=name)[:2], (["0.0.0.0"], True))
+        binds, mark, said = self.pay(password="")
+        self.assertEqual((binds, mark), (["0.0.0.0"], False))
+        self.assertIn("the first account made on the page becomes the admin", said)
 
     def test_the_payment_database_asks_for_its_password(self):
         """Every app behind the VPN client shares 127.0.0.1 with it (downloader, Tor). The image's own pg_hba.conf lets all of them in."""
@@ -256,7 +349,7 @@ curl() {
         script = self.stack({"btcpay": {}}).files["kn-btcpay/start.sh"][0]
         self.assertIn("sleep 5", script)
         self.assertNotIn("tries", script)
-        self.assertIn("first account", self.renderer.ms.get("btcpay").logins[0].note)
+        self.assertIn("once it has an admin", self.renderer.ms.get("btcpay").logins[0].note)
 
     def test_forwarded_logs(self):
         for routes in ({"names": {"chat.example.org": "10.8.0.3"}}, {"ports": [dict(port=1234, to="10.8.0.3:1234")]}):

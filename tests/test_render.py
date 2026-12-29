@@ -1302,7 +1302,7 @@ move_to 1
                 "nostr-relay": dict(write_pubkeys=["A" * 64], keep_days=-1, max_filter_limit=0, notes_per_hour=-1),
                 "reverse-proxy": dict(TLS, public=True, via=["10.8.0.1"]), "control": {}}
         m, b = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
-        for key in ("btcpay.data_dir", "first account", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
+        for key in ("btcpay.data_dir", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
                     "tor.socks_policy_accept", "9091/tcp", "ai.studio_key", "/dev/shm", "backup-server.through_vpn",
                     "keep_daily", "write_pubkeys", "keep_days", "max_filter_limit", "notes_per_hour"):
             with self.subTest(key=key):

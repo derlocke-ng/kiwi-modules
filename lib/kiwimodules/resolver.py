@@ -494,10 +494,6 @@ def _app_warnings(host, role, ms, raw):
         _warn(host, "control.website_hostname starts with www. The proxy also adds www. to that name.")
     if (control.get("website_cdn_hostname") or "").endswith("." + host.domain):
         _warn(host, "control.website_cdn_hostname is inside this network. Use a public name for a public CDN.")
-    if "btcpay" in apps:
-        pay = apps["btcpay"].get("pay_hostname") or "pay." + host.hostname
-        if pay in onions or (proxy.get("public") and not pay.endswith("." + host.domain)):
-            _warn(host, "Keep BTCPay private until you verify the first account. It becomes the admin.")
     ai = apps.get("ai", {})
     if ai.get("engine") == "studio":
         if not ai.get("studio_key") and (ai.get("model") or "studio_context" in (raw.get("ai") or {})):
