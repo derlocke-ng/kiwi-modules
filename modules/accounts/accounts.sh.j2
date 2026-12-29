@@ -182,7 +182,7 @@ no_consent() {      # CLIENT, one of the network's own: no page "Consent to Proc
     # A client that somebody made in Kanidm by hand never comes here and keeps it
     k system oauth2 disable-consent-prompt "$1" >"$work/consent" 2>&1 || true
     # (Kanidm's command line can end well when it refuses: it is done when it says so)
-    grep -q Success "$work/consent" || echo "accounts: Kanidm keeps its consent page for $1: $(tail -1 "$work/consent")" >&2
+    grep -qx Success "$work/consent" || echo "accounts: Kanidm keeps its consent page for $1: $(tail -1 "$work/consent")" >&2
 }
 token() {   # the link's token, out of what Kanidm prints
     k person credential create-reset-token "$1" --ttl "${2:-86400}" 2>/dev/null | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2

@@ -7411,6 +7411,36 @@ class TestFederation(unittest.TestCase):
         n["node"]["git"]["public_accounts_open"] = True
         self.assertIn("--restricted-group nobody\n", read(self.render("accounts-two-open", n), "kn-git/start.sh"))
 
+    def test_the_public_accounts_ask_nobody_for_consent(self):
+        """The same script as the network's own accounts': an app of this network, for people from outside (its stand-in for podman says
+        what Kanidm says, and a refusal can have the word Success in it)."""
+        n = json.loads(json.dumps(SH3))
+        n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts-public"]
+        n["node"].pop("preset", None); n["node"].pop("cloud", None)
+        n["node"]["reverse-proxy"] = dict(n["node"]["reverse-proxy"], public=True, via="10.8.0.1")
+        n["node"]["accounts-public"] = {"accounts_hostname": "id.example.org"}
+        sh = read(self.render("accounts-public-consent", n), "kiwi/accounts-public.sh")
+        base = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(base, "kn-accounts-public", "data"))
+        with open(os.path.join(base, "podman"), "w") as f:
+            f.write('''#!/bin/bash
+case "$*" in
+    *recover-account*) echo '{"new_password": "x"}' ;;
+    *show-basic-secret*) echo sekret ;;
+    *disable-consent-prompt*) s="$*"; echo "${s#* kanidm }" >> %s/log; echo "$SAYS" ;;
+esac
+''' % base)
+        os.chmod(os.path.join(base, "podman"), 0o755)
+        script = os.path.join(base, "accounts-public.sh")
+        with open(script, "w") as f:
+            f.write(re.sub(r"(?m)^rt=.*$", "rt=" + os.path.join(base, "podman"), sh).replace("/home/user/docker", base))
+        for says, warned in (("Success", False), ("HTTP Error: 403 no Success", True)):
+            r = subprocess.run(["sh", script, "oauth", "git-public", "Forgejo", "https://git.example.org", "https://git.example.org/cb"],
+                               capture_output=True, text=True, env=dict(os.environ, SAYS=says))
+            self.assertEqual((r.returncode, json.loads(r.stdout)["secret"]), (0, "sekret"), r.stderr)
+            self.assertEqual("Kanidm keeps its consent page for git-public" in r.stderr, warned, r.stderr)
+        self.assertEqual(read(base, "log").splitlines(), ["system oauth2 disable-consent-prompt git-public"] * 2)
+
     def test_the_networks_own_accounts_stay_inside(self):
         n = json.loads(json.dumps(SH3))
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "accounts"]
@@ -7600,6 +7630,7 @@ esac
         n["node"]["modules"].append("accounts-public")
         first, _again, members = setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", app="accounts-public")
         self.assertEqual((first[:2], members), ((0, ["group remove-members idm_people_self_name_write idm_all_persons"]), ""))
+        self.assertIn("system oauth2 disable-consent-prompt kiwi-display-name", first[2])
         self.assertEqual(setup_of({"accounts_hostname": "id.example.org"}, "idm_all_persons", down=True, app="accounts-public")[0][0], 1)
         n["node"]["modules"].remove("accounts-public"); del n["node"]["accounts-public"]
         first, again, members = setup_of({"self_rename": True}, "")
@@ -7729,7 +7760,7 @@ esac
                     '  *recover-account*) echo \'{"new_password": "x"}\' ;;\n'
                     '  *show-basic-secret*) echo sekret ;;\n'
                     '  *"oauth2 list"*) echo "name: old-sh3" ;;\n'
-                    '  *disable-consent-prompt*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; [ -n "$REFUSED" ] && echo "HTTP Error: 403 Forbidden" >&2 || echo Success ;;\n'
+                    '  *disable-consent-prompt*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; [ -n "$REFUSED" ] && echo "HTTP Error: 403 Forbidden, no Success" >&2 || echo Success ;;\n'
                     '  *" kanidm "*) echo "$*" | sed "s/.* kanidm //" >> ' + log + '; echo "$*" | grep -o "KANIDM_URL=[^ ]*" >> ' + log + '.url ;;\n'
                     'esac\n')
         os.chmod(fake, 0o755)
@@ -7775,7 +7806,7 @@ esac
         r = subprocess.run(["sh", script, "oauth", "git-sh3", "Forgejo", "https://git.sh3.home", "https://git.sh3.home/cb"],
                            capture_output=True, text=True, env=dict(os.environ, REFUSED="1"))
         self.assertEqual((r.returncode, json.loads(r.stdout)["secret"]), (0, "sekret"), r.stderr)
-        self.assertIn("Kanidm keeps its consent page for git-sh3: HTTP Error: 403 Forbidden", r.stderr)
+        self.assertIn("Kanidm keeps its consent page for git-sh3: HTTP Error: 403 Forbidden, no Success", r.stderr)
         # only a group's members (the game page): the group is made, everyone else is no longer mapped
         _answer, cmds = oauth("control-sh3", "Game page on sh3", "https://play.sh3.home", "https://play.sh3.home/back", "--group", "games")
         self.assertIn("system oauth2 add-redirect-url control-sh3 https://play.sh3.home/back", cmds)
