@@ -397,7 +397,7 @@ class AdminPages(unittest.TestCase):
             ("VPN",                 first,      "10.8.0.7",       None,   200,    200,    200,    200,    200),
             ("phone on master 2",   second,     "10.9.0.7",       None,   200,    200,    200,    200,    200),
             ("LAN",                 first,      "192.168.1.7",    None,   200,    200,    200,    403,    403),
-            ("own container",       first,      "172.128.0.100",  None,   200,    200,    200,    403,    403),
+            ("same range behind a master", first, "172.128.0.100", None, 403,   200,    200,    403,    200),
             ("linked network",      first,      "198.18.1.7",     None,   200,    200,    200,    403,    403),
             ("denied linked network", first,    "10.8.255.7",     None,   403,    403,    403,    403,    403),
             ("Tor",                 "127.0.0.1", "",              8043,   403,    200,    200,    403,    200),
@@ -471,8 +471,11 @@ class AdminPages(unittest.TestCase):
                 self.assertEqual(ask(host, path, "127.0.0.1", "10.8.0.7")[0], 200)
         self.assertEqual(ask("backup.example.org", "/sh3.home/config")[0], 200)
         self.assertEqual(ask("backup.example.org", "/sh3.home/config", "127.0.0.1", "203.0.113.8")[0], 200)
-        self.assertEqual(ask("containers.example.org", "/", "127.0.0.1", "172.128.0.1"), refused)
-        for visitor in ("10.8.0.1", "192.168.1.13", "fd00::7", "fe80::1", "::1", "172.128.0.100"):
+        for visitor in ("172.128.0.1", "172.128.0.100"):       # nobody behind a master has an address of this machine's own containers
+            self.assertEqual(ask("containers.example.org", "/", "127.0.0.1", visitor), refused)
+        self.assertEqual(ask("vault.example.org", "/x%23/../admin")[0] in (400, 403), True)
+        self.assertEqual(ask("vault.example.org", "/x#/../admin")[0], 400)
+        for visitor in ("10.8.0.1", "192.168.1.13", "fd00::7", "fe80::1", "::1"):
             self.assertEqual(ask("containers.example.org", "/", "127.0.0.1", visitor)[0], 200, visitor)
         self.assertEqual(ask("containers.example.org", source="127.0.0.1")[2], b"127.0.0.1 websocket")
         self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.5.1")[0], 200)

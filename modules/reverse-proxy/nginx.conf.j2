@@ -323,6 +323,17 @@ http {
 {% if docker_ports or forwarded %}
     # Only a direct connection on the bridge can be the host itself. Never trust a
     # gateway on a published port or in a PROXY header, or the relay address above.
+{% if forwarded %}
+    # no visitor behind a master has an address of this machine's own containers (the default range is public space)
+    geo $kiwi_stack {
+        default 0;
+        {{ docker_subnet }} 1;
+    }
+    map $kiwi_stack $kiwi_handed_on {
+        default $kiwi_outside_by_ip;
+        1 1;
+    }
+{% endif %}
     map "$server_port:$remote_addr" $kiwi_outside {
         default $kiwi_outside_by_ip;
 {% if docker_ports %}
@@ -330,7 +341,7 @@ http {
         "10443:{{ docker_gateway }}" 1;
 {% endif %}
 {% if forwarded %}
-        "8443:{{ docker_gateway }}" 1;
+        ~^8443: $kiwi_handed_on;
 {% endif %}
         "8443:127.0.0.2" 1;
     }
@@ -563,6 +574,8 @@ http {
 {% else %}
         server_name {{ s.server_name }}{{ (' ' ~ alias_name) if alias_name and not own_block else '' }};
 {% endif %}
+        # a path with a # is read differently by nginx and by the apps behind it: refused
+        if ($request_uri ~ "#") { return 400; }
 {% if s.private_errors %}
         error_log {{ '/var/log/nginx/error.log' if web_logs else '/dev/null' }} warn;
 {% endif %}
@@ -599,7 +612,7 @@ http {
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
-{% if private_node or (public_proxy and s.admin_page and not opened) %}
+{% if private_node or (forwarded and not s.public) or (public_proxy and s.admin_page and not opened) %}
 {{ closed('        ') }}{% endif %}
         {{ headers(s, '        ') | trim }}
         client_max_body_size {{ s.client_max_body_size or '0' }};
@@ -686,6 +699,8 @@ http {
         ssl_certificate_key /etc/nginx/onion-privkey.pem;
 {% endif %}
         server_name {{ onion[s.server_name] }};
+        # a path with a # is read differently by nginx and by the apps behind it: refused
+        if ($request_uri ~ "#") { return 400; }
 {% if s.private_errors %}
         error_log {{ '/var/log/nginx/error.log' if web_logs else '/dev/null' }} warn;
 {% endif %}

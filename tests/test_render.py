@@ -8493,7 +8493,7 @@ esac
         self.assertIn("proxy_pass http://10.8.0.25:80;", nginx)       # Let's Encrypt's question goes to the node
         # with only a node's names handed on, the master's Pi-hole stays the mesh's
         own = nginx[nginx.index("server_name pihole.hub1.home;"):]
-        own = own[:own.index("}")]
+        own = own[:own.index("location")]
         self.assertIn("allow 10.8.0.0/16;", own)
         self.assertIn("deny all;", own)
         with open(os.path.join(out, "docker-compose.yml")) as f:
