@@ -30,6 +30,9 @@ case "$*" in *"nginx -s reload") [ ! -e "$STATE/down" ] ;; esac
 NGINX = """#!/bin/sh
 # stand-in: a certificate and its key belong together when their second words are the same
 for d in "$ACME"/*/; do
+    for f in fullchain privkey; do
+        grep -q cut "$d/$f.pem" && { echo "nginx: [emerg] cannot load certificate \\"/etc/nginx/acme/$(basename "$d")/$f.pem\\": PEM_read_bio_X509_AUX() failed (SSL: error:0480006C:PEM routines::no start line)" >&2; exit 1; }
+    done
     n=$(basename "$d"); a=$(cut -d' ' -f2 "$d/fullchain.pem"); b=$(cut -d' ' -f2 "$d/privkey.pem")
     [ "$a" = "$b" ] || { echo "nginx: [emerg] SSL_CTX_use_PrivateKey(\\"/etc/nginx/acme/$n/privkey.pem\\") failed (SSL: error:05800074:x509 certificate routines::key values mismatch)" >&2; exit 1; }
 done
@@ -230,6 +233,17 @@ class AdminPages(unittest.TestCase):
                     script = b.files["kn-vpn-client/post-rules.txt"][0]
                     for port in ["8443"] + (["15222", "15223", "15269"] if separate else ["15222,15223,15269"]):
                         self.assertEqual(re.findall(r"-s (\S+) .*?--dports? " + port + " -j", script), expected)
+
+    def test_a_forwarded_nodes_own_port_answers_strangers_for_the_public_name_only(self):
+        # its port 443 can stand open beside the master's way (Docker): only the public name itself answers a stranger there
+        data = self.node(via=MASTER, federation={"allow": ["10.41.0.0/16"], "alias": {"domain": "example.org", "as": "there.home"}},
+                         alias_fullchain=test_render.TLS["tls_fullchain"])
+        _, b = self.stack_of(data)
+        closed = {re.search(r"server_name ([^;]+);", x).group(1): "$kiwi_outside" in x.split("location")[0]
+                  for x in blocks(b.files["kn-nginx/nginx.conf"][0]) if re.search(r"listen \S*443\b", x) and "return 301" not in x.split("location")[0]}
+        self.assertTrue(closed["vault.there.home"])         # the same site by the name a linked network has for it
+        self.assertEqual({n for n in closed if not closed[n]}, {"vault.example.org", "backup.example.org", "chat.example.org",
+                                                                   "_", "vault.sh3.home"})      # (nothing there, and the way to its public name)
 
     def test_via_takes_individual_vpn_addresses(self):
         for via in ([], "", [MASTER, ""], "10.8.0.256", [MASTER, MESH], [MASTER, "gate.home"], [MASTER, "::1"]):
@@ -669,12 +683,19 @@ class RenewedCertificate(unittest.TestCase):
             shutil.copy(os.path.join(self.nginx, "acme", "chat.example.org", f + ".pem"), os.path.join(self.nginx, "acme", "wiki.example.org"))
         self.put("acme", "new", ["fullchain"])
         text = self.render("reverse-proxy/start.sh", public_names=["wiki.example.org", "chat.example.org", "new.example.org"])
-        text = re.sub(r'(?<!PrivateKey\(")/etc/nginx', self.nginx, text)
+        text = re.sub(r'(?<!PrivateKey\(")(?<!-e .s\|\.\*")/etc/nginx', self.nginx, text)
         r = subprocess.run(["sh", "-c", text], env=self.env, capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout), (0, "started\n"), r.stderr)
         self.assertEqual(self.there(), ["own", "own"])      # (acme.sh puts the right ones there again)
         with open(os.path.join(self.nginx, "acme", "wiki.example.org", "privkey.pem")) as fh:
             self.assertEqual(fh.read(), "privkey old\n")    # the one that is whole stays
+        # one that is cut short, or empty: nginx names it by another error, or the script sees it
+        for what in ("fullchain cut\n", ""):
+            with open(os.path.join(self.nginx, "acme", "chat.example.org", "fullchain.pem"), "w") as fh:
+                fh.write(what)
+            r = subprocess.run(["sh", "-c", text], env=self.env, capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, "started\n"), r.stderr)
+            self.assertEqual(self.there(), ["own", "own"])
 
 
 if __name__ == "__main__":

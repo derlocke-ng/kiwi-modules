@@ -1246,6 +1246,16 @@ move_to 1
             conf = f.read()
         return out, conf
 
+    def test_the_relay_knows_linked_networks_named_by_one_range(self):
+        """allow and deny take one range as text too: it was read letter by letter, or stopped the rendering."""
+        master = dict(MACHINES["hub1"]["master"])
+        for fed in ({"allow": "10.41.0.0/16", "deny": "10.42.0.0/16"}, {"allow": ["10.41.0.0/16"], "names": {"x.home": {"deny": "10.42.0.0/16"}}}):
+            master["reverse-proxy"] = dict(TLS, federation=fed)
+            out = self.render("one-range", dict(MACHINES["hub1"], master=master))
+            with open(os.path.join(out, "km-nostr-relay", "write-policy.py")) as f:
+                self.assertIn('for net in ["10.41.0.0/16", "10.42.0.0/16"]]', f.read())
+            shutil.rmtree(out)
+
     def ask_policy(self, out, requests, prefix="km"):
         """The rendered write policy, run the way strfry runs it."""
         with tempfile.TemporaryDirectory() as d:

@@ -501,7 +501,10 @@ http {
 {% if machine_registry %}
         # an app scanning the LAN asks this machine's address: the network's registry is over there
         location = /.well-known/kiwi {
-{{ inside('            ') }}            return 302 {{ machine_registry }};
+{{ inside('            ') }}{% if forwarded %}
+            if ($kiwi_outside) { return 444; }
+{% endif %}
+            return 302 {{ machine_registry }};
         }
         location / {
             return 444;
@@ -517,7 +520,7 @@ http {
         {{ listen(443) | trim }}
         http2 on;
         server_name {{ hostname }};
-{% if private_node %}
+{% if private_node or forwarded %}
 {{ closed('        ') }}{% endif %}
 {{ inside('        ') }}{% if machine_registry %}
         location = /.well-known/kiwi {
@@ -612,7 +615,7 @@ http {
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
-{% if private_node or (forwarded and not s.public) or (public_proxy and s.admin_page and not opened) %}
+{% if private_node or (forwarded and not (s.public and v == 'site')) or (public_proxy and s.admin_page and not opened) %}
 {{ closed('        ') }}{% endif %}
         {{ headers(s, '        ') | trim }}
         client_max_body_size {{ s.client_max_body_size or '0' }};

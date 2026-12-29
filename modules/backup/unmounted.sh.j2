@@ -14,7 +14,9 @@ unmounted() { # PATH
         grep -v '^[[:space:]]*#' "${KIWI_FSTAB:-/etc/fstab}" 2>/dev/null
         # On CoreOS the disk can have a unit of its own. Ask systemd for its path, including any drop-ins.
         for unit in /etc/systemd/system/*.mount; do
-            [[ -f $unit ]] && systemctl is-enabled -q "${unit##*/}" 2>/dev/null || continue
+            [[ -f $unit ]] || continue
+            # (one without [Install], "static", is mounted by hand: like noauto)
+            case $(systemctl is-enabled "${unit##*/}" 2>/dev/null) in enabled|enabled-runtime) ;; *) continue ;; esac
             at=$(systemctl show -p Where --value "${unit##*/}" 2>/dev/null) || continue
             printf '%s %s\n' "${unit##*/}" "${at// /\\040}"
         done
