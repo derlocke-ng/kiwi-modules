@@ -997,6 +997,18 @@ esac
         self.assertNotIn("test'key", warnings)
         subprocess.run([DASH, "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
 
+    def test_a_master_without_the_socks_names_fetches_them_soon_after_a_boot(self):
+        """A master in RAM boots without the file; on a disk it is there, and nothing is fetched twice."""
+        b = self.stack({"dns": dict(mullvad_socks=True)}, master=True, docker_dir="/srv/stack")
+        self.assertIn("OnBootSec=1min\n", b.units["km-mullvad-socks-first.timer"])
+        self.assertNotIn("Randomized", b.units["km-mullvad-socks-first.timer"])
+        first = b.units["km-mullvad-socks-first.service"]
+        script = b.files["kiwi/mullvad-socks.sh"][0]
+        path = re.search(r"dir='(.*)'", script).group(1) + "/" + re.search(r"(?m)^hosts=(.*)$", script).group(1)
+        self.assertIn("ConditionPathExists=!%s\n" % path, first)
+        self.assertIn(re.search(r"ExecStart=/usr/bin/systemctl start (.*)", first).group(1), b.units)
+        self.assertFalse([u for u in self.stack({"dns": dict(mullvad_socks=False)}, master=True).units if "mullvad" in u])
+
     def test_both_folders_of_the_image_cache_share_its_size(self):
         for size, half in (("20g", 10240), ("5g", 2560), ("300m", 150), ("1m", 1)):
             conf = self.stack({"cache": dict(files_size=size)}).files["kn-cache/files-nginx.conf"][0]
