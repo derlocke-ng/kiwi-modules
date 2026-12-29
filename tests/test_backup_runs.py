@@ -2038,6 +2038,11 @@ class PiholeLists(unittest.TestCase):
         self.assertEqual(self.run_it("backup"), 0, self.said)
         self.assertRegex(self.said, r"kn-pihole is not running: its lists of \d{4}-.* are kept")
 
+    def cut(self, *argv):
+        """A run that the power ends. That ends what it started as well; here a killed script's child can hold its lock a moment longer."""
+        self.run_it(*argv)
+        subprocess.run(["flock", "-w", "20", os.path.join(self.docker, "kiwi", "backup", "lock"), "true"], check=True)
+
     def test_a_cut_in_the_middle_goes_on_and_a_refusal_changes_nothing(self):
         self.two().pihole(hosts=["10.0.0.7 printer.home"], deny=["bad.example"])
         self.assertEqual(self.service(), 0, self.said)
@@ -2051,14 +2056,14 @@ class PiholeLists(unittest.TestCase):
         self.pihole()
         self.wrong("pihole half")                                   # the power goes with only its settings back
         self.env["KIWI_RESTORE_ALL"] = "1"
-        self.run_it("restore", "dns")
+        self.cut("restore", "dns")
         self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], []), self.said)
         self.wrong()
         del self.env["KIWI_RESTORE_ALL"]
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
         self.assertEqual(self.typed(), (["10.0.0.7 printer.home"], ["bad.example"]), self.said)
         self.wrong("pihole fetch")                                  # and with all of it back: it is over
-        self.run_it("restore", "dns")
+        self.cut("restore", "dns")
         self.wrong()
         self.pihole(deny=["new.example"])
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)
