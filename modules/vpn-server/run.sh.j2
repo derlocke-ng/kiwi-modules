@@ -31,9 +31,11 @@ if [ ! -s "$conf" ]; then
   sleep 30
   exit 1
 fi
-peers() {       # load: wg0.conf without the peers that were cut off; cut: the keys of those (a next key goes with the first one)
+peers() {       # load: wg0.conf without the peers that were cut off; cut: the keys of those (a next key goes with the first one); addresses: theirs
   awk -v list="$cut" -v want="$1" '
-    function done_with() { if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key; text = ""; out = 0 }
+    function done_with() { if (!out) { if (want == "load") printf "%s", text } else if (want == "cut") print key
+        n = split(ips, ip, /[ ,]+/); for (i = 1; i <= n; i++) if (out) gave[ip[i]]; else has[ip[i]]
+        text = ips = ""; out = 0 }
     BEGIN { while ((getline line < list) > 0) gone[line] = 1 }
     /^# .* \([0-9A-Za-z._-]+\)$/ { named = substr($NF, 2, length($NF) - 2); next_of = "" }
     # (the next key is named before the first block ends: a cut against either key takes both blocks out)
@@ -44,8 +46,9 @@ peers() {       # load: wg0.conf without the peers that were cut off; cut: the k
         key = $0; sub(/^[^=]*=[ \t]*/, "", key); sub(/[ \t#].*/, "", key)
         if (id != "" && ((id " " key) in gone || (first != "" && (id " " first) in gone))) out = 1
     }
+    /^[ \t]*AllowedIPs[ \t]*=/ { ips = $0; sub(/^[^=]*=[ \t]*/, "", ips); sub(/[ \t]*(#.*)?$/, "", ips) }
     { text = text $0 "\n" }
-    END { done_with() }' "$conf"
+    END { done_with(); if (want == "addresses") for (a in gave) if (!(a in has) && a ~ /^[0-9.]+(\/[0-9]+)?$/) print a }' "$conf"
 }
 to_load() {     # the file to load; fails when the one without the cut peers did not come out whole
   if [ ! -s "$cut" ]; then echo "$conf"; return 0; fi
@@ -58,8 +61,10 @@ drop() {        # off wg0, whatever put them there: a cut may come while wg0.con
   local key
   for key in $(peers cut); do wg set wg0 peer "$key" remove; done
 }
+if [ "${1:-}" = cut-addresses ]; then peers addresses; exit; fi     # (start.sh refuses them: whatever wg does, and before wg0 is there)
 look() { sha256sum "$conf" 2>/dev/null && { sha256sum "$cut" 2>/dev/null || true; }; }
 if command -v kiwi-iptables >/dev/null 2>&1; then kiwi-iptables || exit 1; fi
+bash /etc/wireguard/start.sh closed || { echo "vpn-server: the firewall takes no rules: no VPN" >&2; exit 1; }       # before wg0 is there
 have=$(look)
 # at a start, all of wg0.conf when that file did not come out whole, and drop right after
 from=$(to_load) || from=$conf
@@ -101,6 +106,15 @@ next() {        # each machine with a next key: its address to the key that sent
   fi
   printf '%s' "$said" > /run/kiwi-next.new && mv -f /run/kiwi-next.new /run/kiwi-next
 }
+# A start of the firewall that did not come to its end is made again: at once when it was cut off, every minute when its rules were refused
+firewall() {
+  local word=''
+  read -r word _ 2>/dev/null < /run/kiwi-firewall
+  if [ "$word" = open ] || { [ "$word" = closed ] && [ "$SECONDS" -lt "$again" ]; }; then return; fi
+  bash /etc/wireguard/start.sh again
+  again=$((SECONDS + 60))
+}
+again=60
 next
 echo "vpn-server: wg0 is up with $(wg show wg0 peers | grep -c .) peers"
 while :; do
@@ -111,6 +125,7 @@ while :; do
     wait "$nap"
   fi
   asked='' nap=''
+  firewall
   now=$(look) || continue
   if [ "$now" = "$have" ]; then next; drop; continue; fi
   # with a change, never the file that still has a cut peer, nor one that did not come out whole (an empty one would take

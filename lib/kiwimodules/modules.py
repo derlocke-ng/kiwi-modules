@@ -355,6 +355,8 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    env.tests["overlapping"] = lambda a, b: _network(a).overlaps(_network(b))
+    env.tests["outside"] = lambda a, b: not _network(a).subnet_of(_network(b))
     # an address or a range, as nginx's allow and deny take it
     env.tests["network"] = lambda value: isinstance(value, str) and "%" not in value and _network(value) is not None
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))

@@ -76,7 +76,7 @@ Y
             [ $got = "$want" ] && echo "ok    $name to $port: $got" || { echo "FAIL  $name to $port: $got"; bad=1; }
         done
     done
-    kill $(jobs -p) 2>/dev/null; for p in /run/kiwi-*.pid; do [ -e "$p" ] && kill "$(cat "$p")" 2>/dev/null; done
+    kill $(jobs -p) 2>/dev/null; rm -f /run/kiwi-start      # (what the start left running ends without it)
     ip netns del master; ip netns del clients; sleep 1
 }
 run on

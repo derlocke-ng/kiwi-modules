@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.19.1
+  version: 1.20.0
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -28,6 +28,7 @@ templates:
   start_script: start.sh.j2
   fed_key: wg-fed.key.j2
   groups_rules: groups.rules.j2
+  groups_spare: groups.rules.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
@@ -51,6 +52,8 @@ outputs:
   fed_key: { path: "{{ container_prefix }}-vpn-server/wg-fed.key", mode: 0600, when: federation }
   # (start.sh loads it again when it changes: another rule restarts nothing)
   groups_rules: { path: "{{ container_prefix }}-vpn-server/groups.rules", mode: 0644, live: true }
+  # (the same once more: when the first one is broken at a start, the admins' ways are still known)
+  groups_spare: { path: "{{ container_prefix }}-vpn-server/groups.spare", mode: 0644, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755 }
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }

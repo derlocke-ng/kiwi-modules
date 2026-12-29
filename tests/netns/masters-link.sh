@@ -268,7 +268,7 @@ for _ in $(seq 20); do if [ "$(said a)" = "10.8.0.2 10.8.0.5 10.8.2.9 " ]; then 
 is "$(said a)" "10.8.0.2 10.8.0.5 10.8.2.9 " "its routes are made anew"
 own=$(sed -n 's/.*--to-source \([0-9.]*\)$/\1/p' "$W/a/wg/start.sh" | head -n 1)
 at ha ip addr add 10.8.3.7/32 dev lo; at ha ip route add 10.8.0.6 via "$own" src 10.8.3.7; at ha ping -c 2 -W 1 10.8.0.6 >/dev/null 2>&1
-is "$(at a iptables-nft -t mangle -nvxL PREROUTING | awk '/DROP/ && / eth0 / && /10.8.0.0/ {print $1}')" 2 "an address of the VPN as the source on the stack network: 2 packets sent, dropped"
+is "$(at a iptables-nft -nvxL KIWI_FORWARD | awk '$3 == "DROP" && $6 == "eth0" && $8 == "10.8.0.0/16" {print $1}')" 2 "an address of the VPN as the source on the stack network: 2 packets sent, dropped"
 at ha ip route del 10.8.0.6; at ha ip addr del 10.8.3.7/32 dev lo
 echo "== 5 an open connection goes on when the machine comes to the first master, and leaves it again"
 ( get pa 10.8.0.5 8000 40 > "$W/open" ) & open=$!
@@ -309,6 +309,16 @@ is "$(at b ip route show dev wg-masters | wc -l)" 0 "the second one has no route
 start a; own_ports a
 under "$(until_ok 60 get pa 10.8.0.5 8000)" 45 "x is reached through it again after, s"
 is "$(word pg 10.8.0.5 8001)$(word pf 10.8.0.5 8000)" refusedrefused "and the access rules hold"
+echo "== 7a the first master starts with a broken groups.rules: the admins' ways over the link work all the same"
+at x python3 -m http.server 22 --bind 10.8.0.5 >/dev/null 2>&1 & ssh_=$!
+opens() { if at "$1" timeout 3 bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null; then echo yes; else echo no; fi; }
+stop a; sleep 1; cp "$W/a/wg/groups.rules" "$W/groups.good"; : > "$W/a/wg/groups.rules"; start a; own_ports a
+under "$(until_ok 60 at pa timeout 3 bash -c 'exec 3<>/dev/tcp/10.8.0.5/22' 2>/dev/null)" 45 "an admin's SSH to x, which only the second master hears, after, s"
+under "$(until_ok 60 at c timeout 3 bash -c 'exec 3<>/dev/tcp/10.8.0.5/22' 2>/dev/null)" 45 "the control node's too, after, s"
+is "$(opens pg 10.8.0.5 22) $(opens pg 10.8.0.5 8000) $(opens pa 10.8.0.5 8000) $(opens pa 10.8.0.5 22)" "no no no yes" "a guest's not, nor what else a group reaches, while the admin's SSH goes on"
+cp "$W/groups.good" "$W/a/wg/groups.rules"; sleep 7
+is "$(word pg 10.8.0.5 8000) $(word pa 10.8.0.5 8000)" "same same" "7 s after a good file: the groups as before"
+kill $ssh_ 2>/dev/null
 echo "== 7b a firewall in front of the second master has the link's port closed"
 at hb iptables-nft -t mangle -A PREROUTING -i inet -p udp --dport 51823 -m conntrack --ctstate NEW -j DROP; stop b; sleep 5; start b; own_ports b
 under "$(until_ok 60 get pa 10.8.0.5 8000)" 45 "it dials out itself: x is reached again after, s"
