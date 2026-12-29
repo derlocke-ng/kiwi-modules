@@ -7952,9 +7952,12 @@ esac
             unit = read(out, "host-units/kn-%s.service" % name)
             self.assertIn("Restart=on-failure\nRestartSec=300", unit)
         script = read(out, "kiwi/immich-admin.sh").replace("/home/user/docker", out).replace("{1..1000}", "1")
-        r = subprocess.run(["bash", "-c", "sleep() { :; }\npodman() { return 1; }\n" + script], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("Immich does not answer", r.stderr)
+        # it runs and does not answer: tried again. It does not run here (switched off, or kept for another machine): no failure, or
+        # its unit would fail and start for good
+        for runs, rc, said in (("true", 1, "Immich does not answer"), ("false", 0, "Immich does not run here now")):
+            fake = "sleep() { :; }\npodman() { [ \"$1\" = inspect ] && { echo %s; return; }; return 1; }\n" % runs
+            r = subprocess.run(["bash", "-c", fake + script], capture_output=True, text=True)
+            self.assertEqual((r.returncode, said in r.stdout + r.stderr), (rc, True), r.stderr)
         n["node"]["runtime"] = "docker"
         docker = self.render("slow-docker", n)
         for name in ("immich-admin", "immich-accounts"):

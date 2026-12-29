@@ -45,5 +45,7 @@ if [[ -n $done ]]; then
     db find /var/lib/postgresql/data -maxdepth 1 -name '[0-9][0-9].bak' -mtime +14 -exec rm -rf {} + 2>/dev/null || true
     exit 0
 fi
+# (kept for another machine, or switched off: its own start comes with this again. A failure here would try again for good)
+[[ $({{ runtime }} inspect -f '{% raw %}{{.State.Running}}{% endraw %}' {{ container_prefix }}-immich 2>/dev/null) == true ]] || { echo "kiwi: Immich does not run here now"; exit 0; }
 echo "kiwi: Immich does not answer: its admin is not made" >&2
 exit 1
