@@ -35,13 +35,14 @@ derived:
         local ip port
         # Both loaders read a rules file. Never let a name end a quoted argument.
         [[ $PUB_IFACE != *[\"$'\n'$'\r']* && $PUB_IFACE != *\\* ]] || return 1
-        if command -v nft >/dev/null; then
+        if nft list tables >/dev/null 2>&1; then     # (there, and the kernel takes it)
+            # (`& dnat`, the bit: `!= dnat` compares the whole status, which has more bits set)
             {
                 echo 'table inet kiwi_gateway'
                 echo 'delete table inet kiwi_gateway'
                 echo 'table inet kiwi_gateway { chain lan { type filter hook forward priority -10; policy accept;'
                 echo "iifname != \"$PUB_IFACE\" return"
-                echo "ip daddr $DOCKER_SUBNET ct state new ct status != dnat drop"
+                echo "ip daddr $DOCKER_SUBNET ct state new ct status & dnat == 0 drop"
                 echo "oifname != \"$PUB_IFACE\" return"
                 while read -r ip port; do
                     [[ -z $ip ]] || echo "ip daddr $ip udp dport $port return"

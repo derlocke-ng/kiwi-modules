@@ -297,7 +297,7 @@ case "${1:-}" in
         elif grep -qx 'credential_type_minimum: mfa' "$work/group" "$work/everyone"; then
             required=true
         fi
-        k person list -o json 2>/dev/null | grep '^\[ *{.*\]$' > "$work/all" || exit 4
+        k person list -o json 2>/dev/null | grep -E '^\[ *(\]|\{.*\]$)' > "$work/all" || exit 4       # (nobody yet: [])
         : > "$work/enrolled"
         while read -r n; do
             name_ok "$n"

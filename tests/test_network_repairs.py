@@ -359,7 +359,7 @@ systemctl() {
     echo "systemctl $*" >>"$T/log"
     case "$1" in
         list-jobs) echo "$JOB" ;;
-        is-enabled) echo enabled ;;
+        is-enabled) [ "$ON" = yes ] ;;
         is-active) [ "$FW" = yes ] ;;
     esac
 }
@@ -368,7 +368,7 @@ export -f ip iptables iptables-restore nft systemctl
         log = Path(self.tmp, "log")
         log.write_text("")
         e = dict(os.environ, T=self.tmp, KIWI_GW_IPV4_CONF=self.tmp, KIWI_GW_STATE=self.tmp + "/state",
-                 BR="", JOB="", FW="", PATH=self.tmp + ":" + os.environ["PATH"])
+                 BR="", JOB="", FW="", ON="", PATH=self.tmp + ":" + os.environ["PATH"])
         e.update(env)
         r = subprocess.run(["bash", "-c", stub + script.replace("/var/lib/kiwi-gateway", e["KIWI_GW_STATE"]), "bash", action],
                            timeout=10, capture_output=True, text=True, env=e)
@@ -415,7 +415,7 @@ export -f ip iptables iptables-restore nft systemctl
         log = self.run_gateway(command, PUB_IFACE="lan0", DOCKER_SUBNET="172.128.0.0/24")
         self.assertIn("type filter hook forward priority -10", log)
         self.assertIn('iifname != "lan0" return', log)
-        self.assertIn("ip daddr 172.128.0.0/24 ct state new ct status != dnat drop", log)
+        self.assertIn("ip daddr 172.128.0.0/24 ct state new ct status & dnat == 0 drop", log)
         self.assertIn('oifname != "lan0" return\ndrop', log)
         self.assertNotIn("iptables", log)
         script = b.files["kiwi/gw.sh"][0]
@@ -423,12 +423,21 @@ export -f ip iptables iptables-restore nft systemctl
             log = self.run_gateway(cmd, "stop", JOB="1 kn-gateway.service restart running")
             self.assertNotIn("nft delete", log)
             self.assertNotIn("route flush table 128", log)
+            # the machine goes down, or Docker is updated: the gateway is stopped and still enabled
+            log = self.run_gateway(cmd, "stop", ON="yes")
+            self.assertNotIn("nft delete", log)
+            self.assertNotIn("route flush table 128", log)
+        # with automatic detection the card of the last start
+        auto = self.guard_command(self.gateway(iface="").units["kn-gateway-guard.service"], "ExecStart")
+        self.assertEqual(self.run_gateway(auto, PUB_IFACE="", DOCKER_SUBNET="172.128.0.0/24"), "")
+        self.run_gateway(script, BR="br0")
+        self.assertIn('iifname != "lan0" return', self.run_gateway(auto, PUB_IFACE="", DOCKER_SUBNET="172.128.0.0/24"))
         log = self.run_gateway(script, BR="br0")
         self.assertNotIn("route flush table 128", log)
         self.assertNotIn("nft delete", log)
         self.assertIn("ip daddr 192.0.2.1 udp dport 51820 return\ndrop", log)
         self.assertIn("--comment kiwi-gw-endpoint -j ACCEPT", log)
-        log = self.run_gateway(script.replace("command -v nft", "false"), BR="br0")
+        log = self.run_gateway(script.replace("nft list tables", "false"), BR="br0")
         self.assertIn("*mangle\n:KIWI_GW_GUARD", log)
         self.assertIn("-I FORWARD 1 -j KIWI_GW_GUARD", log)
         self.assertIn("--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", log)
@@ -441,6 +450,17 @@ export -f ip iptables iptables-restore nft systemctl
         self.assertIn("ip rule del pref 32710 iif eth0.10 table 128", log)
         self.assertIn("ip rule add pref 32710 iif lan0 table 128", log)
         self.assertNotIn("-D FORWARD -i lan0 -o lan0 -j DROP", log)
+        # a network manager dropped its rule for the LAN: the old drops go all the same
+        shutil.rmtree(Path(self.tmp, "state"))
+        self.assertIn("-D FORWARD -i lan0 -o lan0 -j DROP", self.run_gateway(script, BR="br0"))
+
+    def test_gateway_waits_with_its_rules(self):
+        """While the VPN client does not answer yet, a group of the home network is still held to its rules."""
+        script = self.gateway(mesh=False).files["kiwi/gw.sh"][0]
+        log = self.run_gateway(script, code=1, BR="br0")
+        self.assertNotIn("KIWI_GW_LAN", log)
+        self.assertNotIn("-D FORWARD", log)
+        self.assertIn("hook forward", log)
 
     def test_gateway_change_and_stop(self):
         old = self.gateway(iface="eth0.10").files["kiwi/gw.sh"][0]
@@ -453,7 +473,7 @@ export -f ip iptables iptables-restore nft systemctl
         for pref in ("32700", "32705", "32710"):
             self.assertIn("ip rule del pref " + pref + " iif eth0.10 ", log)
             self.assertIn("ip rule add pref " + pref + " iif eth0 ", log)
-        # Stop while still enabled, after a new bundle replaced gw.sh and the bridge disappeared.
+        # Taken off, after a new bundle replaced gw.sh and the bridge disappeared.
         log = self.run_gateway(old, "stop")
         self.assertIn("route flush table 128", log)
         self.assertIn("iptables -D FORWARD -i eth0 -o br1", log)
