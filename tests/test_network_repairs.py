@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -10,6 +11,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_render as render  # noqa: E402
 from kiwimodules import modules  # noqa: E402
+
+
+DASH = shutil.which("dash") or "sh"       # (Debian's sh, where there is one)
 
 
 class Network(unittest.TestCase):
@@ -120,7 +124,7 @@ class Network(unittest.TestCase):
     esac
 }
 '''
-        subprocess.run(["dash", "-c", stub + script.replace("/run/kiwi-fail2ban-own", str(state))],
+        subprocess.run([DASH, "-c", stub + script.replace("/run/kiwi-fail2ban-own", str(state))],
                        env=dict(os.environ, T=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"]), check=True)
         log = Path(self.tmp, "log").read_text()
         for jail in ("sshd", "nginx"):
@@ -183,7 +187,7 @@ ip6tables() { rules v6 "$@"; }
         path.write_bytes(b"x" * (5 << 20))
         tap = b.files["kiwi/f2b-tap.sh"][0].split("\ntap git ")[0]
         stub = 'podman() { echo login; }; sleep() { exit 0; }\n'
-        subprocess.run(["dash", "-c", stub + tap + '\ntap git git "" login'], timeout=3, check=True)
+        subprocess.run([DASH, "-c", stub + tap + '\ntap git git "" login'], timeout=3, check=True)
         self.assertEqual(path.stat().st_size, 6)
         self.assertEqual(path.read_bytes(), b"login\n")
 
@@ -367,7 +371,7 @@ systemctl() { [ "$1" = is-enabled ] && echo enabled; }
         for word in ("onion.keys", "address", "secret", "client", "name"):
             self.assertIn(word, warnings)
         self.assertNotIn("test'key", warnings)
-        subprocess.run(["dash", "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
+        subprocess.run([DASH, "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
 
     def test_empty_registry_list(self):
         warnings, b = self.warnings({"cache": dict(registries=[])})

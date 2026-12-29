@@ -819,7 +819,6 @@ class StackSpec:
         # this machine's own parts that have a standby: they run only while it holds a permission for
         # them (kiwi-server's kiwi-lease), so nothing starts them but that: not an apply, not a boot
         self.leased = tuple(m for m in (leased or ()) if m in self.modules)
-        self.warnings = []
         self.at_home = bool(at_home)            # a master at home: its own connection is the home line
         self.docker_dir = docker_dir.rstrip("/")
         self.docker_subnet = docker_subnet or DEFAULT_SUBNET[node_type]
