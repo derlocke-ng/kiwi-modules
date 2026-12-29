@@ -1,0 +1,11 @@
+#!/bin/bash
+# Starts BTCPay's PostgreSQL and gives its account the password of the settings, at every start: a database made before it had one, and
+# one from a backup, take today's. The apps beside it in the VPN client's network reach 127.0.0.1 too (pg_hba.conf asks them for it);
+# the socket used here is inside this container only.
+password() {
+    until printf '%s\n' '\set pw `printf %s "$POSTGRES_PASSWORD"`' "ALTER USER postgres PASSWORD :'pw';" \
+            | psql -q -v ON_ERROR_STOP=1 -h /var/run/postgresql -U postgres -d postgres 2>/dev/null; do sleep 0.5; done
+}
+password &
+if [ -x /scripts/migrate-docker-entrypoint.sh ]; then exec /scripts/migrate-docker-entrypoint.sh "$@"; fi     # (BTCPay's own image)
+exec docker-entrypoint.sh "$@"

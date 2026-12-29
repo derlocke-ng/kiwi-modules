@@ -1302,7 +1302,7 @@ move_to 1
                 "nostr-relay": dict(write_pubkeys=["A" * 64], keep_days=-1, max_filter_limit=0, notes_per_hour=-1),
                 "reverse-proxy": dict(TLS, public=True, via=["10.8.0.1"]), "control": {}}
         m, b = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
-        for key in ("btcpay.data_dir", "first account", "127.0.0.1:5432", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
+        for key in ("btcpay.data_dir", "first account", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
                     "tor.socks_policy_accept", "9091/tcp", "ai.studio_key", "/dev/shm", "backup-server.through_vpn",
                     "keep_daily", "write_pubkeys", "keep_days", "max_filter_limit", "notes_per_hour"):
             with self.subTest(key=key):
@@ -11173,7 +11173,7 @@ class TestRotateAttribute(unittest.TestCase):
             "cloud.admin_password", "cloud.database_password", "cloud.signaling_secret", "cloud.turn_secret", "firefox-sync.db_password",
             "immich.admin_password", "immich.db_password", "paperless.admin_password", "paperless.db_password"])
         self.assertEqual(marked, [
-            "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
+            "ai.api_key", "backup.server_password", "btcpay.db_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
             "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
             "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password",
             "turn.secret", "xmpp.admin_password"])

@@ -498,8 +498,6 @@ def _app_warnings(host, role, ms, raw):
         pay = apps["btcpay"].get("pay_hostname") or "pay." + host.hostname
         if pay in onions or (proxy.get("public") and not pay.endswith("." + host.domain)):
             _warn(host, "Keep BTCPay private until you verify the first account. It becomes the admin.")
-        if any(name in apps for name in ("downloader", "xmpp", "onion", "tor")):
-            _warn(host, "BTCPay uses PostgreSQL trust on 127.0.0.1:5432. Other apps sharing vpn-client can connect without a password.")
     ai = apps.get("ai", {})
     if ai.get("engine") == "studio":
         if not ai.get("studio_key") and (ai.get("model") or "studio_context" in (raw.get("ai") or {})):

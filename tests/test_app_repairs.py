@@ -42,6 +42,24 @@ class Apps(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=True)
             self.assertEqual(json.loads(result.stdout), dict(email=email, password=password, isAdministrator=True))
 
+    def test_the_payment_database_asks_for_its_password(self):
+        """Every app behind the VPN client shares 127.0.0.1 with it (downloader, Tor). The image's own pg_hba.conf lets all of them in."""
+        password = "a;b=c' \"d\" $x \\e"
+        for rt in ("podman", "docker"):
+            b = self.stack({"btcpay": dict(db_password=password)}, runtime=rt)
+            svcs = b.compose["services"]
+            hba = [line.split() for line in b.files["kn-btcpay/pg_hba.conf"][0].splitlines() if not line.startswith("#")]
+            self.assertEqual([(x[0], x[-1]) for x in hba], [("local", "trust"), ("host", "scram-sha-256")])
+            self.assertIn("hba_file=/kiwi-pg_hba.conf", svcs["kn-btcpay-db"]["command"])
+            self.assertNotIn("trust", str(svcs["kn-btcpay-db"]))
+            env = {s: dict(x.replace("$$", "$").split("=", 1) for x in svcs[s]["environment"]) for s in svcs if s.startswith("kn-btcpay")}
+            self.assertEqual(env["kn-btcpay-db"]["POSTGRES_PASSWORD"], password)
+            for svc, key in (("kn-btcpay-nbxplorer", "NBXPLORER_POSTGRES"), ("kn-btcpay", "BTCPAY_POSTGRES"), ("kn-btcpay", "BTCPAY_EXPLORERPOSTGRES")):
+                self.assertIn(';Password="a;b=c\' ""d"" $x \\e";', env[svc][key])
+                if rt == "podman":
+                    self.assertNotIn("Password", b.quadlets[svc + ".container"])
+            self.assertNotIn(password, str(b.files["kn-btcpay/db.sh"]))
+
     def test_review_firefox_password(self):
         password = "a@:/#?%'$x: #"
         for rt in ("podman", "docker"):
