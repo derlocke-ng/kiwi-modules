@@ -843,8 +843,8 @@ elif (( rc == 0 )); then
     # No local repository left, even if a previous run succeeded.
     if [[ -n "${missing[*]}" ]] && new_store; then exit 1; fi
     [[ ! -s $dir/offsite-pending ]] || exit 1
-    last=$dir/offsite-last
-    date -u +%FT%TZ > "$last.new" && sync "$last.new" && mv -fT "$last.new" "$last" && sync "$dir" || exit 1
+    when=$dir/offsite-last
+    date -u +%FT%TZ > "$when.new" && sync "$when.new" && mv -fT "$when.new" "$when" && sync "$dir" || exit 1
     if [[ $network == missing ]]; then      # (not done: the other place alone does not bring the network back)
         echo "the copy of this store at the other place is up to date, but not the newest network backup: the other place alone" \
              "does not bring the network back. Tried again next time"
