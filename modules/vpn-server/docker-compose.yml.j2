@@ -44,7 +44,7 @@ services:
       - "{{ public_ip ~ ':' if public_ip else '' }}443:{{ 10443 if runtime == 'docker' else 443 }}/tcp"
 {% endif %}
 {# and what it hands on to a node besides web sites #}
-{% for p in (exposed or {}).get('ports', []) %}
+{% for p in (exposed or {}).get('ports') or [] %}
       - "{{ public_ip ~ ':' if public_ip else '' }}{{ p.port }}:{{ p.port }}/{{ p.proto or 'tcp' }}"
 {% endfor %}
 {% if has_dns and running.get('dns', {}).get('network_mode') == 'vpn-server' %}

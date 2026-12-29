@@ -16,7 +16,7 @@
 {% macro shut_out(s, loc) %}
 {% if (loc.admin or 'allow ' in (loc.config or '') or 'deny ' in (loc.config or '')) and 'allow all' not in (loc.config or '') %}
 {% set fn = (fed.names or {}).get(s.server_name) or {} %}
-{% for c in ((fn.deny or []) + (fn.allow or []) + (fed.deny or [])) | unique %}{% if loc.admin or c not in (fn.allow or []) %}
+{% for c in ((fn.deny | as_list) + (fn.allow | as_list) + (fed.deny | as_list)) | unique %}{% if loc.admin or c not in (fn.allow | as_list) %}
             deny {{ c }};
 {% endif %}{% endfor %}
 {% for c in ((access or {}).names or {}).get(s.same_as or s.server_name, (access or {}).others or []) %}{% for p in c | parallel(mesh_subnets) %}
@@ -27,10 +27,10 @@
 {# who may not open this name: linked networks it is not shared with, VPN groups that reach this machine for others only #}
 {% macro who(s, pad) %}
 {% set fn = (fed.names or {}).get(s.server_name) %}
-{% for c in (fn.allow or []) if fn %}
+{% for c in (fn.allow | as_list) if fn %}
 {{ pad }}allow {{ c }};
 {% endfor %}
-{% for c in ((fn.deny or []) if fn else (fed.deny or [])) %}
+{% for c in ((fn.deny | as_list) if fn else (fed.deny | as_list)) %}
 {{ pad }}deny {{ c }};
 {% endfor %}
 {% set acc = access or {} %}
@@ -49,7 +49,7 @@
 {% set vpn = (module_config or {}).get('vpn-server') or {} %}
 {% set masters = via | as_list | unique | list %}
 {# A linked network can come from its own VPN range. The rules at each name still decide what it may reach. #}
-{% set partners = (fed.names or {}).values() | selectattr('allow') | map(attribute='allow') | sum(start=fed.allow or []) %}
+{% set partners = (fed.names or {}).values() | selectattr('allow') | map(attribute='allow') | map('as_list') | sum(start=fed.allow | as_list) %}
 {% set local = home + ([vpn_ip] | select('dns_address') | list)
                     + (([vpn.wg_subnet, docker_subnet] + partners) | select('network') | list) %}
 {# on a machine that answers the Internet: the network's own names are told to the network and to a LAN, not to strangers #}
@@ -582,15 +582,15 @@ http {
 {% set fn = (fed.names or {}).get(s.server_name) %}
 {% if fn %}
         # federation: shared with these partner addresses, not with the rest of the partners
-{% for c in fn.allow or [] %}
+{% for c in fn.allow | as_list %}
         allow {{ c }};
 {% endfor %}
-{% for c in fn.deny or [] %}
+{% for c in fn.deny | as_list %}
         deny {{ c }};
 {% endfor %}
 {% elif fed.deny %}
         # federation: not shared with partner networks
-{% for c in fed.deny %}
+{% for c in fed.deny | as_list %}
         deny {{ c }};
 {% endfor %}
 {% endif %}

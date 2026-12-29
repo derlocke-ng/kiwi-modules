@@ -28,6 +28,54 @@ firewall:
   scope: host
   rules: []
 
+# The same guard before the stack's disk is mounted and when the endpoints are known.
+derived:
+  guard_rules: |
+    guard() {
+        local ip port
+        # Both loaders read a rules file. Never let a name end a quoted argument.
+        [[ $PUB_IFACE != *[\"$'\n'$'\r']* && $PUB_IFACE != *\\* ]] || return 1
+        if command -v nft >/dev/null; then
+            {
+                echo 'table inet kiwi_gateway'
+                echo 'delete table inet kiwi_gateway'
+                echo 'table inet kiwi_gateway { chain lan { type filter hook forward priority -10; policy accept;'
+                echo "iifname != \"$PUB_IFACE\" return"
+                echo "ip daddr $DOCKER_SUBNET ct state new ct status != dnat drop"
+                echo "oifname != \"$PUB_IFACE\" return"
+                while read -r ip port; do
+                    [[ -z $ip ]] || echo "ip daddr $ip udp dport $port return"
+                done <<< "${1:-}"
+                echo 'drop'
+                echo '}; }'
+            } | nft -f -
+        else
+            # mangle runs before filter, even when Docker inserts an ACCEPT at the head of FORWARD.
+            {
+                echo '*mangle'
+                echo ':KIWI_GW_GUARD - [0:0]'
+                if iptables -t mangle -C FORWARD -j KIWI_GW_GUARD 2>/dev/null; then
+                    echo '-D FORWARD -j KIWI_GW_GUARD'
+                fi
+                echo '-I FORWARD 1 -j KIWI_GW_GUARD'
+                echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -d $DOCKER_SUBNET -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP"
+                while read -r ip port; do
+                    [[ -z $ip ]] || echo "-A KIWI_GW_GUARD -d $ip/32 -p udp --dport $port -j RETURN"
+                done <<< "${1:-}"
+                echo "-A KIWI_GW_GUARD -i \"$PUB_IFACE\" -o \"$PUB_IFACE\" -j DROP"
+                echo COMMIT
+            } | iptables-restore -w 5 --noflush
+        fi
+    }
+  guard_remove: >-
+    nft delete table inet kiwi_gateway 2>/dev/null || true;
+    iptables -t mangle -D FORWARD -j KIWI_GW_GUARD 2>/dev/null || true;
+    iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true;
+    iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
+  gateway_gone: >-
+    f=/var/lib/kiwi-gateway/remove.sh; if [ -f "$f" ]; then /bin/bash "$f" gone; fi;
+    {{ guard_remove }}
+
 templates:
   compose: docker-compose.yml.j2
   gateway_script: gw.sh.j2
@@ -35,7 +83,7 @@ templates:
   systemd_service: kn-gateway.service.j2
 
 outputs:
-  guard: { kind: host_unit, name: kn-gateway-guard.service, when: pub_iface }
+  guard: { kind: host_unit, name: kn-gateway-guard.service }
   gateway_script: { path: "kiwi/gw.sh", mode: 0755 }
   systemd_service: { kind: host_unit, name: kn-gateway.service }
 

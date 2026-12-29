@@ -57,6 +57,8 @@ class AccessRules(unittest.TestCase):
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
+        if path.startswith("gateway/"):
+            context.update(self.renderer.ms.get("gateway").derived)
         if path.startswith("reverse-proxy/"):
             context["running"] = {"fail2ban": {}}
         context.update(changes)
@@ -474,7 +476,7 @@ class AccessRules(unittest.TestCase):
             self.ordered(gw, "endpoints_del() {", "iptables -D $r", "--comment kiwi-gw-endpoint",
                          'ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port"',
                          'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -d "$ip/32" -p udp --dport "$port"',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', "endpoints_add",
+                         'guard "$(endpoints)"', "endpoints_add",
                          "if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then")
             cleanup = gw.split("rules_del() {")[1].split("\n}")[0]
             self.assertIn("iptables -D $r", cleanup.split("done <")[0])
@@ -485,8 +487,11 @@ class AccessRules(unittest.TestCase):
                          'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
                          'iptables -N KIWI_GW_LAN 2>/dev/null || iptables -F KIWI_GW_LAN',
                          'iptables -I FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j KIWI_GW_LAN',
-                         'iptables -I FORWARD -i "$PUB_IFACE" -d "$DOCKER_SUBNET" -m conntrack --ctstate NEW '
-                         '-m conntrack ! --ctstate DNAT -j DROP')
+                         'endpoints_add || exit 1')
+            self.ordered(gw, "hook forward priority -10", "ct state new ct status != dnat drop",
+                         "udp dport $port return", "echo 'drop'")
+            self.ordered(gw, "echo '*mangle'", "-I FORWARD 1 -j KIWI_GW_GUARD",
+                         "--ctstate NEW -m conntrack ! --ctstate DNAT -j DROP", "--dport $port -j RETURN", "-j DROP")
             self.assertEqual(lines(gw, "iptables -A KIWI_GW_LAN"), ["iptables -A KIWI_GW_LAN -s " + r for r in (
                 f"{source} -m conntrack --ctorigdst {NODE} -p tcp --dport 443 -j RETURN",
                 f"{source} -m conntrack --ctorigdst {NODE} -p udp --dport 53 -j RETURN",
@@ -506,13 +511,16 @@ class AccessRules(unittest.TestCase):
                     self.assertIn(cmd.replace(" -I ", " -D "), cleanup)
             self.ordered(cleanup, "-t nat -F KIWI_GW_NAT", "-t nat -X KIWI_GW_NAT")
             remove = cleanup.replace("endpoints_del", ":").split("ip route flush")[0]
-            self.kernel("bash -ec " + shlex.quote("\n".join(variables + commands) + """
-iptables -S FORWARD 3 | grep -q KIWI_GW_LAN
+            guard = gw[gw.index("guard() {"):gw.index("\n}", gw.index("guard() {")) + 2]
+            self.kernel("bash -ec " + shlex.quote("\n".join(variables + ['BRIDGE=br0', guard] + commands) + """
+guard "192.0.2.2 51820"
+iptables -S FORWARD 1 | grep -q KIWI_GW_LAN
 iptables -S KIWI_GW_LAN 4 | grep -q DROP
 remove() {
 """ + remove + """
 }
 remove
+""" + self.renderer.ms.get("gateway").derived["guard_remove"] + """
 for table in filter nat mangle; do
     if iptables -t "$table" -S | grep -Eq '^-(A|N) '; then exit 1; fi
 done

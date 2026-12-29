@@ -329,7 +329,7 @@ iptables -t mangle -A OUTPUT -p tcp --sport 443 ! -d {{ mesh_subnet }} -j MARK -
 {% for port in open %}
 iptables -t mangle -A OUTPUT -p tcp --sport {{ port }} ! -d {{ mesh_subnet }} -j MARK --set-mark 65
 {% endfor %}
-{% for p in (exposed or {}).get('ports', []) %}
+{% for p in (exposed or {}).get('ports') or [] %}
 iptables -t mangle -A OUTPUT -p {{ p.proto or 'tcp' }} --sport {{ p.port }} ! -d {{ mesh_subnet }} -j MARK --set-mark 65
 {% endfor %}
 {% for port in local_rings.values() %}

@@ -3534,16 +3534,15 @@ nc_scan cloud
         self.assertLess(text.index("--ctstate DNAT -j RETURN"), text.index("-A KIWI_GW_NAT -j MASQUERADE"))    # nginx sees who the LAN client is
         # firewalld refuses forwarded LAN traffic without a policy, and a reload must not untrust the stack
         self.assertIn("--policy=kiwi-lan-gateway --set-target=ACCEPT", text)
-        self.assertLess(text.index('--permanent --zone=trusted --add-source="$DOCKER_SUBNET"'), text.index("firewall-cmd -q --reload"))
+        self.assertLess(text.index('$r --zone=trusted --add-source="$DOCKER_SUBNET"'), text.index("firewall-cmd -q --reload"))
         self.assertNotIn("--change-interface=kiwi-mesh-site", text)          # (no mesh app here: nobody comes in there)
         # the node's own mesh address goes straight to its proxy for a LAN client
         self.assertRegex(text, r'-d "\$OWN_MESH_IP" -p tcp -m multiport --dports 80,443 -j DNAT --to-destination "\$PROXY_IP"')
-        # the kill switch: a LAN client's traffic never leaves by the card it came in on. It is the
-        # first rule checked again after a firewall reload. Disabling the service takes it away.
-        kill = 'iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP'
-        self.assertIn(kill, text)
-        self.assertGreater(text.rindex(kill), text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE" -m conntrack ! --ctorigdst "$DOCKER_SUBNET" -j ACCEPT'))
-        self.assertIn('iptables -D FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', text)
+        # An accept in the host's filter chain cannot override a drop in the gateway's own hook.
+        self.assertIn('type filter hook forward priority -10', text)
+        self.assertIn('nft delete table inet kiwi_gateway', text)
+        self.assertLess(text.index('guard "$(endpoints)"'), text.index('ping -c 1 -W 2 "$CONTAINER_IP"'))
+        self.assertGreater(text.rindex("endpoints_add || exit 1"), text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$BRIDGE"'))
         # and the unit stays to watch what a network manager may take away
         unit = next(os.path.join(d, "kn-gateway.service") for d, _s, files in os.walk(out) if "kn-gateway.service" in files)
         with open(unit) as f:
@@ -3554,13 +3553,14 @@ nc_scan cloud
         # with the VPN client (no mesh app) everything goes into it, as it always did
         self.assertIn('ip route replace table 128 default via "$CONTAINER_IP"', text)
         self.assertIn("iptables -t nat -N KIWI_GW_NAT", text)
-        self.assertFalse([ln for ln in text.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
+        active = text[:text.index("untrust() {")] + text[text.index("firewall_del() {"):]
+        self.assertFalse([ln for ln in active.splitlines() if "kiwi-mesh" in ln and " -D " not in ln])      # (only what takes the other way's rules out)
         # a LAN host's own tunnel reaches the masters: UDP to their WireGuard endpoints passes, added after the LAN-to-LAN drop
         self.assertIn('ip rule add pref "$ENDPOINT_PREF" iif "$PUB_IFACE" to "$ip/32" ipproto udp dport "$port" table main', text)
-        self.assertLess(text.index('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP\nendpoints_add'), len(text))
+        self.assertLess(text.index('udp dport $port return'), text.index("echo 'drop'"))
         # a master that has another address now: the watch compares what the rules have with the endpoints there are
         there = subprocess.run(["bash", "-c", "ip() { printf '32700:\\tfrom all to %s iif eth0 ipproto udp dport 51820 lookup main\\n' 203.0.113.9 198.51.100.7; }\n"
-                                "ENDPOINT_PREF=32700\n" + text[text.index("endpoints_there()"):text.index("endpoints_del()")] + "endpoints_there"],
+                                "ENDPOINT_PREF=32700 PUB_IFACE=eth0\n" + text[text.index("endpoints_there()"):text.index("endpoints_del()")] + "endpoints_there"],
                                capture_output=True, text=True)
         self.assertEqual(there.stdout, "198.51.100.7 51820\n203.0.113.9 51820\n", there.stderr)
         self.assertIn("-vpn-client/wg0*.conf", text)
@@ -3605,6 +3605,7 @@ nc_scan cloud
                   '  "route del table 128 default dev kiwi-mesh-b metric 50") [ -s "$T/default" ] || exit 2; : > "$T/default" ;;\n'
                   'esac\nexit 0',
             "iptables": 'echo "iptables $*" >> "$T/log"',
+            "nft": 'echo "nft $*" >> "$T/log"; [ "$1" != -f ] || cat >> "$T/log"',
             "systemctl": "exit 1",
             "ping": 'while [ $# -gt 1 ]; do [ "$1" = -I ] && grep -qx "$2" "$T/up" && exit 0; shift; done\nexit 1',
             "sleep": 'n=$(( $(cat "$T/n" 2>/dev/null || echo 0) + 1 )); echo $n > "$T/n"; [ $n -le 1 ]',
@@ -3618,7 +3619,7 @@ nc_scan cloud
             if os.path.exists(os.path.join(t, name)):
                 os.remove(os.path.join(t, name))
         r = subprocess.run(["bash", path, arg], env=dict(os.environ, PATH=os.path.join(t, "bin") + ":" + os.environ["PATH"], T=t,
-                                                         KIWI_GW_IPV4_CONF=os.path.join(t, "conf")),
+                                                         KIWI_GW_STATE=os.path.join(t, "state"), KIWI_GW_IPV4_CONF=os.path.join(t, "conf")),
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         with open(os.path.join(t, "log")) as f:
@@ -5060,17 +5061,18 @@ machine_answers master 22
             self.assertIn("iptables -D FORWARD %s -j ACCEPT 2>/dev/null || true\n" % way, gw)
         # what a PC at home sends on through this node comes in on kiwi-mesh-site: into the zone trusted, for good and now, once
         # (the default zone passes nothing on)
-        block = gw[gw.index("    for r in --permanent ''; do"):]
-        block = block[:block.index("    done\n") + 9]
+        block = gw[gw.index("    local permanent runtime"):gw.index('    [[ -z $reload ]]')]
         self.assertLess(gw.index(block), gw.index("firewall-cmd -q --reload"))
         t = os.path.join(self.tmp, "home-fw")
         os.makedirs(t)
         with open(os.path.join(t, "firewall-cmd"), "w") as f:
             f.write('#!/bin/bash\na="$*"; case "$*" in *--permanent*) z=%s/for-good ;; *) z=%s/now ;; esac\n'
-                    'case "$*" in *--query-interface=*) grep -qx "${a##*=}" $z 2>/dev/null ;; *"--zone=trusted --change-interface="*) echo "${a##*=}" >> $z ;; *) exit 9 ;; esac\n' % (t, t))
+                    'case "$*" in *--get-zone-of-interface=*) [ -s "$z" ] || exit 2; echo trusted ;; *"--zone=trusted --add-interface="*) echo "${a##*=}" >> "$z" ;; *) exit 9 ;; esac\n' % (t, t))
         os.chmod(os.path.join(t, "firewall-cmd"), 0o755)
         for _ in range(2):
-            subprocess.run(["bash", "-ec", block], env=dict(os.environ, state=t, PATH=t + ":" + os.environ["PATH"]), check=True)
+            lookup = gw[gw.index("zone_of() {"):gw.index("untrust() {")]
+            subprocess.run(["bash", "-ec", lookup + "bind() {\n" + block + "}\nbind"],
+                           env=dict(os.environ, state=t, PATH=t + ":" + os.environ["PATH"]), check=True)
         for marker in ("site", "site--permanent"):
             self.assertTrue(os.path.isfile(os.path.join(t, marker)))
         self.assertEqual((read(t, "for-good"), read(t, "now")), ("kiwi-mesh-site\n", "kiwi-mesh-site\n"))
@@ -5180,7 +5182,7 @@ machine_answers master 22
         self.assertIn('declare -A MASTER=([a]="10.8.0.1" [b]="10.8.0.2") METRIC=([a]=10 [b]=20)', gw)
         self.assertNotIn("CONTAINER_IP", gw)
         self.assertNotIn("iptables -t nat -N KIWI_GW_NAT", gw)
-        self.assertIn('iptables -I FORWARD -i "$PUB_IFACE" -o "$PUB_IFACE" -j DROP', gw)    # the kill switch stays
+        self.assertIn('type filter hook forward priority -10', gw)    # the kill switch stays
         t = os.path.join(self.tmp, "gw2-run")
         log, said = self._run_gw(path, t, "start")
         self.assertIn("ip rule add pref 32710 iif eth0 table 128\n", log)
@@ -5203,7 +5205,7 @@ machine_answers master 22
         self.assertIn("iptables -I FORWARD -i kiwi-mesh-+ -o eth0 -m state --state RELATED,ESTABLISHED -j ACCEPT\n", log)
         self.assertIn("iptables -t nat -I POSTROUTING -o kiwi-mesh-+ -j MASQUERADE\n", log)
         self.assertIn("iptables -t mangle -I FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu\n", log)
-        self.assertLess(log.index("-I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT"), log.rindex("-C FORWARD -i eth0 -o eth0 -j DROP"))
+        self.assertLess(log.index("-I FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT"), log.rindex('oifname != "eth0" return'))
         self.assertIn("internet through kiwi-mesh-a", said)
         # the first master does not answer: the LAN's internet through the second, at a better metric
         with open(os.path.join(t, "up"), "w") as f:
@@ -5227,7 +5229,7 @@ machine_answers master 22
         log, _said = self._run_gw(path, t, "stop")
         for line in ("ip route flush table 128", "iptables -t mangle -D " + mark.strip(), "iptables -t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE",
                      "iptables -t mangle -D FORWARD -o kiwi-mesh-+ -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu",
-                     "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "iptables -D FORWARD -i eth0 -o eth0 -j DROP"):
+                     "iptables -D FORWARD -i eth0 -o kiwi-mesh-+ -j ACCEPT", "nft delete table inet kiwi_gateway"):
             self.assertIn(line + "\n", log)
         # mesh.sh: each peer carries the internet for the LAN, its routes go into the gateway's table only
         self.assertEqual(subprocess.run(["bash", "-n", os.path.join(out, "kiwi", "mesh.sh")]).returncode, 0)
@@ -10112,10 +10114,10 @@ class TestOnion(unittest.TestCase):
         self.assertIn("printf '%s\\n' descriptor:x25519:ANNAKEY > \"$D/cloud/authorized_clients/anna.auth\"", script)
         self.assertNotIn("vault/authorized_clients/anna", script)             # open to anyone with the address
         self.assertIn("su-exec tor tor -f /etc/tor/torrc &", script)
-        addresses = re.search(r'^ADDRESSES="([^"]*)"', script, re.M).group(1).split()
+        addresses = re.search(r'^    set -- (.*)$', script, re.M).group(1).split()
         self.assertEqual(addresses, ["vault=" + self.KEYS["vault"]["address"]])    # cloud is for anna only: not asked
         # what it found, for the status pages: name, address, answer, when; replaced whole each round
-        self.assertIn('printf \'%s %s %s %s\\n\' "${na%%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"', script)
+        self.assertIn('printf \'%s %s %s %s\\n\' "${na%=*}" "$a" "${code:-000}" "$(date +%s)" >> "$CHECK.new"', script)
         self.assertIn('mv -f "$CHECK.new" "$CHECK"', script)
         self.assertIn("CHECK=${KIWI_CHECK:-/var/lib/tor/kiwi-check}", script)
         self.assertIn('-x "socks5h://localhost/var/lib/tor/self-check.sock"', script)
@@ -10137,8 +10139,8 @@ class TestOnion(unittest.TestCase):
         # the check run for real (its part of the script, under set -eu as there): an address that
         # does not answer is written down and the check goes on; three rounds of it and Tor ends.
         # Until 0.79.1 the first curl that failed ended the check itself, quietly
-        part = script[script.index("ADDRESSES="):script.index(") &") + 1]
-        part = re.sub(r'^ADDRESSES=.*$', 'ADDRESSES="vault=live.onion cloud=dead.onion"', part, flags=re.M)
+        part = script[script.index("CHECK=${KIWI_CHECK"):script.index(") &") + 1]
+        part = re.sub(r'^    set -- .*$', '    set -- vault=live.onion cloud=dead.onion', part, flags=re.M)
         base = tempfile.mkdtemp()
         for name, body in (("su-exec", 'shift; exec "$@"'),
                            ("curl", 'for a; do u=$a; done\ncase "$u" in *dead*) printf 000; exit 7 ;; esac\nprintf 200')):

@@ -9,6 +9,7 @@ Requires=docker.service
 After=kiwi-stack.service network-online.target
 {% endif %}
 Wants=kiwi-stack.service
+Requires=kn-gateway-guard.service
 
 [Service]
 # sets the routing up, then watches it: a network manager may drop the rule and the routes
@@ -22,10 +23,9 @@ TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
+Also=kn-gateway-guard.service
 
 # an apply in which this unit does not start ends with an error (kiwi-stack): the LAN has no way out without it
 [X-Kiwi]
 Needed=yes
-# A reload would discard other runtime rules.
-Gone=f=/var/lib/kiwi-gateway/policy; if [ -f "$f" ]; then firewall-cmd -q --policy=kiwi-lan-gateway --remove-egress-zone=ANY; firewall-cmd -q --permanent --delete-policy=kiwi-lan-gateway && rm -f "$f"; fi
-Gone=for r in --permanent ''; do f=/var/lib/kiwi-gateway/site${r}; if [ -f "$f" ]; then firewall-cmd -q $r --zone=trusted --remove-interface=kiwi-mesh-site && rm -f "$f"; fi; done
+Gone={{ gateway_gone }}

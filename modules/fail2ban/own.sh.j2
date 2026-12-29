@@ -63,16 +63,29 @@ fi
 now="$now@$started"
 [ "$now" = "$was" ] && exit 0
 # one call into the container: every jail, every address, never banned and let out
-printf '%s\n' "${now%@*}" | $rt exec -i {{ container_prefix }}-fail2ban sh -c '
+if printf '%s\n' "${now%@*}" | $rt exec -i {{ container_prefix }}-fail2ban sh -c '
     read -r ips
     jails=$(fail2ban-client status | sed -n "s/.*Jail list:[[:space:]]*//p" | tr "," " ")
     [ -n "$jails" ] || exit 1               # (it starts and has none yet: told in a minute, not remembered as told)
+    failed=0
     for j in $jails; do
         for ip in $ips; do
-            fail2ban-client set "$j" addignoreip "$ip" >/dev/null 2>&1 || exit 1
+            fail2ban-client set "$j" addignoreip "$ip" >/dev/null 2>&1 || failed=1
             fail2ban-client set "$j" unbanip "$ip" >/dev/null 2>&1
         done
+    done
+    # A previous try or a reload may already have removed it. Retry only if it is still there or we cannot tell.
+    for j in $jails; do
         for ip in $1; do
-            fail2ban-client set "$j" delignoreip "$ip" >/dev/null 2>&1 || exit 1
+            fail2ban-client set "$j" delignoreip "$ip" >/dev/null 2>&1 && continue
+            left=$(fail2ban-client get "$j" ignoreip) || failed=1
+            echo "$left" | tr " \t" "\n" | grep -Fxq -e "$ip" -e "$ip/32" -e "$ip/128" && failed=1
         done
-    done' sh "$old" && printf '%s' "$now" > /run/kiwi-fail2ban-own
+    done
+    exit "$failed"' sh "$old"; then
+    printf '%s' "$now" > /run/kiwi-fail2ban-own
+else
+    # Some jails already have the new list. Remember both sets until the retry, even if a home changes back.
+    [ -z "$old" ] || printf '%s' "${now%@*}$old @$started" > /run/kiwi-fail2ban-own
+    exit 1
+fi

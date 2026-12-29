@@ -172,6 +172,20 @@ def _ipv4(value, bits=False):
         return False
 
 
+def _lan_rule(rule):
+    w = str(rule).split()
+    if not w or not _ipv4(w[0], bits=True):
+        return False
+    if len(w) == 2:
+        return w[1] in ("all", "drop")
+    if len(w) != 4 or w[1] != "to" or not _ipv4(w[2], bits=True):
+        return False
+    for part in w[3].split(","):
+        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
+            return False
+    return True
+
+
 def _vpn_targets(entries, share=False):
     """What goes into groups.rules or a link's share. A name can be unknown (a machine that left);
     a bad address or port would keep the whole file from loading."""
@@ -372,7 +386,7 @@ def _jinja():
     env.tests["dns_address"] = lambda value: isinstance(value, str) and "%" not in value and (_address(value, 4) or _address(value, 6))
     env.tests["ipv4_address"] = lambda value: isinstance(value, str) and _address(value, 4)
     # what a VPN server's rules take: settings that reach iptables (vpn-server)
-    env.tests.update(ipv4=_ipv4, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
+    env.tests.update(ipv4=_ipv4, lan_rule=_lan_rule, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
     _ENV = env
     return env
 
@@ -1012,10 +1026,8 @@ class Renderer:
         the published port can look like an IPv6 visitor."""
         if "reverse-proxy" not in ordered:
             return "127.0.0.1"
-        if spec.runtime == "docker":
-            return base["proxy_netns_ip"]
         cfg = spec.module_config.get("reverse-proxy") or {}
-        if cfg.get("network_mode"):
+        if spec.runtime == "docker" or cfg.get("network_mode"):
             return base.get("proxy_netns_ip") or "127.0.0.1"
         listen = str(cfg.get("listen") or "").strip()
         if listen and listen != "0.0.0.0":

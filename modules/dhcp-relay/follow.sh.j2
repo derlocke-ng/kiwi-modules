@@ -5,7 +5,7 @@
 # for its old address with that address (Pi-hole's DHCP is authoritative), so devices keep theirs.
 # Halves of the range on both at once gave a device another address at nearly every restart: each
 # Pi-hole refused the other's leases (tests/drills/dhcp-pair.sh, 22 Nov 2026).
-VIP="{{ follow.split('/')[0] | shdouble }}"
+VIP="{{ (follow | string).split('/')[0] | shdouble }}"
 pid=""
 stop() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; exit 0; }
 trap stop TERM INT

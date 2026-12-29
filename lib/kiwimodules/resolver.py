@@ -367,20 +367,6 @@ def resolve_settings(role, host, modset=None):
     return host.role_settings
 
 
-def _lan_rule(rule):
-    w = rule.split()
-    if not w or not modmod._ipv4(w[0], bits=True):
-        return False
-    if len(w) == 2:
-        return w[1] in ("all", "drop")
-    if len(w) != 4 or w[1] != "to" or not modmod._ipv4(w[2], bits=True):
-        return False
-    for part in w[3].split(","):
-        if part != "any" and not (re.fullmatch(r"(tcp|udp):[0-9]{1,5}", part) and 1 <= int(part.split(":")[1]) <= 65535):
-            return False
-    return True
-
-
 def _network_warnings(host):
     apps = host.module_settings
 
@@ -462,7 +448,7 @@ def _network_warnings(host):
             if app in apps and apps[app][key] < minimum:
                 warn(app + "." + key, apps[app][key], "use %d or more" % minimum)
     for rule in apps.get("gateway", {}).get("lan_groups", []):
-        if not _lan_rule(rule):
+        if not modmod._lan_rule(rule):
             warn("gateway.lan_groups", rule, "check the subnet, destination and ports")
     if "cache" in apps and not apps["cache"]["registries"]:
         _warn(host, "cache.registries is empty. There is no registry mirror to answer /v2/.")

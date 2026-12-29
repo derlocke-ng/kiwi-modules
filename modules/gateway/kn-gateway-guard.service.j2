@@ -1,17 +1,24 @@
 [Unit]
 Description=Keep LAN traffic on the VPN during boot
 DefaultDependencies=no
-After=firewalld.service
+After=local-fs.target nftables.service ufw.service
 Wants=network-pre.target
 Before=network-pre.target kn-gateway.service
+PartOf=kn-gateway.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment={{ ('LAN=' ~ pub_iface) | replace('%', '%%') | tojson }}
-Environment="STACK={{ docker_subnet }}"
-ExecStart=/bin/bash -c 'iptables -C FORWARD -i "$$LAN" -o "$$LAN" -j DROP || iptables -I FORWARD -i "$$LAN" -o "$$LAN" -j DROP'
-ExecStart=/bin/bash -c 'set -- FORWARD -i "$$LAN" -d "$$STACK" -m conntrack --ctstate NEW -m conntrack ! --ctstate DNAT -j DROP; iptables -C "$$@" || iptables -I "$$@"'
+Environment={{ ('PUB_IFACE=' ~ pub_iface) | replace('%', '%%') | tojson }}
+Environment="DOCKER_SUBNET={{ docker_subnet }}"
+# No stack disk or running firewalld needed here. With automatic detection the route is known only later.
+ExecStart=:/bin/bash -c {{ (guard_rules ~ '\n[[ -z $PUB_IFACE ]] || guard') | replace('%', '%%') | tojson }}
+# The gateway may never have reached ExecStart. Keep the guard over a restart, also when the stack restarts both units.
+ExecStop=:/bin/bash -c {{ ('systemctl list-jobs --no-legend | grep -Eq "kn-gateway(-guard)?[.]service +([^ ]*-)?restart " && exit 0; ' ~ gateway_gone) | tojson }}
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=kn-gateway.service
+
+[X-Kiwi]
+Needed=yes
+Gone={{ gateway_gone }}
