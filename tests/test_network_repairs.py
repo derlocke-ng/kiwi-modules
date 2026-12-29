@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_render as render  # noqa: E402
 from kiwimodules import modules  # noqa: E402
+from kiwimodules.util import KiwiError  # noqa: E402
 
 
 DASH = shutil.which("dash") or "sh"       # (Debian's sh, where there is one)
@@ -85,7 +86,7 @@ class Network(unittest.TestCase):
 
     def test_dns_check(self):
         for listen in ("192.168.1.30", "0.0.0.0", ""):
-            b = self.stack({"dns": dict(listen=listen), "vip": dict(address="192.168.1.70/24")})
+            b = self.stack({"dns": dict(listen=listen), "vip": dict(address="192.168.1.70/24", password="pairpass")})
             env = b.compose["services"]["kn-vip"]["environment"]
             script = (HERE.parent / "images/keepalived/start.sh").read_text().split("mkdir -p")[0]
             result = subprocess.run(["sh", "-ec", script + 'echo "$checks"'], check=True, capture_output=True,
@@ -953,7 +954,7 @@ esac
 
     def test_vip_settings(self):
         warnings, _ = self.warnings({"vip": dict(address="192.168.300.0/35", interface="lan 1", peers=["192.0.2.300"],
-                                                  check_ping=["bad address", "gateway.home"])})
+                                                  check_ping=["bad address", "gateway.home"], password="kiwi")})
         for key in ("address", "router_id", "peers", "interface", "check_ping", "password"):
             self.assertIn("vip." + key, warnings)
         self.assertNotIn("gateway.home", warnings)
@@ -996,6 +997,40 @@ esac
             self.assertIn(word, warnings)
         self.assertNotIn("test'key", warnings)
         subprocess.run([DASH, "-n"], input=b.files["kn-onion/etc/start.sh"][0], text=True, check=True)
+
+    def test_a_master_without_the_socks_names_fetches_them_soon_after_a_boot(self):
+        """A master in RAM boots without the file; on a disk it is there, and nothing is fetched twice."""
+        b = self.stack({"dns": dict(mullvad_socks=True)}, master=True, docker_dir="/srv/stack")
+        self.assertIn("OnBootSec=1min\n", b.units["km-mullvad-socks-first.timer"])
+        self.assertNotIn("Randomized", b.units["km-mullvad-socks-first.timer"])
+        first = b.units["km-mullvad-socks-first.service"]
+        script = b.files["kiwi/mullvad-socks.sh"][0]
+        path = re.search(r"dir='(.*)'", script).group(1) + "/" + re.search(r"(?m)^hosts=(.*)$", script).group(1)
+        self.assertIn("ConditionPathExists=!%s\n" % path, first)
+        self.assertIn(re.search(r"ExecStart=/usr/bin/systemctl start (.*)", first).group(1), b.units)
+        self.assertFalse([u for u in self.stack({"dns": dict(mullvad_socks=False)}, master=True).units if "mullvad" in u])
+
+    def test_both_folders_of_the_image_cache_share_its_size(self):
+        for size, half in (("20g", 10240), ("5g", 2560), ("300m", 150), ("1m", 1)):
+            conf = self.stack({"cache": dict(files_size=size)}).files["kn-cache/files-nginx.conf"][0]
+            self.assertTrue(conf.startswith("# The install images"))
+            self.assertEqual(re.findall("max_size=([^ ]+)", conf), ["%dm" % half] * 2)
+        for size in ("", "0g", "00m"):                      # nothing kept: the images of today went at the next start
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(KiwiError, "cache.files_size is empty or 0"):
+                    self.stack({"cache": dict(files_size=size)})
+                self.stack({"cache": dict(files_size=size, files=False)})
+                with self.assertRaisesRegex(KiwiError, "cache.apt_size is empty or 0"):
+                    self.stack({"cache": dict(apt_size=size)})
+                self.stack({"cache": dict(apt_size=size, apt=False)})
+        self.assertIn("max_size=7g ", self.stack({"cache": dict(apt_size="7g")}).files["kn-cache/apt-nginx.conf"][0])
+
+    def test_the_caches_ask_the_networks_dns(self):
+        for runtime in ("podman", "docker"):
+            b = self.stack({"cache": {}, "reverse-proxy": {}}, runtime=runtime)
+            server = re.search(r"resolver (\S+) valid", b.files["kn-nginx/nginx.conf"][0]).group(1)
+            for name in ("files", "apt"):
+                self.assertEqual(re.findall(r"resolver ([^;]*) valid", b.files["kn-cache/%s-nginx.conf" % name][0]), [server])
 
     def test_empty_registry_list(self):
         warnings, b = self.warnings({"cache": dict(registries=[])})

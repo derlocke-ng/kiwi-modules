@@ -1,10 +1,13 @@
 """What reaches the apps, what they keep and how they start again."""
+import contextlib
 import fcntl
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import quote
 import unittest
@@ -30,7 +33,7 @@ class Apps(unittest.TestCase):
         return self.renderer.render(spec)
 
     def test_review_payment_json(self):
-        email, password = '"a"@box.home', 'words: # " $x\nnext'
+        email, password = '"a"@box.home', 'words: # " $x é\U0001f600\U0001f95d \'q\' \\s <1>\nnext'
         for rt in ("podman", "docker"):
             b = self.stack({"btcpay": dict(admin_email=email, admin_password=password)}, runtime=rt)
             env = dict(s.replace("$$", "$").split("=", 1) for s in b.compose["services"]["kn-btcpay"]["environment"])
@@ -38,9 +41,178 @@ class Apps(unittest.TestCase):
                 data, mode = b.files["kiwi/env/kn-btcpay.env"]
                 self.assertEqual(mode, 0o600)
                 self.assertIn("KIWI_ADMIN_PASSWORD=" + env["KIWI_ADMIN_PASSWORD"], data.splitlines())
-            script = b.files["kn-btcpay/start.sh"][0].split("    size=")[0] + '    echo "$body"\n}\nadmin'
-            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=True)
-            self.assertEqual(json.loads(result.stdout), dict(email=email, password=password, isAdministrator=True))
+            with tempfile.TemporaryDirectory() as tmp:
+                said, state = self.run_payment(b.files["kn-btcpay/start.sh"][0], env, tmp)
+                self.assertEqual(state["asked"][0], dict(email=email, password=password, isAdministrator=True))
+                self.assertTrue(os.path.exists(tmp + "/kiwi-admin"), said)      # (so its login worked, with the same password)
+                self.assertNotIn(password.split("\n")[0], said)
+
+    def test_a_backslash_in_the_admins_password_is_one(self):
+        b = self.stack({"btcpay": dict(admin_password="as below")})
+        env = dict(s.replace("$$", "$").split("=", 1) for s in b.compose["services"]["kn-btcpay"]["environment"])
+        # the last two: the password's own \\ud8.. before a half of an emoji is no half of one
+        for word in ("a\\ud83d\\ude00 b\\\\\U0001f600", "\\ud8zz\\\\ \\x5c\\", "\\ud83d\udc00 more", "\\ud8zz\udc00 more"):
+            with self.subTest(word=ascii(word)), tempfile.TemporaryDirectory() as tmp:
+                said, state = self.run_payment(b.files["kn-btcpay/start.sh"][0], dict(env, KIWI_ADMIN_PASSWORD=json.dumps(word)), tmp)
+                self.assertEqual(state["asked"][0]["password"], word)
+                self.assertTrue(os.path.exists(tmp + "/kiwi-admin"), said)
+                self.assertNotIn("ud8", said)
+
+    PAY = r"""
+import base64, http.server, json, os, signal, sys
+tmp = sys.argv[1]
+addr, port = os.environ["BTCPAY_BIND"].split(":")
+state = json.load(open(tmp + "/state")) if os.path.exists(tmp + "/state") else {}
+state.setdefault("binds", []).append(addr); state.setdefault("asked", [])
+if state.get("stubborn"): signal.signal(signal.SIGTERM, signal.SIG_IGN)
+def save(): json.dump(state, open(tmp + "/new", "w")); os.replace(tmp + "/new", tmp + "/state")
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def answer(self, code):
+        save(); self.send_response(code); self.send_header("Content-Length", "0"); self.end_headers()
+    def do_POST(self):
+        ask = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        state["asked"].append(ask)
+        if state.get("late"): state["late"] -= 1; return self.answer(503)
+        if state.get("admin"): return self.answer(401)
+        if len(ask["password"]) < 6: return self.answer(422)
+        state["admin"] = [ask["email"], ask["password"]]; self.answer(201)
+    def do_GET(self):
+        login = base64.b64decode(self.headers["Authorization"].split()[1]).decode("utf-8", "surrogatepass")
+        self.answer(200 if login == ":".join(state["admin"]) and not state.get("no_login") else 401)
+save()
+http.server.HTTPServer((addr, int(port)), H).serve_forever()
+"""
+
+    def run_payment(self, script, env, tmp, state=None, secs=20):
+        """start.sh against a stand-in for BTCPay, until it is open to all and has been asked, or stays closed. What it said, what the stand-in saw."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = str(s.getsockname()[1])
+        Path(tmp, "pay.py").write_text(self.PAY)
+        if state is not None:
+            Path(tmp, "state").write_text(json.dumps(state))
+        script = (script.replace("/app/docker-entrypoint.sh", "%s %s/pay.py %s" % (sys.executable, tmp, tmp)).replace("49392", port)
+                  .replace("/datadir", tmp).replace("sleep 5", "sleep 0.1").replace("{1..150}", "{1..5}"))
+        self.assertTrue(script.startswith("#!/bin/bash\n"))
+        with open(tmp + "/said", "w") as out:
+            p = subprocess.Popen(["bash", "-c", script], stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                                 env=dict(os.environ, **dict(env, BTCPAY_BIND="0.0.0.0:" + port)))
+            try:
+                for _ in range(secs * 10):
+                    time.sleep(0.1)
+                    said = Path(tmp, "said").read_text()
+                    seen = json.loads(Path(tmp, "state").read_text()) if os.path.exists(tmp + "/state") else {}
+                    # asked, and what came of it: the mark, or why not (on a busy machine that is not half a second later)
+                    over = os.path.exists(tmp + "/kiwi-admin") or "could not make" in said or "did not let" in said
+                    if "stays closed" in said or (seen.get("binds") or [""])[-1] == "0.0.0.0" and (over or not env["KIWI_ADMIN_PASSWORD"]):
+                        break
+                time.sleep(0.5)
+            finally:
+                os.killpg(p.pid, 9)
+                p.wait()
+        return Path(tmp, "said").read_text(), json.loads(Path(tmp, "state").read_text())
+
+    def pay(self, state=None, mark=False, name="", tor=False, password="Admin-pass-1"):
+        """(binds in their order, is the mark there, what was said) of one start, with a public name, a Tor address or neither."""
+        proxy = dict(public="example" in name, via=["10.8.0.1"] if "example" in name else [], onion={"pay.box.home": "x.onion"} if tor else {})
+        b = self.stack({"btcpay": dict(admin_password=password, pay_hostname=name), "reverse-proxy": proxy})
+        env = dict(x.replace("$$", "$").split("=", 1) for x in b.compose["services"]["kn-btcpay"]["environment"])
+        with tempfile.TemporaryDirectory() as tmp:
+            if mark:
+                Path(tmp, "kiwi-admin").touch()
+            said, seen = self.run_payment(b.files["kn-btcpay/start.sh"][0], env, tmp, state or {})
+            self.assertNotIn(password or "-pass-", said)
+            return [x for x in seen["binds"]], os.path.exists(tmp + "/kiwi-admin"), said
+
+    def test_strangers_reach_the_payment_page_only_once_it_has_an_admin(self):
+        both = ["127.0.0.1", "0.0.0.0"]
+        there = {"admin": ["me@box.home", "changed since"]}
+        for what in (dict(name="pay.example.org"), dict(tor=True)):
+            with self.subTest(what=what):
+                self.assertEqual(self.pay(**what)[:2], (both, True))
+                self.assertEqual(self.pay(dict(late=3), **what)[:2], (both, True))           # it was still starting
+                self.assertEqual(self.pay(there, **what)[:2], (both, True))                  # an earlier version, or a restore, without the mark
+                self.assertEqual(self.pay(there, password="", **what)[:2], (both, True))     # made by hand: nobody is locked out
+                self.assertEqual(self.pay(there, mark=True, **what)[:2], (["0.0.0.0"], True))
+                for word in ("", "short"):
+                    binds, mark, said = self.pay(password=word, **what)
+                    self.assertEqual((binds, mark), (["127.0.0.1"], False))
+                    self.assertIn("btcpay.admin_password", said)
+                self.assertEqual(self.pay(dict(stubborn=True), **what)[:2], (both, True))    # one that does not end when it is asked
+                binds, mark, said = self.pay(dict(no_login=True), **what)                    # all the same there is an admin now, and it is asked again
+                self.assertEqual((binds, mark), (both, True))
+                self.assertIn("did not let the new admin in", said)
+
+    def test_inside_the_network_the_payment_page_opens_at_once(self):
+        for name in ("", "shop.box.home"):
+            self.assertEqual(self.pay(name=name)[:2], (["0.0.0.0"], True))
+        binds, mark, said = self.pay(password="")
+        self.assertEqual((binds, mark), (["0.0.0.0"], False))
+        self.assertIn("the first account made on the page becomes the admin", said)
+
+    def test_the_payment_database_asks_for_its_password(self):
+        """Every app behind the VPN client shares 127.0.0.1 with it (downloader, Tor). The image's own pg_hba.conf lets all of them in."""
+        password = "a;b=c' \"d\" $x \\e"
+        for rt in ("podman", "docker"):
+            b = self.stack({"btcpay": dict(db_password=password)}, runtime=rt)
+            svcs = b.compose["services"]
+            hba = [line.split() for line in b.files["kn-btcpay/pg_hba.conf"][0].splitlines() if not line.startswith("#")]
+            self.assertEqual([(x[0], x[-1]) for x in hba], [("local", "trust"), ("host", "scram-sha-256")])
+            self.assertIn("hba_file=/kiwi-pg_hba.conf", svcs["kn-btcpay-db"]["command"])
+            self.assertNotIn("trust", str(svcs["kn-btcpay-db"]))
+            env = {s: dict(x.replace("$$", "$").split("=", 1) for x in svcs[s]["environment"]) for s in svcs if s.startswith("kn-btcpay")}
+            self.assertEqual(env["kn-btcpay-db"]["POSTGRES_PASSWORD"], password)
+            for svc, key in (("kn-btcpay-nbxplorer", "NBXPLORER_POSTGRES"), ("kn-btcpay", "BTCPAY_POSTGRES"), ("kn-btcpay", "BTCPAY_EXPLORERPOSTGRES")):
+                self.assertIn(';Password="a;b=c\' ""d"" $x \\e";', env[svc][key])
+                if rt == "podman":
+                    self.assertNotIn("Password", b.quadlets[svc + ".container"])
+            self.assertNotIn(password, str(b.files["kn-btcpay/db.sh"]))
+
+    def run_database(self, server, minute=60, password="pass-of-today;'1", entry="docker-entrypoint.sh"):
+        """db.sh with a stand-in for PostgreSQL: a socket, a port at 127.0.0.1 and an account's password, each a file SERVER makes and changes."""
+        script = self.stack({"btcpay": dict(db_password=password)}).files["kn-btcpay/db.sh"][0]
+        with tempfile.TemporaryDirectory() as tmp:
+            script = script.replace("/scripts/", tmp + "/")
+            for name, body in ((entry, server), ("psql", """
+case "$*" in
+    *"-h 127.0.0.1 "*) [ -e "$T/port" ] || { echo "psql: error: connection refused" >&2; exit 2; }
+        [ "$PGPASSWORD" = "$(cat "$T/role")" ] || { echo "psql: error: password authentication failed" >&2; exit 2; } ;;
+    *) [ -e "$T/socket" ] || exit 2; grep -q "ALTER USER postgres PASSWORD :'pw';" && printf %s "$POSTGRES_PASSWORD" > "$T/role"; echo >> "$T/set" ;;
+esac""")):
+                Path(tmp, name).write_text("#!/bin/bash\n" + body + "\n")
+                os.chmod(os.path.join(tmp, name), 0o755)
+            with open(tmp + "/said", "w") as out:
+                p = subprocess.Popen(["bash", "-c", script.replace(" -ge 60 ", " -ge %d " % minute).replace("pause=5", "pause=0.2"), "db.sh", "postgres"],
+                                     stdout=out, stderr=out, start_new_session=True,
+                                     env=dict(os.environ, T=tmp, PATH=tmp + ":" + os.environ["PATH"], POSTGRES_PASSWORD=password))
+                try:
+                    code = p.wait(20)
+                finally:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(p.pid, 9)                 # (a container ends with its first process, and the loop with it)
+            said = Path(tmp, "said").read_text()
+            self.assertNotIn("pass-of-today", said)
+            return code, said, *(Path(tmp, x).read_text() if os.path.exists(tmp + "/" + x) else "" for x in ("role", "set"))
+
+    def test_the_payment_database_has_the_password_in_the_server_that_stays(self):
+        # the first server is only for an upgrade, and what it had is lost: the role comes back as it was before
+        code, said, role, tried = self.run_database("""
+echo before > "$T/role"; touch "$T/socket"; sleep 0.7; rm "$T/socket"
+echo before > "$T/role"; sleep 0.3; touch "$T/socket" "$T/port"; sleep 1.5; wc -l < "$T/set" > "$T/then"; sleep 0.8; [ "$(wc -l < "$T/set")" = "$(cat "$T/then")" ]""")
+        self.assertEqual((code, said, role), (0, "", "pass-of-today;'1"))       # (and it stops once the login works)
+
+    def test_an_upgrade_of_the_payment_database_has_a_folder_to_write_to(self):
+        # pg_upgrade writes where it is started, and that was /: read only for everybody under podman
+        code, said, role, tried = self.run_database('echo "$PWD $*"', entry="migrate-docker-entrypoint.sh")
+        self.assertEqual((code, said), (0, "/tmp postgres\n"))
+
+    def test_a_payment_database_that_never_takes_its_password_says_so_once(self):
+        code, said, role, tried = self.run_database('sleep 3', minute=1)
+        self.assertRegex(said, r"\Akiwi: after a minute .* Last answer: psql: error: connection refused\n\Z")
+        code, said, role, tried = self.run_database('echo started >&2', password="")
+        self.assertEqual((code, tried), (1, ""))
+        self.assertRegex(said, r"\Akiwi: btcpay.db_password is empty.*\n\Z")
 
     def test_review_firefox_password(self):
         password = "a@:/#?%'$x: #"
@@ -238,7 +410,53 @@ curl() {
         script = self.stack({"btcpay": {}}).files["kn-btcpay/start.sh"][0]
         self.assertIn("sleep 5", script)
         self.assertNotIn("tries", script)
-        self.assertIn("first account", self.renderer.ms.get("btcpay").logins[0].note)
+        self.assertIn("once it has an admin", self.renderer.ms.get("btcpay").logins[0].note)
+
+    def well(self, service, proc="", addr="", tcp=(), udp=()):
+        """Does a container's health check pass, with these programs, addresses and open ports?"""
+        test = service["healthcheck"]["test"]
+        self.assertEqual(test[0], "CMD-SHELL")
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, name in enumerate(proc.split()):
+                os.makedirs("%s/proc/%d" % (tmp, i + 1))
+                Path(tmp, "proc", str(i + 1), "comm").write_text(name + "\n")
+            os.makedirs(tmp + "/proc/net")
+            for name, state, ports in (("tcp", "0A", tcp), ("udp", "07", udp)):
+                Path(tmp, "proc/net", name).write_text("  sl  local_address rem_address   st\n" + "".join(
+                    "%4d: 0100007F:%04X 00000000:0000 %s 00000000:00000000\n" % (i, port, state) for i, port in enumerate(ports)))
+            Path(tmp, "ip").write_text("#!/bin/sh\necho '2: lan0    inet %s brd 192.168.1.255 scope global lan0'\n" % addr)
+            os.chmod(tmp + "/ip", 0o755)
+            return subprocess.run(["sh", "-c", test[1].replace("$$", "$").replace("/proc/", tmp + "/proc/")],
+                                  env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"])).returncode == 0
+
+    def test_an_update_that_leaves_a_network_app_dead_is_seen(self):
+        dhcp = dict(dhcp_enabled=True, dhcp_start="192.168.1.100", dhcp_end="192.168.1.200", dhcp_router="192.168.1.1")
+        for rt in ("podman", "docker"):
+            svcs = self.stack({"vip": dict(address="192.168.1.70/24", password="pairpass"), "dns": dhcp, "dhcp-relay": dict(follow="192.168.1.70"),
+                               "netboot": dict(address="192.168.1.5", http_port=8067)}, runtime=rt).compose["services"]
+            vip, relay, netboot = (svcs["kn-" + n] for n in ("vip", "dhcphelper", "netboot"))
+            for s in (vip, relay, netboot):
+                self.assertEqual(s["labels"], {"kiwi.update.go-back": "true"})
+            self.assertTrue(self.well(vip, "keepalived keepalived"))            # the holder and the standby alike
+            self.assertTrue(self.well(vip, "keepalived sh keepalived dig"))
+            self.assertFalse(self.well(vip, "keepalived sh"))
+            self.assertTrue(self.well(netboot, tcp=[22, 8067], udp=[69]))
+            for ports in (dict(tcp=[8067]), dict(udp=[69]), dict(tcp=[69], udp=[8067])):
+                self.assertFalse(self.well(netboot, **ports))
+            self.assertTrue(self.well(relay, "sh dhcp-helper", "192.168.1.70/24"))
+            self.assertFalse(self.well(relay, "sh", "192.168.1.70/24"))
+            self.assertTrue(self.well(relay, "sh", "192.168.1.7/24"))           # the standby has nothing to relay
+        relay = self.stack({"dns": dhcp, "dhcp-relay": {}}).compose["services"]["kn-dhcphelper"]
+        self.assertTrue(self.well(relay, "dhcp-helper"))
+        self.assertFalse(self.well(relay, "sh"))
+
+    def test_a_dead_jdownloader_is_seen(self):
+        def jd(**env):
+            return self.stack({"downloader": dict(download_dir="/mnt/dl", jd_extra_env=env)}).compose["services"]["kn-jdownloader"]
+        for env in ({}, {"WEB_LISTENING_PORT": "5800"}, {"DARK_MODE": "1"}):
+            self.assertTrue(self.well(jd(**env), tcp=[5800]))
+            self.assertFalse(self.well(jd(**env), tcp=[9091]))
+        self.assertNotIn("healthcheck", jd(WEB_LISTENING_PORT="5801"))
 
     def test_forwarded_logs(self):
         for routes in ({"names": {"chat.example.org": "10.8.0.3"}}, {"ports": [dict(port=1234, to="10.8.0.3:1234")]}):

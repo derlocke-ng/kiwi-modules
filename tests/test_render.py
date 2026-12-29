@@ -1302,7 +1302,7 @@ move_to 1
                 "nostr-relay": dict(write_pubkeys=["A" * 64], keep_days=-1, max_filter_limit=0, notes_per_hour=-1),
                 "reverse-proxy": dict(TLS, public=True, via=["10.8.0.1"]), "control": {}}
         m, b = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
-        for key in ("btcpay.data_dir", "first account", "127.0.0.1:5432", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
+        for key in ("btcpay.data_dir", "ai.models_dir", "downloader.download_dir", "portainer.listen", "tor.listen", "tor.countries",
                     "tor.socks_policy_accept", "9091/tcp", "ai.studio_key", "/dev/shm", "backup-server.through_vpn",
                     "keep_daily", "write_pubkeys", "keep_days", "max_filter_limit", "notes_per_hour"):
             with self.subTest(key=key):
@@ -1822,9 +1822,7 @@ move_to 1
     def test_every_container_says_whether_it_is_well(self):
         """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
         update that goes back can tell. What has none is on this list, with why."""
-        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image",
-                   "dhcphelper": "a relay: nothing to ask", "jdownloader": "its image's own init watches it",
-                   "netboot": "it answers on the LAN card only", "vip": "its own script checks the masters"}
+        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image"}
         found = set()
         for d in sorted(os.listdir(os.path.join(ROOT, "modules"))):
             path = os.path.join(ROOT, "modules", d, "docker-compose.yml.j2")
@@ -6819,7 +6817,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual((env["VIP_ADDRESS"], env["VIP_PEERS"], env["VIP_PRIORITY"], env["VIP_ROUTER_ID"], env["VIP_CHECK_DNS"]),
                          ("192.168.2.70/16", "192.168.2.30", "150", "70", "1"))
         self.assertEqual(env["VIP_CHECK_PING"], "")
-        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi5")
+        self.assertEqual(svc["image"], "ghcr.io/derlocke-ng/keepalived:2.3-kiwi6")
 
     def test_the_moving_address_checks_each_master(self):
         """vip.check_ping is a list: kiwi-server fills in each master in use, the first one first (two masters, the
@@ -9484,7 +9482,7 @@ exec 3>&1
         for server in ("builds.coreos.fedoraproject.org 1;", "cdimage.debian.org 1;"):
             self.assertIn(server, files)
         self.assertIn("proxy_ssl_verify on;", files)
-        self.assertIn("max_size=20g", files)
+        self.assertEqual(files.count("max_size=10240m"), 2)
         # it says its machine's LAN address itself (kiwi-stack asks before it pulls), looked at every minute
         self.assertIn("location = /lan {", site)
         self.assertIn("set $lan http://kn-cache-files:8080; proxy_pass $lan;", site)
@@ -11173,7 +11171,7 @@ class TestRotateAttribute(unittest.TestCase):
             "cloud.admin_password", "cloud.database_password", "cloud.signaling_secret", "cloud.turn_secret", "firefox-sync.db_password",
             "immich.admin_password", "immich.db_password", "paperless.admin_password", "paperless.db_password"])
         self.assertEqual(marked, [
-            "ai.api_key", "backup.server_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
+            "ai.api_key", "backup.server_password", "btcpay.db_password", "cloud.fulltextsearch_password", "cloud.imaginary_secret", "cloud.onlyoffice_secret",
             "cloud.recording_secret", "cloud.redis_password", "cloud.talk_internal_secret", "cloud.whiteboard_secret", "dns.pihole_password",
             "downloader.transmission_password", "firefox-sync.master_secret", "git.admin_password", "paperless.secret_key", "sftp.sftp_password",
             "turn.secret", "xmpp.admin_password"])

@@ -21,7 +21,7 @@ from kiwimodules.util import KiwiError  # noqa: E402
 PARTNER = {"kiwi2": {"endpoint": "198.51.100.9", "public_key": "cGFydG5lci1wdWJsaWMta2V5LW5vdC1yZWFsLTAwMDA9", "mesh": "10.10.0.0/16",
                      "domain": "internal", "dns": "10.10.0.1", "share": [], "from": [], "as": "10.8.255.1"}}
 NEEDS = {"ai": {"allow": ["10.8.0.0/16"]}, "backup": {"servers": ["https://backup.lychee.home"]},      # what an app cannot do without
-         "downloader": {"download_dir": "/mnt/dl"}, "hub": {"relays": ["wss://nos.lol"]}, "vip": {"address": "192.168.2.70/24"}}
+         "downloader": {"download_dir": "/mnt/dl"}, "hub": {"relays": ["wss://nos.lol"]}, "vip": {"address": "192.168.2.70/24", "password": "pairpass"}}
 NASTY = "q'u<o>t&e/d \\é"                      # 8 and more characters, none of which stays as it is in JSON or an address
 
 

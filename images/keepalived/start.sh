@@ -5,7 +5,7 @@
 #   VIP_PEERS     the other machines' addresses on that LAN, space separated (unicast, no multicast)
 #   VIP_PRIORITY  higher holds the address (the first of a pair by name: 150, the others 100)
 #   VIP_ROUTER_ID 1-255, the same on both machines of a pair
-#   VIP_PASSWORD  the pair's password (VRRP keeps its first 8 characters)
+#   VIP_PASSWORD  the pair's password (VRRP keeps its first 8 characters; a " is left out)
 #   VIP_CHECK_DNS 1: the address goes when the Pi-hole here does not answer a name
 #   VIP_CHECK_PING addresses, space separated, that must answer through this machine (the masters on
 #                 the VPN): the gateway works while one of them answers (check-ping.sh); empty: no such check
@@ -18,6 +18,9 @@ set -eu
 iface=${VIP_INTERFACE:-}
 [ -n "$iface" ] || iface=$(ip -4 route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -n 1)
 [ -n "$iface" ] || { echo "vip: no interface (no default route): set VIP_INTERFACE" >&2; exit 1; }
+# in quotes below: without them keepalived ends the word at a space, # or !. It has no way to write a ": both machines leave it out
+password=$(printf '%s' "${VIP_PASSWORD:-}" | tr -d '"[:cntrl:]' | cut -c1-8)
+[ -n "$password" ] || { echo "vip: no password: set VIP_PASSWORD, the same on both machines" >&2; exit 1; }
 addr=$VIP_ADDRESS
 case $addr in */*) ;; *) addr="$addr/32" ;; esac
 peers=""
@@ -68,7 +71,7 @@ vrrp_instance kiwi {
     advert_int 1
     authentication {
         auth_type PASS
-        auth_pass $(printf '%s' "${VIP_PASSWORD:-kiwi}" | cut -c1-8)
+        auth_pass "$password"
     }
     unicast_peer {
 $peers    }
