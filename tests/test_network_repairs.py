@@ -412,8 +412,9 @@ export -f ip iptables iptables-restore nft systemctl
         e = dict(os.environ, T=self.tmp, KIWI_GW_IPV4_CONF=self.tmp, KIWI_GW_STATE=self.tmp + "/state",
                  BR="", JOB="", FW="", ON="", REFUSE="", PATH=self.tmp + ":" + os.environ["PATH"])
         e.update(env)
+        # (only against a script that hangs: 40 looks of the watch take 1 s alone and over 10 s beside 23 other tests)
         r = subprocess.run(["bash", "-c", stub + script.replace("/var/lib/kiwi-gateway", e["KIWI_GW_STATE"]), "bash", action],
-                           timeout=10, capture_output=True, text=True, env=e)
+                           timeout=60, capture_output=True, text=True, env=e)
         self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         self.said = r.stdout + r.stderr
         return log.read_text()
