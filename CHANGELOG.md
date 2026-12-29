@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Admin pages close to the Internet on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `backup-server`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open. Backup clients need a VPN or home address while the server is closed.
+- Admin pages close to the Internet on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open.
 
 ## 0.244.0 — Pi-hole's own lists in the backup
 

@@ -57,6 +57,7 @@ nginx:
   websocket: true
   comment: Portainer
   admin: true
+  admin_page: true
 
 backup:
   frozen:

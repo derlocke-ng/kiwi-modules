@@ -41,11 +41,6 @@
 {% endmacro %}
 {% set ex = exposed or {} %}
 {% set public_proxy = public_names or ex.names %}
-{% set al = (federation or {}).get('alias') %}
-{% set suffix = '.' ~ al.domain if al else '' %}
-{% macro partner(name) -%}
-{{ name[:-(suffix | length)] ~ '.' ~ al['as'] if al and name.endswith(suffix) else '' }}
-{%- endmacro %}
 {% set mesh = mesh_subnets or [mesh_subnet] %}
 {% set home = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10', '127.0.0.1', '::1'] %}
 {% set vpn = (module_config or {}).get('vpn-server') or {} %}
@@ -63,9 +58,9 @@
 {% endif %}
 {% endmacro %}
 {# nginx runs a return before allow and deny, and a location can replace those of the site. Check the address first. #}
-{% macro closed(pad, test='$kiwi_outside') %}
+{% macro closed(pad) %}
 {{ pad }}default_type text/plain;
-{{ pad }}if ({{ test }}) { return 403 "Closed for the Internet. Connect to the VPN first.\n"; }
+{{ pad }}if ($kiwi_outside) { return 403 "Closed for the Internet. Connect to the VPN first.\n"; }
 {% endmacro %}
 {% macro area(s, loc, opened, hidden=false) %}
 {% if loc.admin %}
@@ -196,9 +191,6 @@ http {
     # nginx's table of names takes 46 characters as it comes and does not start with a longer one: a .onion name has 62, a DNS
     # name up to 253
     server_names_hash_bucket_size 512;
-{% if public_proxy %}
-    map_hash_bucket_size 512;
-{% endif %}
     include       /etc/nginx/mime.types;
     default_type  application/octet-stream;
     types {
@@ -284,32 +276,6 @@ http {
         {{ m }} 0;
 {% endfor %}
     }
-    # Port 80 and the redirects from a VPN name have no app locations of their own.
-    map $request_method $kiwi_redirect_outside {
-        default $kiwi_outside;
-{% if via %}
-        CHECK 1;    # the master asks what to tell an Internet visitor, never a way in
-{% endif %}
-    }
-    map $uri $kiwi_admin_path {
-        default 0;
-        ~^/admin $kiwi_redirect_outside;
-    }
-    map $host $kiwi_redirect_closed {
-        hostnames;
-        default 0;
-{# As for server_name, the first site with a name wins. An exact name also wins over a wildcard. #}
-{% set redirects = {} %}
-{% for s in servers %}
-{% set check = '$kiwi_redirect_outside' if s.admin_page else '$kiwi_admin_path' if s.extra_locations | selectattr('admin') | list else 0 %}
-{% for name in [s.server_name, s.alias, partner(s.server_name)] if name %}
-{% set _ = redirects.setdefault(name | lower, 0 if name == s.server_name and s.public and s.public_admin else check) %}
-{% endfor %}
-{% endfor %}
-{% for name, check in redirects.items() %}
-        {{ '\\' if name in ['default', 'include'] }}{{ name }} {{ check }};
-{% endfor %}
-    }
 {% endif %}
 {% if via and public_names %}
     # whom fail2ban banned here (its action kiwi-nginx-deny): the visitors come through the master, so
@@ -383,7 +349,7 @@ http {
     server {
         listen 80 default_server;
         server_name _;
-{% if public_proxy %}
+{% if public_names or ex.names %}
 {% if ex.names %}
 
         # the addresses this network's own machines come from (fail2ban here writes them down): the
@@ -404,7 +370,7 @@ http {
 {% endif %}
 
         location / {
-{{ closed('            ', '$kiwi_redirect_closed') }}            return 301 https://$host$request_uri;
+            return 301 https://$host$request_uri;
         }
 {% else %}
         return 301 https://$host$request_uri;
@@ -421,14 +387,7 @@ http {
             proxy_set_header Host $host;
         }
         location / {
-            # Only the node knows which pages are closed. Ask its redirect with just the name and path.
-            if ($kiwi_outside = 0) { return 301 https://$host$request_uri; }
-            proxy_pass http://{{ ip }}:80;
-            proxy_method CHECK;
-            proxy_pass_request_headers off;
-            proxy_pass_request_body off;
-            proxy_set_header Host $host;
-            proxy_set_header Content-Length "";
+            return 301 https://$host$request_uri;
         }
     }
 
@@ -479,7 +438,9 @@ http {
 {# a partner with this network's own domain sees it as <its name>.<domain> (federation, translated
    at the link): the same site answers that name too; with a certificate the partner's CA signed
    (alias_fullchain) in a server of its own, which the partner's devices trust #}
-{% set alias_name = partner(s.server_name) %}
+{% set al = (federation or {}).get('alias') %}
+{% set suffix = '.' ~ al.domain if al else '' %}
+{% set alias_name = (s.server_name[:-(suffix | length)] ~ '.' ~ al['as']) if al and s.server_name.endswith(suffix) else '' %}
 {% set own_block = alias_name and alias_fullchain_present %}
 {% for v in ['site'] + (['alias'] if own_block else []) %}
 {% set opened = s.public and s.public_admin and v == 'site' %}
@@ -604,9 +565,14 @@ http {
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
-{% if public_proxy and (s.admin_page or s.extra_locations | selectattr('admin') | list) %}
-{{ closed('        ', '$kiwi_redirect_closed') }}{% endif %}
-        return 301 https://{{ s.server_name }}$request_uri;
+{% if public_proxy and s.admin_page %}
+{{ closed('        ') }}{% endif %}
+{% for loc in s.extra_locations if public_proxy and loc.admin %}
+        location {{ loc.path }} {
+{{ closed('            ') }}            return 301 https://{{ s.server_name }}$request_uri;
+        }
+{% endfor %}
+        location / { return 301 https://{{ s.server_name }}$request_uri; }
     }
 {% endfor %}
 {% for s in servers if (onion or {}).get(s.server_name) %}
