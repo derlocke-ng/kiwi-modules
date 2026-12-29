@@ -44,6 +44,8 @@ derived:
 
 validate:
   # nginx keeps nothing with 0, and removes what is there
+  - when: "apt and not apt_size[:-1] | int"
+    error: "cache.apt_size is empty or 0, so the package cache would keep nothing. Give a size like 10g, or turn Debian packages off."
   - when: "files and not files_size[:-1] | int"
     error: "cache.files_size is empty or 0, so the image cache would remove what it keeps. Give a size like 20g, or turn Installer images off."
 

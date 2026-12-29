@@ -1020,6 +1020,9 @@ esac
                 with self.assertRaisesRegex(KiwiError, "cache.files_size is empty or 0"):
                     self.stack({"cache": dict(files_size=size)})
                 self.stack({"cache": dict(files_size=size, files=False)})
+                with self.assertRaisesRegex(KiwiError, "cache.apt_size is empty or 0"):
+                    self.stack({"cache": dict(apt_size=size)})
+                self.stack({"cache": dict(apt_size=size, apt=False)})
         self.assertIn("max_size=7g ", self.stack({"cache": dict(apt_size="7g")}).files["kn-cache/apt-nginx.conf"][0])
 
     def test_the_caches_ask_the_networks_dns(self):
