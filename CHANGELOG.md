@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.246.0 — Several VPN groups per device, groups closed one by one
 
 - **Several VPN groups per device (vpn-server 1.21.0):** `member_of` puts a device into several groups at its one address. What they give is added up. `block` in a group refuses machines, services, ports, `internet`, `peers` or `admin`, whatever another group gives. Devices in `no_group_subnet` reach the names (DNS) and nothing else.
 - With a linked network that has this network's own VPN subnet, devices of a group reach each other again when the group does not name that network.
