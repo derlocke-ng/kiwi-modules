@@ -1822,8 +1822,7 @@ move_to 1
     def test_every_container_says_whether_it_is_well(self):
         """Backlog 11: a container without a health check is "running" while its service is dead, and neither verify nor an
         update that goes back can tell. What has none is on this list, with why."""
-        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image",
-                   "jdownloader": "its image's own init watches it"}
+        without = {"portainer": "no shell in its image", "dns-up": "no shell in its image"}
         found = set()
         for d in sorted(os.listdir(os.path.join(ROOT, "modules"))):
             path = os.path.join(ROOT, "modules", d, "docker-compose.yml.j2")

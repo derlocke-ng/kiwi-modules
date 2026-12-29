@@ -389,6 +389,14 @@ curl() {
         self.assertTrue(self.well(relay, "dhcp-helper"))
         self.assertFalse(self.well(relay, "sh"))
 
+    def test_a_dead_jdownloader_is_seen(self):
+        def jd(**env):
+            return self.stack({"downloader": dict(download_dir="/mnt/dl", jd_extra_env=env)}).compose["services"]["kn-jdownloader"]
+        for env in ({}, {"WEB_LISTENING_PORT": "5800"}, {"DARK_MODE": "1"}):
+            self.assertTrue(self.well(jd(**env), tcp=[5800]))
+            self.assertFalse(self.well(jd(**env), tcp=[9091]))
+        self.assertNotIn("healthcheck", jd(WEB_LISTENING_PORT="5801"))
+
     def test_forwarded_logs(self):
         for routes in ({"names": {"chat.example.org": "10.8.0.3"}}, {"ports": [dict(port=1234, to="10.8.0.3:1234")]}):
             b = self.stack({"reverse-proxy": dict(network_mode="vpn-server", exposed=routes, logs_days=4), "fail2ban": {}}, master=True)
