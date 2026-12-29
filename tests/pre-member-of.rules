@@ -1,0 +1,38 @@
+# groups: 10.8.6.0/24 10.8.3.0/24
+# kiwi-server: who on the VPN may reach what (gate.home). Loaded by start.sh, and again whenever this file changes
+# minimum 18c6747c7b7db8f67129fbc5d9e32351873fbf305e22dd724e1b11281fafc9ec 52304237b4973d2f7c11aa131e21094e826cec765cb3cd6e7b75b7d2be6254ba
+# sum answers c98f5c2e0ee1d0c75b6679a5a245cac141728db815dea51bfb2a15f65e04f633
+# sum 10.8.6.0/24 54d9ad7859c532905904e0462c5eed77c86a2a97a8e6946ca204d65f823cc68f
+# sum 10.8.3.0/24 98cb1063756a32f428b17abac6605467a256ac92b737362c4421b9a00c1f1f2d
+*filter
+:KIWI_GROUPS_IN - [0:0]
+:KIWI_GROUPS_FWD - [0:0]
+-A KIWI_GROUPS_FWD -d 10.8.0.25 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A KIWI_GROUPS_FWD -d 10.8.0.25 -p tcp ! --syn -j ACCEPT
+# group kids (10.8.6.0/24): reach box; other clients yes; internet yes; admin pages no
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.1 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p tcp --dport 80 -j DROP
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p tcp --dport 443 -j DROP
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p tcp --dport 8081 -j DROP
+# this master itself, at each of its own addresses: answers, the names (DNS) and ping, and 9050
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p udp --dport 53 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p tcp --dport 53 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p icmp --icmp-type echo-request -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -p tcp --dport 9050 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.6.0/24 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.9 -j ACCEPT
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.0.25 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -d 10.8.3.9 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 172.20.0.0/24 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 10.0.0.0/8 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 172.16.0.0/12 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 192.168.0.0/16 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 100.64.0.0/10 -j DROP
+-A KIWI_GROUPS_FWD -s 10.8.6.0/24 -o eth0 -d 169.254.0.0/16 -j DROP
+# group ops (10.8.3.0/24): reach all; other clients yes; internet yes; admin pages yes
+-A KIWI_GROUPS_FWD -s 10.8.3.0/24 -d 10.8.0.1 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.3.0/24 -p tcp --dport 80 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.3.0/24 -p tcp --dport 443 -j ACCEPT
+-A KIWI_GROUPS_IN -s 10.8.3.0/24 -p tcp --dport 8081 -j ACCEPT
+COMMIT
