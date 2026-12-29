@@ -10,7 +10,8 @@
 {# the client groups: the legacy isolated_subnet is one more group; reach entries
    may name a host by its full name or its first label #}
 {% set all_groups = {} %}
-{% for gname, g in (groups or {}).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
+{# (of the entries for single devices only those that count here: vpn_known) #}
+{% for gname, g in (groups | vpn_devices(member_of, device_ips, federation, no_group_subnet) | vpn_blocked | vpn_known).items() %}{% set _ = all_groups.update({gname: g}) %}{% endfor %}
 {% if isolated_subnet %}{% set _ = all_groups.update({'isolated': {'subnet': isolated_subnet, 'reach': ['nodes'] + isolated_allow, 'peers': false}}) %}{% endif %}
 {% set dns_records = dns_records | selectattr(0, 'ipv4') | list %}
 {% set lookup = vpn_records | default(dns_records) | vpn_names(domain) %}
@@ -230,7 +231,7 @@ read_groups() {
     else source=$groups; fi
     rights=$(printf '%s\n' "$source" | awk '
         $2 == "KIWI_GROUPS_FWD" && $3 == "-s" && !/ -o | icmp / {
-            $2 = "KIWI_SHUT_MAY"; print "filter " $0
+            $2 = "KIWI_SHUT_MAY"; sub(/^RETURN$/, "ACCEPT", $NF); print "filter " $0
         } END { print "filter -A KIWI_SHUT_MAY -j ACCEPT" }')
 }
 cut_off() {
@@ -252,6 +253,8 @@ filter -A KIWI_FORWARD -i eth0 -s {{ net }} -j DROP
 {% endmacro %}
 {% set plain_admins = [wg_subnet] if admin_from_mesh else [] %}
 {% set subnets = all_groups.values() | map(attribute='subnet') | list %}
+{% set singles = all_groups.values() | selectattr('of', 'defined') | list %}
+{% set ranges = all_groups.values() | selectattr('of', 'undefined') | map(attribute='subnet') | list %}
 {% set boot = mesh_subnet | boot_range %}
 # What works while it is closed, and for a group whose rules are refused: the names; for the control node and the admin groups the way to the
 # control node and SSH, as far as the groups' own rules (read_groups: $rights) give it. So closed never gives what open refuses
@@ -302,10 +305,14 @@ RULES
     cat <<'RULES'
 else
 # with no good file at all: only those whom, as this script knows, no group's rules refuse any of it
-{% for net in control_ips + plain_admins if not subnets | select('overlapping', net) | list %}
+{# (a device with an entry of its own first: it does not count as one of its range) #}
+{% for g in singles if not (g.admin and 'all' in (g.get('reach', ['all']) or []) and not g.block) %}
+filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -j DROP
+{% endfor %}
+{% for net in control_ips + plain_admins if not ranges | select('overlapping', net) | list %}
 filter -A KIWI_SHUT_MAY -s {{ net }} -j ACCEPT
 {% endfor %}
-{% for g in all_groups.values() if g.admin and 'all' in (g.get('reach', ['all']) or []) and subnets | select('overlapping', g.subnet) | list | length == 1 %}
+{% for g in singles + (all_groups.values() | selectattr('of', 'undefined') | list) if g.admin and 'all' in (g.get('reach', ['all']) or []) and not g.block and ('of' in g or ranges | select('overlapping', g.subnet) | list | length == 1) %}
 {% for to in ([mesh_subnet] if g.get('peers', true) else control_ips) %}
 filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ to }} -j ACCEPT
 {% endfor %}
@@ -360,7 +367,7 @@ RULES
 {% set exits = (federation or {}).values() | selectattr('exit') | list %}
 {# (only these groups leave by it, or all of the VPN) #}
 {% set exit_from = [] %}
-{% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.append(all_groups[g].subnet) %}{% endfor %}
+{% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.extend(all_groups[g].leaves or [all_groups[g].subnet]) %}{% endfor %}
 own_rules() {
     cat <<'RULES'
 {{ eth0() }}
@@ -403,6 +410,9 @@ filter -A KIWI_FORWARD -i wg0 -o eth0 ! -d {{ docker_subnet }} -j DROP
 # key. Only the ports given out ({{ t_ports | join(', ') }}), and the master's own firewall lets nothing but this container
 # reach them.
 part boot
+{% for g in singles if not g.admin %}
+nat -A KIWI_BOOT -s {{ g.subnet }} -j RETURN
+{% endfor %}
 {% for port in t_ports %}
 {% set at = port | boot_address(mesh_subnet) %}
 {% if at %}

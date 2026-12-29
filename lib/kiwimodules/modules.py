@@ -246,8 +246,101 @@ def _vpn_sums(rules):
 
 def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
-    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach"))
+    return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach")) and _vpn_targets(group.get("block"))
             and all(group.get(k) is None or isinstance(group.get(k), bool) for k in ("admin", "internet", "peers")))
+
+
+SWITCHES = (("peers", True), ("internet", True), ("admin", False))      # of a VPN group, and what each is when it is not written
+
+
+def vpn_merged(groups, names):
+    """The rules of one device in the groups `names`: what they give added up, what they block added up (a block always wins:
+    _vpn_blocked, groups.rules). `exit`: of the first of them that names one. `apart`: what a group has only with everything
+    ("all") AND switches, where none of these alone has them: this master's containers; what is outside the VPN and not the
+    Internet (linked networks it does not name, the LAN behind this master)."""
+    of = [groups[n] or {} for n in names]
+    out = {"of": list(names), "reach": [], "block": []}
+    for g in of:
+        out["reach"] += [e for e in g.get("reach", ["all"]) or [] if e not in out["reach"]]
+        out["block"] += [e for e in g.get("block") or [] if e not in out["block"]]
+    for switch, given in SWITCHES:
+        out[switch] = any(bool(g.get(switch, given)) for g in of)
+    out["exit"] = next((g["exit"] for g in of if g.get("exit")), "")
+    whole = [g for g in of if "all" in (g.get("reach", ["all"]) or []) and g.get("internet", True)]
+    out["apart"] = ([] if any(g.get("admin") for g in whole) else ["containers"]) + ([] if whole else ["outside"])
+    return out
+
+
+def vpn_devices(groups, member_of=None, addresses=None, links=None, closed=""):
+    """The VPN's groups with an entry for each device whose groups are named (`member_of`, at its address in `addresses`), before
+    the ranges: the first entry that has an address decides everything about it. `closed`: the range of the devices in no
+    group; they reach nothing. A linked network that is the exit of some groups only (`links`) is it for the devices in
+    them too, and not for one whose exit another of its groups names first (`leaves`)."""
+    groups = {n: g or {} for n, g in (groups or {}).items()}
+    out = {}
+    for name in sorted(member_of or {}, key=str):
+        address = (addresses or {}).get(name)
+        if address:
+            out["device." + str(name)] = dict(vpn_merged(groups, member_of[name] or []), subnet="%s/32" % address)
+    ranges = dict(groups)
+    if closed:
+        ranges["-none-"] = {"subnet": closed, "reach": [], "peers": False, "internet": False}
+    for link in (links or {}).values():
+        by_it = link.get("exit") if isinstance(link, dict) else None
+        if not isinstance(by_it, list):
+            continue
+        first = {n: next((g for g in d["of"] if g in by_it or groups[g].get("exit")), "") for n, d in out.items()}
+        for n, d in out.items():
+            if first[n] in by_it:       # (the link decides: a master that a later group names does not)
+                d["exit"] = groups[first[n]].get("exit") or ""
+        for name in by_it:
+            if name not in groups:
+                continue
+            own = [_network(groups[name]["subnet"])]
+            for n, d in out.items():
+                here = _network(d["subnet"])
+                if first[n] not in by_it:
+                    own = [x for p in own for x in (p.address_exclude(here) if here != p and here.subnet_of(p) else [p])]
+                elif first[n] == name:
+                    own.append(here)
+            if own != [_network(groups[name]["subnet"])]:
+                ranges[name] = dict(ranges[name], leaves=[str(x) for x in ipaddress.collapse_addresses(own)])
+    return dict(out, **ranges)
+
+
+def _vpn_blocked(groups):
+    """The groups with what each blocks taken out of what it gives, for groups.rules and start.sh. Machines, addresses and
+    ports keep their own refusals there; here go the switches, and everything at once (block: [all])."""
+    out = {}
+    for name, g in (groups or {}).items():
+        block = [str(e) for e in g.get("block") or []]
+        if block:
+            g = dict(g, block=block)
+            if "all" in block:
+                g["reach"] = []
+            for switch, _given in SWITCHES:
+                if switch in block or ("all" in block and switch != "internet"):
+                    g[switch] = False
+        out[name] = g
+    return out
+
+
+def _vpn_known(groups):
+    """The groups start.sh itself knows. It is no live file: another text starts the VPN server anew. So a device with an entry of
+    its own (`of`: the groups it is in) is there only where start.sh treats it otherwise than its range: as an admin while the
+    VPN is closed and at the boot addresses, or as a device outside every group."""
+    def as_admin(g):
+        whole = bool(g.get("admin")) and "all" in (g.get("reach", ["all"]) or []) and not g.get("block")
+        return bool(g.get("admin")), whole, whole and g.get("peers", True) is not False
+    ranges = {n: g for n, g in groups.items() if "of" not in g}
+    out = {}
+    for name, g in groups.items():
+        if "of" in g:
+            home = next((r for r in ranges.values() if _network(g["subnet"]).subnet_of(_network(r["subnet"]))), None)
+            if home and as_admin(home) == as_admin(g):
+                continue
+        out[name] = g
+    return out
 
 
 def _bad_brackets(links):
@@ -382,6 +475,9 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["vpn_devices"] = vpn_devices
+    env.filters["vpn_blocked"] = _vpn_blocked
+    env.filters["vpn_known"] = _vpn_known
     env.filters["bad_brackets"] = _bad_brackets
     env.filters["socks_port"] = _socks_port
     env.filters["vpn_socks"] = _vpn_socks
@@ -392,6 +488,8 @@ def _jinja():
     env.tests["whole"] = lambda value, pattern: isinstance(value, str) and re.fullmatch(pattern, value) is not None
     # `net is holding(address)`: an address or a range (10.8.0.0/16) that holds this address; anything else is not
     env.tests["holding"] = _holding
+    env.tests["vpn_members"] = lambda names, groups: (isinstance(names, list) and all(isinstance(n, str) and n in (groups or {}) for n in names)
+                                                      and len(set(names)) == len(names))
     env.tests["overlapping"] = lambda a, b: _ipv4(a) and _ipv4(b) and _network(a).overlaps(_network(b))
     env.tests["outside"] = lambda a, b: _ipv4(a) and _ipv4(b) and not _network(a).subnet_of(_network(b))
     # an address or a range, as nginx's allow and deny take it
