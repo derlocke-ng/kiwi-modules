@@ -376,6 +376,7 @@ iptables() { echo "iptables $*" >>"$T/log"; [[ "$*" != *"-C "* ]]; }
 iptables-restore() { cat >>"$T/log"; }
 nft() { echo "nft $*" >>"$T/log"; [ "$1" != -f ] || cat >>"$T/log"; }
 wg() { echo "kiwi-mesh-a key 192.0.2.1:51820"; }
+ping() { echo "ping $*" >>"$T/log"; return 1; }
 sleep() { [[ -z ${looked:-} ]] || return 1; looked=1; }
 systemctl() {
     echo "systemctl $*" >>"$T/log"
@@ -480,6 +481,7 @@ export -f ip iptables iptables-restore nft systemctl
         """While the VPN client does not answer yet, a group of the home network is still held to its rules."""
         script = self.gateway(mesh=False).files["kiwi/gw.sh"][0]
         log = self.run_gateway(script, code=1, BR="br0")
+        self.assertIn("ping -c 1", log)
         self.assertNotIn("KIWI_GW_LAN", log)
         self.assertNotIn("-D FORWARD", log)
         self.assertIn("hook forward", log)
