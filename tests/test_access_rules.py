@@ -138,8 +138,6 @@ class SeveralGroups(unittest.TestCase):
                     want = (lets(first[a]) or lets(first[b])) and not blocked
                     if port == 53 and to == MASTER:
                         want = True
-                    if proto == "icmp" and not want and not b.endswith("-only"):
-                        continue        # (a machine that one of them gives whole answers a ping when the other one lets devices ping)
                     self.assertEqual(lets(ips[d]), want, "%s + %s to %s:%s %s %s, vpn-client %s" % (a, b, to, port, proto, out, exits))
 
     def test_a_block_counts_in_one_group_too(self):
@@ -190,6 +188,67 @@ class SeveralGroups(unittest.TestCase):
         self.assertIn("nat -A KIWI_BOOT -s 10.8.3.4/32 -j RETURN", down)
         self.assertLess(down.index("nat -A KIWI_BOOT -s 10.8.3.4/32 -j RETURN"), next(i for i, x in enumerate(down) if "DNAT" in x))
         self.assertIn("filter -A KIWI_GROUPS_FWD -i wg0 -s 10.8.0.40/32 -j KIWI_SHUT", start(c=["family"]))     # (from before, in no group)
+
+    def test_device_and_block_settings_are_checked_before_render(self):
+        for settings, reason in [
+                (dict(member_of={"a": []}), "device_ips"),
+                (dict(device_ips=["bad"]), "mapping"),
+                (dict(device_ips={"a": NODE + "/32"}), "device_ips"),
+                (dict(member_of={"a": [], "b": []}, device_ips={"a": NODE, "b": NODE}), "device_ips"),
+                (dict(member_of={"a": []}, device_ips={"a": NODE}, groups={"device.a": group(3)}), "device.a"),
+                (dict(no_group_subnet="bad"), "no_group_subnet"),
+                (dict(groups={"a": group(3)}, no_group_subnet="10.8.3.0/25"), "no_group_subnet"),
+                (dict(groups={"a": group(3, block=["box:022"])}), "block"),
+                (dict(groups={"a": group(3, block=["gate:53"])}), "DNS"),
+                (dict(groups={"a": group(3, block=["typo:22"])}), "typo")]:
+            spec = modules.StackSpec("master", "gate.home", ["vpn-server"], domain="home", dns_records=RECORDS,
+                                     module_config={"vpn-server": settings})
+            with self.subTest(settings=settings), self.assertRaisesRegex(modules.KiwiError, reason):
+                AccessRules.renderer.vpn_open(spec)
+
+    def test_a_port_block_covers_both_protocols_here_and_on_a_node(self):
+        groups = dict(full=group(3), careful=group(4, reach=[], block=["box:19132", "gate:19132"]))
+        chain, _ = self.render(groups=groups, member_of={"a": list(groups)}, device_ips={"a": "10.8.3.1"})
+        for dst, proto in product((MASTER, NODE), ("tcp", "udp")):
+            with self.subTest(dst=dst, proto=proto):
+                self.assertFalse(chain.lets("10.8.3.1", dst, 19132, proto=proto))
+                self.assertTrue(chain.lets("10.8.3.1", dst, 19133, proto=proto))
+
+    def test_block_peers_keeps_nodes_and_addresses_outside_the_mesh(self):
+        for net in (NODE + "/32", "10.8.0.8/30", "10.0.0.0/8"):
+            with self.subTest(net=net):
+                chain, _ = self.render(groups={"a": group(3, reach=[net], block=["peers"], internet=False)})
+                self.assertTrue(chain.lets("10.8.3.1", NODE, 22))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.0.10", 22))
+                self.assertEqual(chain.lets("10.8.3.1", "10.5.0.1", 22), net == "10.0.0.0/8")
+
+    def test_a_translated_link_does_not_take_local_peers(self):
+        for mesh in (MESH, "10.8.0.0/15"):
+            with self.subTest(mesh=mesh):
+                link = dict(self.LINKS["moved"], mesh=mesh)
+                chain, _ = self.render(groups={"a": group(3, reach=["apps"])}, federation={"moved": link})
+                self.assertTrue(chain.lets("10.8.3.1", "10.8.1.1", 22))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.1.1", 22, "wg-fed", mark=301))
+                if mesh.endswith("/15"):
+                    self.assertFalse(chain.lets("10.8.3.1", "10.9.1.1", 22, "wg-fed", mark=301))
+
+    def test_all_without_internet_does_not_grant_an_unnamed_translated_link(self):
+        groups = dict(local=group(3, internet=False), net=group(4, reach=[]), named=group(5, reach=["moved"], internet=False))
+        chain, _ = self.render(groups=groups, member_of={"a": ["local", "net"]}, device_ips={"a": "10.8.3.1"})
+        for src in ("10.8.3.1", "10.8.3.2", "10.8.4.1", "10.8.5.1"):
+            self.assertEqual(chain.lets(src, NODE, 443, "wg-fed", mark=302), src == "10.8.5.1", src)
+
+    def test_a_link_exit_with_no_sources_is_not_everyone(self):
+        for name, net in (("one", "10.8.6.1/32"), ("isolated", "10.8.6.0/31")):
+            with self.subTest(name=name):
+                settings = dict(isolated_subnet=net) if name == "isolated" else dict(groups={name: dict(subnet=net)})
+                script = AccessRules.render(AccessRules, "vpn-server/start.sh", **settings, member_of={"off": []},
+                                            device_ips={"off": "10.8.6.1"}, federation={"plain": dict(self.LINKS["plain"], exit=[name])})
+                selected = ["10.8.6.0/32"] if name == "isolated" else []
+                self.assertEqual(lines(script, "way peer rule 111"), [f"way peer rule 111 iif wg0 from {s} table 202 || return 1" for s in selected])
+                exit_rules = script.split("# a linked network is the exit:")[1].split("# clients never reach")[0]
+                self.assertEqual(lines(exit_rules, "filter -A KIWI_FORWARD -i wg0"),
+                                 [f"filter -A KIWI_FORWARD -i wg0 -s {s} -o eth0 ! -d {STACK} -j DROP" for s in selected])
 
     def test_the_settings_are_checked(self):
         rules = {r["error"][:9]: r["when"] for r in __import__("yaml").safe_load(

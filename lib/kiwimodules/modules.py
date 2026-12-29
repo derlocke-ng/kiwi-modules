@@ -256,6 +256,22 @@ def _vpn_names(records, domain):
     return lookup
 
 
+def _bad_block(groups, records, domain, hostname, server_ip, links):
+    """Unlike a missing grant, a misspelled refusal could give access."""
+    lookup = _vpn_names(records, domain)
+    for group in (groups or {}).values():
+        for target in group.get("block") or []:
+            if target in ("all", "nodes", "apps", "admin", "internet", "peers") or target in (links or {}) or _ipv4(target):
+                continue
+            host, _, port = target.partition(":")
+            ip = server_ip if host in (hostname, hostname.split(".")[0]) else lookup(host, port)[0]
+            if not ip:
+                return "The VPN group block names an unknown destination %s." % target
+            if ip == server_ip and port == "53":
+                return "Remove %s from block because the VPN server always provides DNS." % target
+    return ""
+
+
 def _vpn_sums(rules):
     """Checksum each source's rules in order, including grants before the group blocks."""
     sums = {}
@@ -287,23 +303,39 @@ def vpn_merged(groups, names):
         out["block"] += [e for e in g.get("block") or [] if e not in out["block"]]
     for switch, given in SWITCHES:
         out[switch] = any(bool(g.get(switch, given)) for g in of)
+    if out["peers"] and any(not g.get("peers", True) for g in of):
+        # A node must be reachable AND pingable in the same group.
+        out["ping"] = [r for g in of if g.get("peers", True) for r in g.get("reach", ["all"]) or []]
     out["exit"] = next((g["exit"] for g in of if g.get("exit")), "")
     whole = [g for g in of if "all" in (g.get("reach", ["all"]) or []) and g.get("internet", True)]
     out["apart"] = ([] if any(g.get("admin") for g in whole) else ["containers"]) + ([] if whole else ["outside"])
     return out
 
 
-def vpn_devices(groups, member_of=None, addresses=None, links=None, closed=""):
+def _vpn_device_error(members, addresses, groups):
+    seen = set()
+    for name in members or {}:
+        if "device." + name in (groups or {}):
+            return "The group name device.%s is already used by member_of." % name
+        address = (addresses or {}).get(name)
+        if not address or address in seen:
+            return "Give %s its own IPv4 address in device_ips." % name
+        seen.add(address)
+    return ""
+
+
+def vpn_devices(groups, member_of=None, addresses=None, links=None, closed="", isolated="", allow=None):
     """The VPN's groups with an entry for each device whose groups are named (`member_of`, at its address in `addresses`), before
     the ranges: the first entry that has an address decides everything about it. `closed`: the range of the devices in no
     group; they reach nothing. A linked network that is the exit of some groups only (`links`) is it for the devices in
     them too, and not for one whose exit another of its groups names first (`leaves`)."""
     groups = {n: g or {} for n, g in (groups or {}).items()}
-    out = {}
-    for name in sorted(member_of or {}, key=str):
-        address = (addresses or {}).get(name)
-        if address:
-            out["device." + str(name)] = dict(vpn_merged(groups, member_of[name] or []), subnet="%s/32" % address)
+    if isolated:
+        groups["isolated"] = dict(subnet=isolated, reach=["nodes"] + (allow or []), peers=False)
+    error = _vpn_device_error(member_of, addresses, groups)
+    if error:
+        raise KiwiError(error)
+    out = {"device." + name: dict(vpn_merged(groups, member_of[name]), subnet=addresses[name] + "/32") for name in sorted(member_of or {})}
     ranges = dict(groups)
     if closed:
         ranges["-none-"] = {"subnet": closed, "reach": [], "peers": False, "internet": False}
@@ -316,13 +348,11 @@ def vpn_devices(groups, member_of=None, addresses=None, links=None, closed=""):
             if first[n] in by_it:       # (the link decides: a master that a later group names does not)
                 d["exit"] = groups[first[n]].get("exit") or ""
         for name in by_it:
-            if name not in groups:
-                continue
             own = [_network(groups[name]["subnet"])]
             for n, d in out.items():
                 here = _network(d["subnet"])
                 if first[n] not in by_it:
-                    own = [x for p in own for x in (p.address_exclude(here) if here != p and here.subnet_of(p) else [p])]
+                    own = [x for p in own for x in (p.address_exclude(here) if here.subnet_of(p) else [p])]
                 elif first[n] == name:
                     own.append(here)
             if own != [_network(groups[name]["subnet"])]:
@@ -347,19 +377,21 @@ def _vpn_blocked(groups):
     return out
 
 
-def _vpn_known(groups):
+def _vpn_known(groups, plain=""):
     """The groups start.sh itself knows. It is no live file: another text starts the VPN server anew. So a device with an entry of
     its own (`of`: the groups it is in) is there only where start.sh treats it otherwise than its range: as an admin while the
     VPN is closed and at the boot addresses, or as a device outside every group."""
-    def as_admin(g):
-        whole = bool(g.get("admin")) and "all" in (g.get("reach", ["all"]) or []) and not g.get("block")
-        return bool(g.get("admin")), whole, whole and g.get("peers", True) is not False
+    def unrestricted(g):
+        return g.get("admin") and "all" in (g.get("reach", ["all"]) or []) and g.get("peers", True) and not g.get("block")
     ranges = {n: g for n, g in groups.items() if "of" not in g}
     out = {}
     for name, g in groups.items():
         if "of" in g:
-            home = next((r for r in ranges.values() if _network(g["subnet"]).subnet_of(_network(r["subnet"]))), None)
-            if home and as_admin(home) == as_admin(g):
+            here = _network(g["subnet"])
+            homes = [r for r in ranges.values() if here.subnet_of(_network(r["subnet"]))]
+            if len(homes) == 1 and unrestricted(homes[0]) and unrestricted(g):
+                continue
+            if homes and not g.get("admin") and not any(r.get("admin") for r in homes) and not (plain and here.subnet_of(_network(plain))):
                 continue
         out[name] = g
     return out
@@ -419,16 +451,18 @@ def _vpn_links(links, own):
     return not any(alias.overlaps(net) for alias, mesh in aliases.items() for net in (meshes - {mesh}) | {local})
 
 
-def link_ranges(mesh, links, within=None):
+def link_ranges(mesh, links, within=None, exclude=None):
     """Which addresses WireGuard gives this partner, optionally within a source range or this VPN's own.
     An address in two ranges belongs to the longer prefix, whichever partner is named first."""
     mesh = ipaddress.ip_network(mesh, strict=False)
     limit = ipaddress.ip_network(within, strict=False) if within else mesh
     parts = [mesh if mesh.subnet_of(limit) else limit] if mesh.overlaps(limit) else []
-    for link in links.values():
-        other = ipaddress.ip_network(link["mesh"], strict=False)
-        if other != mesh and other.subnet_of(mesh):
-            parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
+    others = [_network(link["mesh"]) for link in links.values()]
+    cuts = [other for other in others if other != mesh and other.subnet_of(mesh)]
+    if exclude:
+        cuts.append(_network(exclude))
+    for other in cuts:
+        parts = [x for p in parts if not p.subnet_of(other) for x in (p.address_exclude(other) if other.subnet_of(p) else [p])]
     return [str(p.network_address) if p.prefixlen == 32 else str(p) for p in sorted(parts)]
 
 
@@ -497,6 +531,8 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["bad_block"] = _bad_block
+    env.filters["vpn_device_error"] = _vpn_device_error
     env.filters["vpn_devices"] = vpn_devices
     env.filters["vpn_blocked"] = _vpn_blocked
     env.filters["vpn_known"] = _vpn_known
@@ -989,7 +1025,7 @@ class StackSpec:
         self.pub_iface = pub_iface or ""
         self.variables = dict(variables or {})
         self.module_config = {k: dict(v or {}) for k, v in (module_config or {}).items()}
-        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "groups", "federation")),
+        for name, keys in (("vpn-server", ("wg_subnet", "phones_subnet", "isolated_subnet", "isolated_allow", "no_group_subnet", "groups", "federation")),
                            ("mesh", ("mesh_a", "mesh_b")), ("gateway", ("lan_groups",))):
             settings = self.module_config.get(name, {})
             for key in keys:

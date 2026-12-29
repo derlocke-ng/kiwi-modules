@@ -92,7 +92,9 @@ for f in groups.rules groups.spare; do
     awk '{print} /^-A KIWI_GROUPS_FWD -s 10.8.1.9\/32 / && !n++ {print "-A KIWI_GROUPS_FWD -s 10.8.1.9/32 -m cgroup --path no-such/group -j DROP"}' "$C/$f" > "$W/f"; cp "$W/f" "$C/$f"
     sum=$(awk '$1 == "-A" && $3 == "-s" && $4 == "10.8.1.9/32"' "$C/$f" | sha256sum); sed -i "s|^# sum 10.8.1.9/32 .*|# sum 10.8.1.9/32 ${sum%% *}|" "$C/$f"
 done
-sleep 7; is "$(word)" "open groups=device.two" "how it stands"; everybody "two refused" "no no no no yes"
+# A retry can be publishing its status just as we look.
+for _ in $(seq 50); do status=$(word); [ "$status" = "open groups=device.two" ] && break; sleep 0.2; done
+is "$status" "open groups=device.two" "how it stands"; everybody "two refused" "no no no no yes"
 echo "== no good file at all: the names for everyone; the control node and SSH for those who are admins"
 for f in groups.rules groups.spare groups.minimum; do : > "$C/$f"; done
 in_m bash /etc/wireguard/start.sh > "$W/start.log" 2>&1; is "$(word)" "open groups=all" "how it stands"
@@ -100,6 +102,10 @@ is "$(has one) / $(has two) / $(has new)" "no no no no yes / no no no no yes / n
 is "$(has adm)" "no no yes yes yes" "an admin"; is "$(has up)" "no no yes yes yes" "in guests and devices"; is "$(has down)" "no no no no yes" "an address of devices, in guests only"
 echo "== a good file again"
 put_in "$W/good"; sleep 7; is "$(word)" open "7 s later"; everybody "at the end" "yes yes no no yes"
+echo "== closed with valid rules, before the next start"
+in_m bash /etc/wireguard/start.sh closed
+is "$(has up)" "no no yes yes yes" "an admin inside guests"
+is "$(has down)" "no no no no yes" "a guest inside devices"
 kill $(jobs -p) 2>/dev/null
 [ $bad = 0 ] && echo "PASSED" || { echo "FAILED"; tail -n 5 "$W"/*.log; }
 exit $bad
