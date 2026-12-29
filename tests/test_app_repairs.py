@@ -252,7 +252,8 @@ esac
                 env = dict(os.environ, PATH=d + ":" + os.environ["PATH"], KIWI_ACCOUNTS_LOCK="1", FAIL=fail)
                 result = subprocess.run(["sh", "-c", script, "accounts", "setup"], capture_output=True, text=True, env=env)
                 self.assertEqual((data / ".kiwi-policy").exists(), not fail, result.stderr)
-                self.assertEqual(result.returncode, int(bool(fail)), result.stderr)
+                # (the name and logo on its own pages are no reason to call the setup failed)
+                self.assertEqual(result.returncode, int(fail in ("claim", "list")), result.stderr)
             token = Path(d, "kn-accounts/signup/token")
             self.assertEqual(token.read_text(), "eyTest")
             self.assertEqual(token.stat().st_mode & 0o777, 0o600)
@@ -356,7 +357,7 @@ say() { echo loaded; }
         with tempfile.TemporaryDirectory() as d:
             for opened, restart in [(False, "yes"), (False, ""), (True, "yes")]:
                 script = self.stack({"git": dict(public_accounts_open=opened)}).files["kn-git/start.sh"][0]
-                provider = script[script.index("provider()"):script.index("{ again=")].replace("/var/lib/gitea", d)
+                provider = script[script.index("provider()"):script.index("# in the background, so that Forgejo runs")].replace("/var/lib/gitea", d)
                 fake = '''forgejo() { [ "$2" != auth ] || echo "1 public-accounts"; }
 KIWI_PUBLIC_OIDC_CLIENT=chat public_oidc_secret=test KIWI_PUBLIC_OIDC_ISSUER=https://id.example.org
 accounts
