@@ -59,11 +59,12 @@ class AccessRules(unittest.TestCase):
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
-        if path.startswith("gateway/"):
-            context.update(self.renderer.ms.get("gateway").derived)
         if path.startswith("reverse-proxy/"):
             context["running"] = {"fail2ban": {}}
         context.update(changes)
+        if path.startswith("gateway/"):
+            for k, v in self.renderer.ms.get("gateway").derived.items():
+                context[k] = self.renderer.render_text(v, dict(dict(vpn_subnet="", lan_groups=[]), **context), k).strip()
         context["mesh_ips"] = sorted({ip for ip, _ in context["dns_records"]})
         return self.renderer.render_text((ROOT / "modules" / (path + ".j2")).read_text(), context, path)
 
@@ -453,11 +454,10 @@ class AccessRules(unittest.TestCase):
                           mesh_subnets=[MESH, "10.9.0.0/16"])
         self.assertEqual(lines(two, "-A KIWI_GW_LAN"), ["-A KIWI_GW_LAN -s " + r for r in (
             f"{source} -d {MASTER} -j RETURN", f"{source} -d {MASTER.replace('10.8.', '10.9.', 1)} -j RETURN", f"{source} -j DROP")])
-        self.assertEqual([x for x in lines(two, '-I FORWARD') if x.endswith('-j KIWI_GW_LAN')][:2], [
-            '-I FORWARD -i "$PUB_IFACE" -d $VPN_SUBNET -j KIWI_GW_LAN',
-            '-I FORWARD -i "$PUB_IFACE" -d 10.9.0.0/16 -j KIWI_GW_LAN'])
+        self.assertIn('VPN_RANGES="10.8.0.0/16 10.9.0.0/16"', two)
         default = self.render("gateway/gw.sh", modules=["mesh"], lan_groups=[])
         self.assertIn(f'VPN_SUBNET="{MESH}"', default)
+        self.assertIn('VPN_RANGES=""', default)
         self.assertNotIn("-A KIWI_GW_LAN", default)
         for via in ("mesh", "vpn-client"):
             gw = self.render("gateway/gw.sh", modules=[via], lan_groups=entries, pub_iface="lan0",
@@ -468,15 +468,15 @@ class AccessRules(unittest.TestCase):
                          'guard "$(endpoints)"', "endpoints_add",
                          "if [[ -n $OWN_MESH_IP && -n $PROXY_IP ]]; then")
             cleanup = gw.split("rules_del() {")[1].split("\n}")[0]
-            self.assertIn("iptables -D $r", cleanup.split("done <")[0])
-            self.ordered(gw, 'VPN_SUBNET="10.8.0.0/17"', 'iptables -D $r', '-j KIWI_GW_LAN',
-                         "iptables -F KIWI_GW_LAN", "iptables -X KIWI_GW_LAN", "\nlan_groups || lan_closed\n",
+            # The groups are held in mangle, before every ACCEPT in FORWARD, and the VPN is closed until they are: before the waits
+            self.ordered(gw, 'VPN_SUBNET="10.8.0.0/17"', 'VPN_RANGES="10.8.0.0/17 10.8.0.0/16"',
+                         'guard "$(endpoints)" "$shut" || exit 1', "\nlan_groups || exit 1\n", "for _ in $(seq 60); do", "\nremember || exit 1\n",
                          'iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
-                         "iptables-restore -w 5 --noflush <<RULES || lan_closed",
-                         '-I FORWARD -i "$PUB_IFACE" -d $VPN_SUBNET -j KIWI_GW_LAN',
                          'endpoints_add || exit 1')
+            self.assertNotIn("KIWI_GW_LAN", cleanup)
+            self.assertNotIn("KIWI_GW_IN", cleanup)
             self.ordered(gw, "hook forward priority -10", "ct state new ct status & dnat == 0 drop",
                          "udp dport $port return", "echo 'drop'")
             self.ordered(gw, "echo '*mangle'", "-I FORWARD 1 -j KIWI_GW_GUARD",
@@ -490,7 +490,7 @@ class AccessRules(unittest.TestCase):
                              '-A KIWI_GW_NAT -s "$VPN_SUBNET" -j RETURN', "--ctstate DNAT -j RETURN",
                              "-A KIWI_GW_NAT -j MASQUERADE", '-I POSTROUTING -o "$BRIDGE" -j KIWI_GW_NAT')
             # -I inserts at the head. Check the effective order in the kernel.
-            variables = lines(gw, ('PUB_IFACE="', 'DOCKER_SUBNET="', 'VPN_SUBNET="', 'BRIDGE="', 'OWN_MESH_IP="', 'PROXY_IP="'))
+            variables = lines(gw, ('PUB_IFACE="', 'DOCKER_SUBNET="', 'VPN_SUBNET="', 'VPN_RANGES="', 'BRIDGE="', 'OWN_MESH_IP="', 'PROXY_IP="'))
             install = gw[gw.index("iptables -I INPUT "):]
             commands = lines(install, "iptables ")
             # Each built-in hook must be detachable, including when switching
@@ -501,20 +501,23 @@ class AccessRules(unittest.TestCase):
             self.ordered(cleanup, "-t nat -F KIWI_GW_NAT", "-t nat -X KIWI_GW_NAT")
             remove = cleanup.replace("endpoints_del", ":").split("ip route flush")[0]
             guard = gw[gw.index("guard() {"):gw.index("\n}", gw.index("guard() {")) + 2]
-            groups = gw[gw.index("lan_list() {"):gw.index("\n}", gw.index("lan_closed() {")) + 2]
-            jump = install[install.index("iptables-restore -w 5 --noflush <<RULES"):]
-            jump = jump[:jump.index("\nRULES\n") + 7]
-            self.kernel("bash -ec " + shlex.quote("\n".join(variables + ['BRIDGE=br0 state=$(mktemp -d)', guard, groups, "lan_groups"] + commands + [jump]) + """
+            gone = gw[gw.index("    nft delete table inet kiwi_gateway 2>/dev/null"):gw.index('    echo "[kiwi-gw] routing removed"')]
+            groups = gw[gw.index("lan_list() {"):gw.index("\n}", gw.index("lan_again() {")) + 2]
+            there = next(x for x in gw.splitlines() if x.startswith("lan_there() {"))
+            self.kernel("bash -ec " + shlex.quote("\n".join(
+                variables + ['BRIDGE=br0 state=$(mktemp -d) shut=""', "endpoints() { echo 192.0.2.2 51820; }", there, guard, groups, "lan_groups"] + commands) + """
 grep -q '^open [0-9]*$' "$state/firewall.state"
+lan_groups      # a restart
 rm -r "$state"
-guard "192.0.2.2 51820"
-iptables -S FORWARD 1 | grep -q KIWI_GW_LAN
-iptables -S KIWI_GW_LAN 4 | grep -q DROP
+iptables -t mangle -S FORWARD 1 | grep -q KIWI_GW_IN
+[ "$(iptables -t mangle -S FORWARD | grep -c KIWI_GW_IN)" = 1 ]
+iptables -t mangle -S KIWI_GW_LAN 4 | grep -q DROP
+case $(lan_mark) in "all-$(lan_sum)") ;; *) exit 1 ;; esac
 remove() {
 """ + remove + """
 }
 remove
-""" + self.renderer.ms.get("gateway").derived["guard_remove"] + """
+""" + gone + """
 for table in filter nat mangle; do
     if iptables -t "$table" -S | grep -Eq '^-(A|N) '; then exit 1; fi
 done

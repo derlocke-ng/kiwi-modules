@@ -11325,9 +11325,9 @@ class TestLanGroups(unittest.TestCase):
         self.assertNotIn("mesh_routes", gw)                        # (it goes through the VPN client)
         gone = gw[gw.index("rules_del() {"):gw.index("\n}\n", gw.index("rules_del() {"))]
         for rule in ('-D FORWARD -i "$PUB_IFACE" -o kiwi-mesh-+ -j ACCEPT', '-D FORWARD -i kiwi-mesh-+ -o "$PUB_IFACE"',
-                     "-t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE", "-t mangle -D FORWARD -o kiwi-mesh-+", "-j KIWI_GW_LAN\\)$/"):
+                     "-t nat -D POSTROUTING -o kiwi-mesh-+ -j MASQUERADE", "-t mangle -D FORWARD -o kiwi-mesh-+"):
             self.assertIn(rule, gone)
-        self.assertNotIn("RANGE", gw)
+        self.assertIn('\nVPN_RANGES=""\n', gw)                     # (no groups here: nothing is closed)
 
     def test_the_gateway_keeps_a_group_of_the_home_network_to_what_it_was_given(self):
         m = json.loads(json.dumps(MACHINES["m1"]))
@@ -11344,7 +11344,7 @@ class TestLanGroups(unittest.TestCase):
         self.assertIn("\n-A KIWI_GW_LAN -s 192.168.20.0/24 -j DROP", gw)
         self.assertIn("\n-A KIWI_GW_LAN -s 192.168.30.0/24 -j RETURN", gw)
         self.assertIn("# lan group rule bogus: not understood, left out", gw)
-        self.assertLess(gw.index('-d "$VPN_SUBNET" -j ACCEPT'), gw.index('-d $VPN_SUBNET -j KIWI_GW_LAN'))   # inserted later: checked first
+        self.assertLess(gw.index("\nlan_groups || exit 1\n"), gw.index('-d "$VPN_SUBNET" -j ACCEPT', gw.index("\nlan_groups ||")))
         self.assertNotIn("KIWI_GW_LAN -s", self._gw_without_groups())
 
     def _gw_without_groups(self):
