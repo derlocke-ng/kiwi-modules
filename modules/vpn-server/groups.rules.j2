@@ -198,10 +198,10 @@
 {% if 'all' not in reach or 'outside' in apart %}
 {# the linked networks: only those the group's reach names (everything else stays theirs to refuse too) #}
 {% for pname, p in (federation or {}).items() if pname not in reach %}
-{# (one with addresses that are ours too: only what goes over the link, not the network's own devices at them) #}
-{% set via = '-o wg-fed ' if p.mesh | link_ranges(federation, mesh_subnet) else '' %}
-{% for net in p.mesh | link_ranges(federation) %}
--A KIWI_GROUPS_FWD -s {{ subnet }} {{ via }}-d {{ net }} -j DROP
+{# (a translated one's addresses can be ours too: those are refused above, over the link only: here they are this network's devices) #}
+{% set twice = (p.seen_as or {}).get('mesh') and p.mesh | link_ranges(federation, mesh_subnet) %}
+{% for net in p.mesh | link_ranges(federation) if not twice or net is outside(mesh_subnet) %}
+-A KIWI_GROUPS_FWD -s {{ subnet }} -d {{ net }} -j DROP
 {% endfor %}
 {% endfor %}
 {% endif %}
