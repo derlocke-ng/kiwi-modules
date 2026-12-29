@@ -1,0 +1,25 @@
+{# What start.sh knows of the groups' rules besides the files they are in: the checksums of a group with a block, of the range of
+   devices in no group and of an admin's device with groups of its own, the full ones and those of groups.minimum. With an older
+   entry of theirs a start could open what is refused now. `about` is what the group is set to, without the machines it comes to:
+   start.sh has the same word. Every entry of an admin also has what it may reach when no file of rules is usable.
+   The last line is the checksum of all before it #}
+{% import 'vpn-server/groups.rules.j2' as policy with context %}
+{% set all_groups = policy.all_groups | vpn_known(wg_subnet if admin_from_mesh else "") %}
+{% set pinned = all_groups | vpn_pinned %}
+{% set full, least = policy.rules | vpn_sums, policy.minimum | vpn_sums %}
+{% set text %}
+# kiwi-server: checksums of the VPN groups that groups.rules must have at a start ({{ hostname }}). Read by start.sh; a change restarts nothing
+{% for g in pinned.values() %}
+# about {{ g.subnet }} {{ g | vpn_about }}
+# sum {{ g.subnet }} {{ full[g.subnet] }} {{ least[g.subnet] }}
+{% if g.admin %}
+{# the same destinations and ports as groups.minimum #}
+{% set prefix = '-A KIWI_GROUPS_FWD -s ' ~ g.subnet ~ ' ' %}
+{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) %}
+filter {{ rule | replace('KIWI_GROUPS_FWD', 'KIWI_SHUT_MAY') }}
+{% endfor %}
+filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ mesh_subnet }} -j ACCEPT
+{% endif %}
+{% endfor %}
+{% endset %}
+{{ text | with_sum }}

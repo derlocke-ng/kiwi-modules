@@ -4,7 +4,7 @@ module:
   name: vpn-server
   title: VPN server (WireGuard)
   summary: "The VPN your devices connect to"
-  version: 1.21.0
+  version: 1.21.1
   description: "WireGuard connects devices, desktops and nodes to the network."
   category: core
   node_types: [master]
@@ -30,6 +30,7 @@ templates:
   groups_rules: groups.rules.j2
   groups_spare: groups.rules.j2
   groups_minimum: groups.rules.j2
+  groups_known: groups.known.j2
   run_script: run.sh.j2
   fed_dns: fed-dns.py.j2
   fed_dns_conf: fed-dns.json.j2
@@ -56,6 +57,8 @@ outputs:
   # The spare has the same rules. The minimum keeps the group restrictions on SSH and the control node.
   groups_spare: { path: "{{ container_prefix }}-vpn-server/groups.spare", mode: 0644, live: true }
   groups_minimum: { path: "{{ container_prefix }}-vpn-server/groups.minimum", mode: 0644, live: true }
+  # the checksums of the groups that a start must not take from an older file: out of start.sh, so that a new machine restarts nothing
+  groups_known: { path: "{{ container_prefix }}-vpn-server/groups.known", mode: 0644, live: true }
   run_script: { path: "{{ container_prefix }}-vpn-server/run.sh", mode: 0755 }
   server_config: { path: "{{ container_prefix }}-vpn-server/wg0.conf", mode: 0600 }
   fed_dns: { path: "{{ container_prefix }}-vpn-server/fed-dns/fed-dns.py", mode: 0644, when: translated }

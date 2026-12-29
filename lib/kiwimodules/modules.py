@@ -18,6 +18,7 @@ import base64
 import ipaddress
 import hashlib
 import hmac
+import json
 import os
 import re
 import shlex
@@ -277,6 +278,21 @@ def _vpn_sums(rules):
     return {net: value.hexdigest() for net, value in sums.items()}
 
 
+def _vpn_pinned(groups):
+    """Of the groups start.sh knows, those that a start takes only with the checksum in groups.known."""
+    return {n: g for n, g in groups.items() if g.get("block") or n == "-none-" or ("of" in g and g.get("admin"))}
+
+
+def _vpn_about(group):
+    """What a group is set to, in one word for start.sh and groups.known. Not `leaves`: it follows the devices in the range."""
+    return hashlib.sha256(json.dumps({k: v for k, v in group.items() if k != "leaves"}, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def _with_sum(text):
+    """The text, and a last line with the checksum of all of it."""
+    return "%s# sum 0 %s" % (text, hashlib.sha256(text.encode()).hexdigest())
+
+
 def _vpn_group(group):
     # (reach: written empty is nothing, as in groups.rules; a switch written empty is off)
     return (isinstance(group, dict) and _ipv4(group.get("subnet")) and _vpn_targets(group.get("reach")) and _vpn_targets(group.get("block"))
@@ -529,6 +545,9 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
+    env.filters["vpn_pinned"] = _vpn_pinned
+    env.filters["vpn_about"] = _vpn_about
+    env.filters["with_sum"] = _with_sum
     env.filters["bad_block"] = _bad_block
     env.filters["vpn_device_error"] = _vpn_device_error
     env.filters["vpn_devices"] = vpn_devices

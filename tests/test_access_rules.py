@@ -174,15 +174,15 @@ class SeveralGroups(unittest.TestCase):
         """start.sh is no live file: another text restarts everybody's VPN. A device's groups are in it only where it needs them."""
         groups = {"family": group(5, reach=["apps"]), "staff": group(6, reach=["box"]), "devices": group(3, reach=["all"], admin=True)}
 
-        def start(**member_of):
-            return AccessRules.render(AccessRules, "vpn-server/start.sh", groups=groups, member_of=member_of, unlock_tunnels=["61005"],
+        def start(file="start.sh", **member_of):
+            return AccessRules.render(AccessRules, "vpn-server/" + file, groups=groups, member_of=member_of, unlock_tunnels=["61005"],
                                       device_ips={"a": "10.8.5.4", "b": "10.8.3.4", "c": "10.8.0.40"})
         plain = start()
         self.assertEqual(start(a=["family", "staff"]), plain)
         self.assertEqual(start(b=["devices", "staff"]), plain)
         up = start(a=["family", "devices"])
         self.assertIn("filter -A KIWI_SHUT_WHO -s 10.8.5.4/32 -j KIWI_SHUT_MAY", up)
-        self.assertIn("filter -A KIWI_SHUT_MAY -s 10.8.5.4/32 -d 10.8.0.0/16 -j ACCEPT", up)
+        self.assertIn("filter -A KIWI_SHUT_MAY -s 10.8.5.4/32 -d 10.8.0.0/16 -j ACCEPT", start("groups.known", a=["family", "devices"]))
         self.assertIn("nat -A KIWI_PREROUTING -i wg0 -s 10.8.5.4/32 -d 10.8.240.0/20 -p tcp --dport 22 -j KIWI_BOOT", up)
         down = lines(start(b=["family"]), ("filter -A KIWI_SHUT_MAY -s 10.8.3.", "nat -A KIWI_BOOT"))
         self.assertEqual(down[0], "filter -A KIWI_SHUT_MAY -s 10.8.3.4/32 -j DROP")

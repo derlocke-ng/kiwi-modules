@@ -98,7 +98,7 @@ has() {         # DEVICE: x's ports 8000, 9000 and 22, the control node, the nam
     echo "$(reach $1 10.8.0.5 8000) $(reach $1 10.8.0.5 9000) $(reach $1 10.8.0.5 22) $(reach $1 10.8.0.25 443) $(reach $1 10.8.0.1 53)"; }
 word() { in_m cat /run/kiwi-firewall 2>/dev/null | cut -d' ' -f 1,3-; }
 soon() { local s; for _ in $(seq 60); do s=$(word); [ "$s" = "$1" ] && break; sleep 0.2; done; is "$s" "$1" "$2"; }      # (a retry can be publishing its state just as we look)
-put_in() { local f; for f in groups.rules groups.spare groups.minimum ${2:-}; do cp "$W/$1/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; }
+put_in() { local f; for f in groups.known groups.rules groups.spare groups.minimum ${2:-}; do cp "$W/$1/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; }
 passed() { awk -v old=${VPN[old]} -v adm=${VPN[adm]} '$1 != old && $1 != adm && ($3 == 19132 || $1 !~ /^10\.8\.(1\.10|5\.7)$/ && ($3 == 22 || $3 == 443 || $3 == 9101)) {n += $4} END {print n + 0}' "$W/got-x" "$W/got-c"; }
 seen() { awk -v ip="${VPN[$1]}" -v f=${3:-4} '$1 == ip && $3 == p {print $f}' p="$2" "$W/got-x" "$W/got-c"; }
 quiet() {       # WORDS COMMAND...: nothing arrives meanwhile that should not, from its first moment to its last
@@ -150,7 +150,7 @@ sed -i 's|^# sum 10.8.5.0/24 ....|&0000|' "$C/groups.rules"; quiet "a start with
 echo "== wary gets one more block while it runs, and the container starts again: with the start.sh from before, then with its own"
 steady "the change" eval 'put_in more; sleep 7'; soon open "7 s later"; is "$(has bl)" "yes no yes yes yes" "an admin with two blocked ports"
 quiet "a start with the start.sh from before" container; soon "open groups=device.up,wary" "how it stands"; others "from before"
-is "$(has bl)" "no no yes yes yes" "an admin with two blocked ports: SSH and the control node"
+is "$(has bl)" "no no no yes yes" "an admin with two blocked ports: the control node"
 put_in more start.sh; quiet "a start with its own" container; soon open "how it stands"; others "its own"
 is "$(has bl)" "yes no yes yes yes" "an admin with two blocked ports"; is "$(has up)" "yes no yes yes yes" "in guests, devices and wary"
 echo "== no good file at all: the names for everyone; the control node and SSH for those who are admins"
@@ -158,7 +158,16 @@ put_in good start.sh; for f in groups.rules groups.spare groups.minimum; do : > 
 quiet "a start without one" container; soon "open groups=all" "how it stands"
 is "$(has one) / $(has two) / $(has new)" "no no no no yes / no no no no yes / no no no no yes" "a guest, two, new"
 is "$(has adm) / $(has bl)" "no no yes yes yes / no no yes yes yes" "an admin, one with a block"; is "$(has up)" "no no yes yes yes" "in guests, devices and wary"; is "$(has down)" "no no no no yes" "an address of devices, in guests only"
+echo "== and no good checksums: an admin with a block keeps the control node"
+: > "$C/groups.known"; quiet "a start without them" container; soon "open groups=all" "how it stands"
+is "$(has adm) / $(has bl)" "no no yes yes yes / no no no yes yes" "an admin, one with a block"
+echo "== good rules without the checksums: only what needs them is closed"
+for f in groups.rules groups.spare groups.minimum; do cp "$W/good/$f" "$C/$f"; done
+quiet "a start with them" container; soon "open groups=device.up,careful,wary,-none-" "how it stands"; others "no checksums"
+is "$(has two) / $(has bl)" "yes yes no no yes / no no no yes yes" "two, an admin with a block"
+steady "the checksums come" eval 'put_in good; sleep 7'; soon open "7 s later"; everybody "with the checksums" "yes yes no no yes"
 echo "== a good file again"
+for f in groups.rules groups.spare groups.minimum; do : > "$C/$f"; done; quiet "a start without one" container
 steady "a good file" eval 'put_in good; sleep 7'; soon open "7 s later"; everybody "at the end" "yes yes no no yes"
 echo "== closed with valid rules, before the next start"
 steady "closing" eval 'in_m bash /etc/wireguard/start.sh closed; sleep 1'

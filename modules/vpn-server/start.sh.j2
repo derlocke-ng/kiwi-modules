@@ -8,7 +8,8 @@
 #   start.sh closed   before wg0 is there (run.sh): closed, and nothing else
 #   start.sh again    a start, unless one came to its end meanwhile (run.sh, after one that did not)
 {% import 'vpn-server/groups.rules.j2' as policy with context %}
-{% set all_groups = policy.all_groups | vpn_known(wg_subnet if admin_from_mesh else "") %}
+{% import 'vpn-server/groups.known.j2' as known with context %}
+{% set all_groups, pinned = known.all_groups, known.pinned %}
 {% set control_ips, lookup = policy.control_ips | unique | list, policy.lookup %}
 {# where VPN clients come in: wg0, and the link to the other master in use, which hands on whom only that one hears. What is
    said of the one for this master's own ports is said of the other #}
@@ -172,18 +173,31 @@ whole_file() {
         { bad = 1 }
         END { for (net in want) if (!want[net] || !(net in sum)) bad = 1; exit bad || !end }'
 }
+# groups.known, beside the rules: the checksums of the groups whose entry must never be an older one, and what counts for their admins
+# without a file of rules. It is no part of this script because it changes with each machine that such a group names, and another
+# script restarts the VPN server. This script says what each group is about: an entry of the file about something else does not count
+read_known() {
+    known=$(cat /etc/wireguard/groups.known 2>/dev/null) || known=''
+    sum=$(printf '%s\n' "$known" | awk 'NR > 1 { print last } { last = $0 }' | sha256sum) || return 1
+    case $known in *"
+# sum 0 ${sum%% *}") ;; *) known='' ;; esac
+    known=$(printf '%s\n' "$known" | awk 'BEGIN {
+{% for g in pinned.values() %}
+            about["{{ g.subnet }}"] = "{{ g | vpn_about }}"
+{% endfor %}
+        }
+        $2 == "about" { if ($3 in about && about[$3] == $4) same[$3]; next }
+        { net = $1 == "filter" ? $5 : $3; if (net in same) print }
+        END { for (net in about) if (!(net in same)) print "# sum", net, "missing", "missing" }')
+}
 # Only the source with a missing or damaged rule is closed. A whole entry can still be from before a block or a device's own groups:
-# this script knows the checksums of those. Not for a live file: it is newer than the script
+# groups.known says so. Not for a live file: it can be newer
 check_groups() {        # TEXT live|minimum|''
-    printf '%s\n' "$1" | awk -v kind="$2" '/^# sum / { sum[$3] = $4 }
+    { printf '%s\n' "$1"; [ "$2" = live ] || printf '%s\n' "$known"; } | awk -v kind="$2" '
+        /^# sum / { sum[$3] = NF > 4 && kind == "minimum" ? $5 : $4 }
         END {
-{% set full, least = policy.rules | vpn_sums, policy.minimum | vpn_sums %}
-{% for name, g in all_groups.items() %}
-{% if g.block or name == '-none-' or ('of' in g and g.admin) %}
-            if (kind != "live") sum["{{ g.subnet }}"] = kind == "minimum" ? "{{ least[g.subnet] }}" : "{{ full[g.subnet] }}"
-{% elif 'of' in g %}
+{% for name, g in all_groups.items() if 'of' in g and name not in pinned %}
             if (kind != "live" && !("{{ g.subnet }}" in sum)) sum["{{ g.subnet }}"] = "missing"
-{% endif %}
 {% endfor %}
             for (net in sum) print net, sum[net]
         }' | while read -r net expected; do
@@ -217,6 +231,7 @@ keep() { [ "$1" = live ] && [ -n "$allowed" ] && rights=$allowed; }
 read_groups() {
     groups=$(cat "$rules_file" 2>/dev/null) || groups=''
     shut='' rights='' have=''
+    read_known || return 1
     if printf '%s\n' "$groups" | whole_file; then
         bad=$(check_groups "$groups" "$1") || return 1
         if [ -z "$bad" ]; then have=$(printf '%s\n' "$groups" | sha256sum) || return 1; fi
@@ -230,7 +245,7 @@ read_groups() {
         if printf '%s\n' "$backup" | whole_file; then
             if [ "$shut" = all ]; then groups=$backup               # (its names: every group stays closed until a good file is there)
             else
-                # Only a damaged entry: a whole one that this script does not know can be newer than the spare's.
+                # Only a damaged entry: a whole one that groups.known does not have can be newer than the spare's.
                 bad=$(check_groups "$groups" live) || return 1
                 repaired=$(from_spare) || return 1
                 if printf '%s\n' "$repaired" | whole_file; then groups=$repaired; fi
@@ -343,17 +358,24 @@ filter -A KIWI_SHUT_WHO -s {{ net }} -j KIWI_SHUT_MAY
 filter -A KIWI_SHUT_WHO -j DROP
 RULES
     if ! is_left group:rights; then printf '%s\n' "$rights" | by_source; return; fi
-    by_source <<'RULES'
+    { printf '%s\n' "$known"; cat <<'RULES'; } | awk '
+        $1 == "rules" { on = 1; next } !on { if ($1 == "filter") may[$5] = may[$5] $0 "\n"; next }
+        $1 == "known" { there = $2 in may; if (there) printf "%s", may[$2]; next } !there' | by_source
+rules
 # No usable file. Decide each device before its range, including the plain VPN subnet.
 {% for name, g in all_groups.items() %}
 {% if g.admin and ('of' in g or ranges | select('overlapping', g.subnet) | list | length == 1) %}
-{% if g.block or 'of' in g %}
-{# Reuse the same destination and port restrictions as groups.minimum. Only these admins need them built into start.sh. #}
+{% if name in pinned %}
+known {{ g.subnet }}
+{# without groups.known: the control node, as far as the group's own rules give it. No machine: it is not known which are blocked #}
 {% set prefix = '-A KIWI_GROUPS_FWD -s ' ~ g.subnet ~ ' ' %}
-{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) %}
+{% for ip in control_ips %}
+{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) and (rule ~ ' -d 0.0.0.0/0').partition(' -d ')[2].split()[0] is holding(ip) %}
 filter {{ rule | replace('KIWI_GROUPS_FWD', 'KIWI_SHUT_MAY') }}
 {% endfor %}
-filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ mesh_subnet }} -j ACCEPT
+filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ ip }} -j ACCEPT
+{% endfor %}
+known
 {% elif 'all' in (g.get('reach', ['all']) or []) %}
 {% for to in ([mesh_subnet] if g.get('peers', true) else control_ips) %}
 filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ to }} -j ACCEPT
