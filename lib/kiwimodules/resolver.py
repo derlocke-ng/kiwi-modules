@@ -283,6 +283,9 @@ def resolve_settings(role, host, modset=None):
             if block.get("container_ip"):
                 vals["container_ip"] = str(block["container_ip"])
             host.module_settings[name] = vals
+            # A saved setting may still be useful when the app moves to a machine with ports of its own.
+            if isinstance(vals.get("listen"), str) and vals["listen"] and (vals.get("network_mode") or "ports:" not in (mod.template("compose") or "")):
+                _warn(host, "%s.listen has no effect here. This app publishes no ports of its own." % name)
         if "vpn-server" in ordered:
             server = host.module_settings["vpn-server"]
             links = server.get("federation")
@@ -348,8 +351,43 @@ def resolve_settings(role, host, modset=None):
     host.role_files = files
     host.module_files = module_files
     if role.stack:
+        _app_warnings(host, role, ms, raw)
         _admin_pages(host, role, ms)
     return host.role_settings
+
+
+def _app_warnings(host, role, ms, raw):
+    apps = host.module_settings
+    proxy, control = apps.get("reverse-proxy", {}), apps.get("control", {})
+    onions = proxy.get("onion") or {}
+    if onions:
+        renderer, spec = modmod.Renderer(ms), stack_spec(host, role)
+        _, sites = renderer.nginx_blocks(spec, host.modules, renderer.base_context(spec, host.modules))
+        for site in sites:
+            name = site["server_name"]
+            if name in onions and (site["admin"] or not site["onion"]):
+                _warn(host, "%s is not set up for Tor. Its VPN address rules may be lost." % name[:65])
+    if not proxy.get("public"):
+        if "accounts-public" in apps:
+            _warn(host, "accounts-public has no public certificate here. Set reverse-proxy.public to publish it.")
+        if control.get("website_hostname") or control.get("public_status_hostname"):
+            _warn(host, "The public control sites need reverse-proxy.public for public certificates.")
+    if (control.get("website_hostname") or "").startswith("www."):
+        _warn(host, "control.website_hostname starts with www. The proxy also adds www. to that name.")
+    if (control.get("website_cdn_hostname") or "").endswith("." + host.domain):
+        _warn(host, "control.website_cdn_hostname is inside this network. Use a public name for a public CDN.")
+    xmpp = apps.get("xmpp", {})
+    if xmpp.get("admins"):
+        _warn(host, "xmpp.admins grants rights by name. Check that the intended people already own those accounts.")
+    if xmpp.get("through_vpn") and role.node_type != "master":
+        _warn(host, "xmpp.through_vpn only affects the sign-up page and a separate public server. The first server already uses the VPN.")
+    hub = apps.get("hub", {})
+    if not hub.get("ice") and any(hub.get(k) for k in ("ice_secret", "ice_username", "ice_credential")):
+        _warn(host, "Set hub.ice to use the TURN login you supplied.")
+    elif bool(hub.get("ice_username")) != bool(hub.get("ice_credential")):
+        _warn(host, "A fixed TURN login needs both hub.ice_username and hub.ice_credential.")
+    if "ice_hours" in (raw.get("hub") or {}) and not (hub.get("ice_secret") if hub.get("ice") else "turn" in apps):
+        _warn(host, "hub.ice_hours only applies to TURN logins the hub signs with a shared secret.")
 
 
 def _admin_pages(host, role, ms):

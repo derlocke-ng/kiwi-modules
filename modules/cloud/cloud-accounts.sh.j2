@@ -116,7 +116,22 @@ if ($mark !== "yes") {
 }
 PHP
 {% else %}
-closed=
+# Taking the client out of the settings leaves the provider in Nextcloud. Keep new folders private until it goes too.
+closed=$({{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || true
+<?php
+require "/var/www/html/lib/base.php";
+\OC_App::loadApps();
+foreach (\OCP\Server::get(\OCA\UserOIDC\Db\ProviderMapper::class)->getProviders() as $p) {
+    if ($p->getIdentifier() === "public-accounts") {
+        // Keep the network group in the login below if we set it up here.
+        if (\OCP\Server::get(\OCP\IConfig::class)->getAppValue("kiwi", "public_accounts", "") === "yes") echo "yes";
+        exit;
+    }
+}
+\OCP\Server::get(\OCP\IDBConnection::class)->executeStatement("DROP FUNCTION IF EXISTS kiwi_not_for_everybody() CASCADE");
+PHP
+)
+[[ $closed = yes ]] || closed=
 {% endif %}
 {% if accounts_client %}
 # a person is known by the account's id (its UUID), which stays the same for good: by the name, whoever got it next opened the
@@ -136,12 +151,5 @@ KIWI_SECRET=$KIWI_PUBLIC_SECRET occ_secret user_oidc:provider public-accounts --
     --discoveryuri={{ public_accounts_issuer | shquote }}/.well-known/openid-configuration --scope="openid profile" \
     --mapping-uid=sub --mapping-display-name=name --mapping-email=kiwi_no_email --unique-uid=0 \
     --group-provisioning=1 --mapping-groups=kiwi_roles --group-whitelist-regex='/^public$/' >/dev/null
-{% else %}
-# no public accounts (any more): a new folder may be everybody's again. What the group network has stays its own
-{{ runtime }} exec -i --user "$WWW_DATA" nextcloud-aio-nextcloud php <<'PHP' || true
-<?php
-require "/var/www/html/lib/base.php";
-\OCP\Server::get(\OCP\IDBConnection::class)->executeStatement("DROP FUNCTION IF EXISTS kiwi_not_for_everybody() CASCADE");
-PHP
 {% endif %}
 echo "kiwi: Nextcloud signs people in with the network's accounts"

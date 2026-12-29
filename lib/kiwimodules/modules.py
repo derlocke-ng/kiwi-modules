@@ -344,6 +344,8 @@ def _jinja():
     env.filters["boot_address"] = boot_address
     env.filters["boot_range"] = boot_range
     env.filters["names_address"] = names_address
+    # A small image without bash or Python: Linux lists listening sockets with the port in hex and state 0A.
+    env.filters["listening"] = lambda port: "grep -qsE '^[[:space:]]*[0-9]+: [[:xdigit:]]+:%04X [^ ]+ 0A ' /proc/net/tcp /proc/net/tcp6" % int(port)
     env.filters["shquote"] = lambda value: shlex.quote(str(value))
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
@@ -996,19 +998,19 @@ class Renderer:
     @staticmethod
     def proxy_on_host(spec, ordered, base):
         """Where the machine itself reaches its own reverse proxy (the research of 13 Dec 2026: a master's names led
-        to 127.0.0.1, where nothing answers): the address it listens at when one is set, the container whose
-        network it shares (a master's WireGuard server publishes 443 only for public names), else 127.0.0.1.
-        On Docker go straight to the container. A connection through the published port can look like an IPv6 visitor."""
+        to 127.0.0.1, where nothing answers): the container whose network it shares (a proxy publishes no ports of its own
+        there), else its own listen address or 127.0.0.1. On Docker always straight to the container. A connection through
+        the published port can look like an IPv6 visitor."""
         if "reverse-proxy" not in ordered:
             return "127.0.0.1"
         if spec.runtime == "docker":
             return base["proxy_netns_ip"]
         cfg = spec.module_config.get("reverse-proxy") or {}
+        if cfg.get("network_mode"):
+            return base.get("proxy_netns_ip") or "127.0.0.1"
         listen = str(cfg.get("listen") or "").strip()
         if listen and listen != "0.0.0.0":
             return listen
-        if cfg.get("network_mode"):
-            return base.get("proxy_netns_ip") or "127.0.0.1"
         return "127.0.0.1"
 
     @staticmethod
@@ -1319,7 +1321,16 @@ class Renderer:
             for s in self.ms.get(name).settings:
                 if s.type == "secret" and cfg.get(s.key):
                     out.add(str(cfg[s.key]))
-        return out
+                if s.generate_each and not s.generate_hash_of:
+                    out.update(str(v) for v in (cfg.get(s.key) or {}).values() if v)
+            if name == "games":
+                # A password can be given with the server, or directly in the game's environment.
+                for server in (cfg.get("servers") or {}).values():
+                    if server.get("password"):
+                        out.add(str(server["password"]))
+                    out.update(str(v) for k, v in (server.get("env") or {}).items() if str(k).lower().endswith(("pass", "password")) and v)
+        # Compose doubles dollar signs before the quadlet writer sees them.
+        return out | {_compose_safe(v) for v in out if "$" in v}
 
     def through_vpn(self, spec, ordered, base, services, module_services):
         """The apps with through_vpn: every container of theirs gets a fixed address, and the machine sends what comes from
@@ -1332,6 +1343,21 @@ class Renderer:
         on = lambda body: isinstance(body.get("networks"), dict) and network in body["networks"]
         taken |= {str((b["networks"][network] or {}).get("ipv4_address")) for b in services.values() if on(b or {})}
         free = [str(ip) for ip in list(net.subnets(prefixlen_diff=2))[3]] if net.prefixlen < 29 else []    # above the dynamic range
+
+        def address(svc):
+            # by its name, so that another app moves no address
+            if not any(ip not in taken for ip in free):
+                raise KiwiError("docker_subnet %s has no room for a fixed address of %s — use a /24" % (net, svc))
+            at = zlib.crc32(svc.encode()) % len(free)
+            ip = next(ip for ip in free[at:] + free[:at] if ip not in taken)
+            taken.add(ip)
+            return ip
+
+        # Only the sign-up page may ask ejabberd to make an account. A second server has the module's own address.
+        join = prefix + "-xmpp-join"
+        if join in services:
+            base["xmpp_join_ip"] = address(join) if prefix + "-xmpp-public" in services else base["container_ips"]["xmpp"]
+            services[join]["networks"][network]["ipv4_address"] = base["xmpp_join_ip"]
         out = []
         for name in ordered:
             if not self.module_context(spec, ordered, base, name).get("through_vpn"):
@@ -1348,13 +1374,7 @@ class Renderer:
                                     "through the VPN client" % (spec.hostname, name, svc))
                 cfg = body["networks"][network] = dict(body["networks"][network] or {})
                 if not cfg.get("ipv4_address"):
-                    # by its name, so that another app moves no address
-                    left = [ip for ip in free if ip not in taken]
-                    if not left:
-                        raise KiwiError("docker_subnet %s has no room for a fixed address of %s (through_vpn) — use a /24" % (net, svc))
-                    at = zlib.crc32(svc.encode()) % len(free)
-                    cfg["ipv4_address"] = next(ip for ip in free[at:] + free[:at] if ip not in taken)
-                    taken.add(cfg["ipv4_address"])
+                    cfg["ipv4_address"] = address(svc)
                 out.append(cfg["ipv4_address"])
                 body["x-kiwi-after"] = ["%s-through-vpn.service" % prefix]
                 # and not without its rule: podman asks at each start of the container, docker's kiwi-stack before each `compose up`
@@ -1513,6 +1533,7 @@ class Renderer:
                          "public_admin": ctx.get("public_admin") is True,
                          # usable as a hidden service (tried through Tor): kiwi-server makes no other one
                          "onion": bool(e.get("onion", False)),
+                         "private_errors": bool(e.get("private_errors")),
                          # never on the Internet and never over Tor, whatever the settings say
                          "internal": bool(e.get("internal", False)),
                          # answers at the machine's mesh address only: see mesh_only_names

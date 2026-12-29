@@ -17,7 +17,7 @@ services:
 {% if caldav %}
       - HUB_CALDAV={{ caldav }}
 {% endif %}
-{% if 'nostr-relay' in module_config %}
+{% if 'nostr-relay' in (running if 'hub' in running else modules) %}
       - HUB_REGISTER_POW={{ (module_config.get('nostr-relay') or {}).get('register_pow', 20) }}
 {% endif %}
 {# only what the host says: unset, the distribution's own account-only mounts stand #}

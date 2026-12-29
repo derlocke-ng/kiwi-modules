@@ -57,6 +57,8 @@ class AccessRules(unittest.TestCase):
                        dns_records=RECORDS, groups={}, isolated_allow=[],
                        unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
+        if path.startswith("reverse-proxy/"):
+            context["running"] = {"fail2ban": {}}
         context.update(changes)
         context["mesh_ips"] = sorted({ip for ip, _ in context["dns_records"]})
         return self.renderer.render_text((ROOT / "modules" / (path + ".j2")).read_text(), context, path)

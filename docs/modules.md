@@ -192,6 +192,9 @@ address only. A link made at the second name (a paste, an invoice, a shared docu
 on the VPN only: make what goes to strangers at the public name. An app with one address of its own (Forgejo, Nextcloud, Kanidm) has no such
 name. In your own module it is `vpn_name: NAME` in the `nginx` section.
 
+The master does not forward `git.ssh_port` or `cloud.talk_port` for a public web name.
+Use the node's VPN address for Git over SSH. For Talk, callers need a route to the node's TURN port over TCP and UDP.
+
 ## A hub
 
 A node runs a hub: add `nostr-relay` and `hub` to its modules (a master can

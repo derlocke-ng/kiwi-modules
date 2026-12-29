@@ -7,11 +7,11 @@ stand_in() {
     cp /etc/nginx/fullchain.pem "/etc/nginx/acme/$1/fullchain.pem"
     cp /etc/nginx/privkey.pem "/etc/nginx/acme/$1/privkey.pem"
 }
-for name in {{ public_names | join(' ') }}; do
+for name in {{ public_names | map('shquote') | join(' ') }}; do
     { [ -f "/etc/nginx/acme/$name/fullchain.pem" ] && [ -f "/etc/nginx/acme/$name/privkey.pem" ]; } || stand_in "$name"
 done
 # a power cut while a renewed pair was put there: the key is not the certificate's, and nginx names the first it meets
-for name in {{ public_names | join(' ') }}; do
+for name in {{ public_names | map('shquote') | join(' ') }}; do
     bad=$(nginx -t 2>&1 | sed -n 's|.*PrivateKey("/etc/nginx/acme/\([^/"]*\)/privkey.pem").*key values mismatch.*|\1|p' | head -n 1)
     [ -n "$bad" ] || break
     stand_in "$bad"

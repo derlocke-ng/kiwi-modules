@@ -245,7 +245,7 @@ class AdminPages(unittest.TestCase):
             with self.assertRaisesRegex(KiwiError, "both listen on %d" % port):
                 self.stack_of(dict(gate, master=master), runtime="docker")
 
-    def serve(self, conf, node=None):
+    def serve(self, conf, node=None, reply="$http_x_real_ip $http_upgrade"):
         # The real sites, with temporary paths, loopback listeners and one backend that says what reached it.
         d = self.enterContext(tempfile.TemporaryDirectory())
         sockets = [socket.socket() for _ in range(9)]
@@ -266,9 +266,9 @@ class AdminPages(unittest.TestCase):
         conf = conf.replace("http {", """http {
     access_log off;
     client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;
-    server { listen 127.0.0.1:%s; return 200 "$http_x_real_ip $http_upgrade"; }
-""" % app)
-        conf = re.sub(r"set \$(backend|join) https?://[^;]+;", r"set $\1 http://127.0.0.1:%d;" % app, conf)
+    server { listen 127.0.0.1:%s; return 200 "%s"; }
+""" % (app, reply))
+        conf = re.sub(r"set \$(backend|join) https?://[^/;]+", r"set $\1 http://127.0.0.1:%d" % app, conf)
         for port, local in ((80, http), (443, https), (8443, forwarded), (8043, tor_http), (8044, tor_https),
                             (10080, published_http), (10443, published_https)):
             conf = conf.replace('"%d:' % port, '"%d:' % local)
@@ -440,6 +440,14 @@ class AdminPages(unittest.TestCase):
             self.assertEqual(ask("dns.example.org", source="127.9.0.7")[0], 200)
             self.assertEqual(ask("chat.example.org", "/admin", "127.9.0.7")[0], 200)
             self.assertEqual(ask("chat.example.org", "/admin", "127.9.5.7")[0], 403)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_play_keeps_the_normal_path_and_the_query(self):
+        node = {"modules": ["vpn-client", "reverse-proxy", "control"], "reverse-proxy": test_render.TLS, "control": {"play_page": True}}
+        _, b = self.stack_of(dict(test_render.SH3, node=node))
+        ask = self.serve(b.files["kn-nginx/nginx.conf"][0], reply="$request_uri")
+        status, _, path = ask("play.sh3.home", "/worlds/./new%20game?room=one&players=2")
+        self.assertEqual((status, path), (200, b"/play/worlds/new%20game?room=one&players=2"))
 
     @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
     def test_nginx_checks_the_https_visitor_before_upgrade(self):

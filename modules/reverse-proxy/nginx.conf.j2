@@ -362,6 +362,7 @@ http {
         ~^8443:0: 1;
         "8443:1:" 1;
     }
+{% if 'fail2ban' in running %}
     # whom fail2ban banned here (its action kiwi-nginx-deny): the visitors come through the master, so
     # only nginx knows their address. One list per jail, empty until someone is banned. A banned
     # visitor's connection is closed (444): no 403 that another jail would count
@@ -369,6 +370,7 @@ http {
         default 0;
         include /etc/nginx/banned/*.map;
     }
+{% endif %}
 {% endif %}
 {% if docker_ports or ex.names or forwarded or onion %}
     # sites answer on a port of their own behind the door people use (443, or Tor's 80): a redirect must not name it
@@ -546,9 +548,11 @@ http {
 {% endfor %}
         real_ip_header proxy_protocol;
         if ($kiwi_bad_proxy) { return 444; }
+{% if 'fail2ban' in running %}
         if ($kiwi_banned) {
             return 444;
         }
+{% endif %}
 {% endif %}
         http2 on;
 {% if v == 'alias' %}
@@ -558,6 +562,9 @@ http {
         ssl_certificate_key /etc/nginx/privkey.pem;
 {% else %}
         server_name {{ s.server_name }}{{ (' ' ~ alias_name) if alias_name and not own_block else '' }};
+{% endif %}
+{% if s.private_errors %}
+        error_log {{ '/var/log/nginx/error.log' if web_logs else '/dev/null' }} warn;
 {% endif %}
 {% set fn = (fed.names or {}).get(s.server_name) %}
 {% if fn %}
@@ -650,6 +657,9 @@ http {
         {{ listen(443) | trim }}
         http2 on;
         server_name {{ s.alias }};
+{% if s.private_errors %}
+        error_log {{ '/var/log/nginx/error.log' if web_logs else '/dev/null' }} warn;
+{% endif %}
 {{ who(s, '        ') }}{% if public_proxy and not via %}
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
@@ -676,6 +686,9 @@ http {
         ssl_certificate_key /etc/nginx/onion-privkey.pem;
 {% endif %}
         server_name {{ onion[s.server_name] }};
+{% if s.private_errors %}
+        error_log {{ '/var/log/nginx/error.log' if web_logs else '/dev/null' }} warn;
+{% endif %}
 {% if s.admin_page and not s.public_admin %}
 {{ closed('        ', true) }}{% endif %}
         # a page's own requests name the hidden address as their origin; the service, which hears its usual name, took them for

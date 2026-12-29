@@ -155,6 +155,17 @@ class TestRender(unittest.TestCase):
                                    moving=moving, leased=leased)
         return m, modules.Renderer(ms).render(spec)
 
+    def test_unused_app_settings(self):
+        apps = {"control": dict(website_hostname="www.example.org", website_repo="https://git.example.org/web",
+                                website_commit="a" * 40, website_cdn_hostname="cdn.home"),
+                "accounts-public": {"accounts_hostname": "id.example.org"}, "xmpp": {"through_vpn": True, "admins": ["anna"]},
+                "vault": {"listen": "192.168.1.4"}, "hub": {"relays": ["wss://relay.home"], "ice_secret": "unused", "ice_hours": 7},
+                "reverse-proxy": dict(TLS, onion={"control.sh3.home": "hidden.onion"})}
+        m, _ = self.stack_of(dict(SH3, node=dict(apps, modules=["vpn-client"] + list(apps))))
+        for key in ("control.sh3.home", "xmpp.admins", "vault.listen", "xmpp.through_vpn", "hub.ice ", "hub.ice_hours", "accounts-public",
+                    "website_hostname", "website_cdn_hostname"):
+            self.assertTrue(any(key in w for w in m.warnings), (key, m.warnings))
+
     def test_downloader_lists_only_the_pages_it_runs(self):
         data = json.loads(json.dumps(MACHINES["m1"]))
         settings = data["node"]["downloader"]
@@ -1566,7 +1577,7 @@ move_to 1
         self.assertIn('"$kiwi_request"', form)
         # nor in the container's log when such a request fails: the accounts' sites write that into the file only
         for app in ("accounts", "accounts-public"):
-            self.assertIn("error_log /var/log/nginx/error.log warn;", modules.discover().get(app).nginx["extra_directives"])
+            self.assertTrue(modules.discover().get(app).nginx["private_errors"])
 
     def test_the_log_has_no_enrolment_code(self):
         """A desktop's enrolment code is part of the path on the control page: it was in the proxy's log, which more people
@@ -2561,7 +2572,7 @@ esac
         for i, off in enumerate(({}, {"restore_test": "off"}, {"restore_test": False})):     # off unquoted is YAML's false
             units = os.listdir(os.path.join(self.backup_node("rt2%d" % i, backup=dict({"server": "https://backup.lychee.home"}, **off)),
                                             "host-units"))
-            self.assertEqual(sorted(units), ["kn-backup.service", "kn-backup.timer", "kn-vpn-ports.service"], off)
+            self.assertEqual(sorted(units), ["kn-backup.service", "kn-backup.timer", "kn-nginx-logs.service", "kn-nginx-logs.timer", "kn-vpn-ports.service"], off)
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
         node.update(modules=["vpn-client", "reverse-proxy", "vault", "backup"],
                     backup={"server": "https://backup.lychee.home", "restore_test": "daily"})
@@ -8442,7 +8453,8 @@ esac
         m["node"]["control"] = {"play_page": True}
         with open(os.path.join(self.render("sh3-play", m), "kn-nginx", "nginx.conf")) as f:
             site = f.read().split("server_name play.sh3.home;", 1)[1].split("\n    server {", 1)[0]
-        self.assertIn("set $backend http://kn-control:8740/play$request_uri;", site)    # its path and question kept
+        self.assertIn("set $backend http://kn-control:8740;", site)
+        self.assertIn("rewrite ^ /play$uri break;", site)    # nginx keeps the query and escapes the path again
         m["node"]["control"] = {"play_page": True, "play_extra": ["papaya/kn-jellyfin"]}
         with open(os.path.join(self.render("sh3-play2", m), "docker-compose.yml")) as f:
             env = yaml.safe_load(f)["services"]["kn-control"]["environment"]
