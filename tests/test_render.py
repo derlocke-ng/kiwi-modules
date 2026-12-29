@@ -7836,7 +7836,8 @@ esac
             if site.startswith(("jabber.sh3.home;", "chat.example.org;")):
                 self.assertIn("location ^~ /register {\n            return 302 /join;", site)
                 # ejabberd's admin panel: the group without the admin pages first refused, then the VPN only
-                self.assertRegex(site, r"location \^~ /admin \{\n\s+#[^\n]*\n\s+deny 10\.9\.5\.0/24;\n\s+allow 10\.[0-9./]+; deny all;"
+                self.assertRegex(site, r"location \^~ /admin \{\n\s+default_type text/plain;\n\s+if \(\$kiwi_outside\) \{ return 403 [^\n]+"
+                                       r"\n\s+#[^\n]*\n\s+deny 10\.9\.5\.0/24;\n\s+allow 10\.[0-9./]+; deny all;"
                                        r"\n\s+set \$backend \S+;\n\s+proxy_pass")
                 self.assertNotIn("deny 10.9.5.0/24", site.split("location ^~ /admin", 1)[0])    # the rest of the site is theirs
         # only the open way: the same one page, with the picture test only

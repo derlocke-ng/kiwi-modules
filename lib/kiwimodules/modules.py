@@ -1467,6 +1467,7 @@ class Renderer:
                 continue
             ctx = self.module_context(spec, ordered, base, name)
             what = "modules/%s/module.yaml nginx" % name
+            switch = any(setting.key == "public_admin" for setting in mod.settings)
             nx = mod.nginx
             if not isinstance(nx, dict):
                 raise KiwiError("%s: must be a mapping" % what)
@@ -1497,6 +1498,9 @@ class Renderer:
                 try:
                     s = {"module": name, "site": str(e.get("site") or ""),     # (for logins)
                          "admin": bool(e.get("admin", False)),                # an admin page: see admin_names
+                         # The downloaders have the Internet switch too, but keep their ordinary VPN rights.
+                         "admin_page": switch and bool(e.get("admin") or e.get("admin_page")),
+                         "public_admin": switch and ctx.get("public_admin") is True,
                          # usable as a hidden service (tried through Tor): kiwi-server makes no other one
                          "onion": bool(e.get("onion", False)),
                          # never on the Internet and never over Tor, whatever the settings say
@@ -1543,6 +1547,10 @@ class Renderer:
                     servers.append(dict(s, server_name="%s.%s" % (near, spec.hostname), site=near, alias="", onion=False, same_as=s["server_name"],
                                         comment=s["comment"] + ", on the VPN without the way through the master",
                                         cors=self.cors_block(e.get("cors"), ctx, what, len(servers))))
+        # A public name still needs its certificate when its admin page is closed.
+        public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
+        for s in servers:
+            s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
         return upstreams, servers
 
     @staticmethod
@@ -1711,7 +1719,7 @@ class Renderer:
         names = []
         if (spec.module_config.get("reverse-proxy") or {}).get("public"):      # web sites: only with a public proxy
             _up, servers = self.nginx_blocks(spec, ordered, base)
-            names = [s["server_name"] for s in servers if not (s["server_name"] + ".").endswith(".%s." % spec.domain)]
+            names = [s["server_name"] for s in servers if s["public"]]
         base["via"] = str((spec.module_config.get("reverse-proxy") or {}).get("via") or "")
         ports = []
         for name in ordered:
@@ -1795,11 +1803,7 @@ class Renderer:
         # cross-module facts first: the compose fragments read them too
         upstreams, servers = self.nginx_blocks(spec, own, base)
         base["upstreams"], base["servers"] = upstreams, servers
-        # with a public reverse proxy, a site is public when its name is outside the
-        # fleet's domain; every other site then answers the mesh only
-        public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
-            s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
             self.check_names(spec, s)
             self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
@@ -1809,7 +1813,6 @@ class Renderer:
         if ready:
             r_up, r_servers = self.nginx_blocks(spec, ordered, base)
             for s in r_servers:
-                s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
                 self.check_names(spec, s)
                 self.stays_inside(spec, s)
             ready_proxy = {"upstreams": r_up, "servers": r_servers}
@@ -1819,8 +1822,8 @@ class Renderer:
         base["via"] = str(rp.get("via") or "")
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
-        base["module_rules"] = self.vpn_rules(spec, own, base)
         base["enable_vpn_dnat"] = self.proxy_on_vpn(spec, [n for n in ordered if n not in ready], base)
+        base["module_rules"] = self.vpn_rules(spec, own, base)
         ways = self.vpn_ways(spec, own, base) if spec.node_type != "master" and {"mesh", "vpn-client"} & set(own) else []
         base["vpn_ways"] = ways if "mesh" in own else []        # (the VPN client writes its own rules, its ports are checked here too)
         if not spec.vpn_ip:

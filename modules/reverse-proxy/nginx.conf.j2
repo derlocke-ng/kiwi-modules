@@ -13,7 +13,7 @@
    address inside this mesh, which the address's own lines let in). An admin area is for none of them, also where the name is
    shared. An address that is open on purpose ("allow all": a report that carries its own signature) stays open #}
 {% macro shut_out(s, loc) %}
-{% if ('allow ' in (loc.config or '') or 'deny ' in (loc.config or '')) and 'allow all' not in loc.config %}
+{% if (loc.admin or 'allow ' in (loc.config or '') or 'deny ' in (loc.config or '')) and 'allow all' not in (loc.config or '') %}
 {% set fed = federation or {} %}
 {% set fn = (fed.names or {}).get(s.server_name) or {} %}
 {% for c in ((fn.deny or []) + (fn.allow or []) + (fed.deny or [])) | unique %}{% if loc.admin or c not in (fn.allow or []) %}
@@ -39,13 +39,49 @@
 {{ pad }}deny {{ p }};
 {% endfor %}{% endfor %}
 {% endmacro %}
+{% set ex = exposed or {} %}
+{% set public_proxy = public_names or ex.names %}
+{% set al = (federation or {}).get('alias') %}
+{% set suffix = '.' ~ al.domain if al else '' %}
+{% macro partner(name) -%}
+{{ name[:-(suffix | length)] ~ '.' ~ al['as'] if al and name.endswith(suffix) else '' }}
+{%- endmacro %}
+{% set mesh = mesh_subnets or [mesh_subnet] %}
+{% set home = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10', '127.0.0.1', '::1'] %}
+{% set vpn = (module_config or {}).get('vpn-server') or {} %}
+{# A linked network can come from its own VPN range. The rules at each name still decide what it may reach. #}
+{% set partners = ((federation or {}).names or {}).values() | selectattr('allow') | map(attribute='allow') | sum(start=[]) %}
+{% set local = home + ([docker_gateway, proxy_netns_ip, vpn_ip] | select('dns_address') | list)
+                    + (([vpn.wg_subnet, vpn.phones_subnet] + partners) | select('network') | list) %}
 {# on a machine that answers the Internet: the network's own names are told to the network and to a LAN, not to strangers #}
 {% macro inside(pad) %}
-{% if (public_names or (exposed or {}).names) and not via %}
-{% for m in (mesh_subnets or [mesh_subnet]) + ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', 'fc00::/7', 'fe80::/10', '127.0.0.1', '::1'] %}
+{% if public_proxy and not via %}
+{% for m in mesh + home %}
 {{ pad }}allow {{ m }};
 {% endfor %}
 {{ pad }}deny all;
+{% endif %}
+{% endmacro %}
+{# nginx runs a return before allow and deny, and a location can replace those of the site. Check the address first. #}
+{% macro closed(pad, test='$kiwi_outside') %}
+{{ pad }}default_type text/plain;
+{{ pad }}if ({{ test }}) { return 403 "Closed for the Internet. Connect to the VPN first.\n"; }
+{% endmacro %}
+{% macro area(s, loc, opened, hidden=false) %}
+{% if loc.admin %}
+{% if public_proxy and not opened %}
+{{ closed('            ') }}{% endif %}
+            # an admin area inside this site: not for the VPN groups without the admin pages
+{% for c in (access or {}).admin or [] %}{% for p in c | parallel(mesh_subnets) %}
+            deny {{ p }};
+{% endfor %}{% endfor %}
+{% endif %}
+{% if not hidden %}{{ shut_out(s, loc) }}{% endif %}
+{% if loc.config %}
+            {{ loc.config }}
+{% elif loc.admin %}
+{# These pages were mesh only. Opening one to the Internet must not let in anyone else at home. #}
+            allow {{ mesh | join('; allow ') }}; {{ 'deny ' ~ (local | join('; deny ')) ~ ';' if opened else 'deny all;' }}
 {% endif %}
 {% endmacro %}
 {% macro proxy(s, hidden=false) %}
@@ -106,7 +142,6 @@ pid        /var/run/nginx.pid;
 events {
     worker_connections 1024;
 }
-{% set ex = exposed or {} %}
 {# with names handed on to nodes, 443 belongs to the stream block: this machine's own sites move behind it #}
 {% set tls_listen = '127.0.0.1:8443 ssl proxy_protocol' if ex.names else '443 ssl' %}
 {% if ex.names or ex.ports %}
@@ -161,6 +196,9 @@ http {
     # nginx's table of names takes 46 characters as it comes and does not start with a longer one: a .onion name has 62, a DNS
     # name up to 253
     server_names_hash_bucket_size 512;
+{% if public_proxy %}
+    map_hash_bucket_size 512;
+{% endif %}
     include       /etc/nginx/mime.types;
     default_type  application/octet-stream;
     types {
@@ -238,6 +276,41 @@ http {
     set_real_ip_from 127.0.0.1;
     real_ip_header proxy_protocol;
 {% endif %}
+{% if public_proxy %}
+    # geo reads $remote_addr, also behind a master where nginx has taken it from the trusted PROXY connection.
+    geo $kiwi_outside {
+        default 1;
+{% for m in (mesh + local) | unique %}
+        {{ m }} 0;
+{% endfor %}
+    }
+    # Port 80 and the redirects from a VPN name have no app locations of their own.
+    map $request_method $kiwi_redirect_outside {
+        default $kiwi_outside;
+{% if via %}
+        CHECK 1;    # the master asks what to tell an Internet visitor, never a way in
+{% endif %}
+    }
+    map $uri $kiwi_admin_path {
+        default 0;
+        ~^/admin $kiwi_redirect_outside;
+    }
+    map $host $kiwi_redirect_closed {
+        hostnames;
+        default 0;
+{# As for server_name, the first site with a name wins. An exact name also wins over a wildcard. #}
+{% set redirects = {} %}
+{% for s in servers %}
+{% set check = '$kiwi_redirect_outside' if s.admin_page else '$kiwi_admin_path' if s.extra_locations | selectattr('admin') | list else 0 %}
+{% for name in [s.server_name, s.alias, partner(s.server_name)] if name %}
+{% set _ = redirects.setdefault(name | lower, 0 if name == s.server_name and s.public and s.public_admin else check) %}
+{% endfor %}
+{% endfor %}
+{% for name, check in redirects.items() %}
+        {{ '\\' if name in ['default', 'include'] }}{{ name }} {{ check }};
+{% endfor %}
+    }
+{% endif %}
 {% if via and public_names %}
     # whom fail2ban banned here (its action kiwi-nginx-deny): the visitors come through the master, so
     # only nginx knows their address. One list per jail, empty until someone is banned. A banned
@@ -291,7 +364,7 @@ http {
         ""      close;
     }
 
-{% if not (public_names or ex.names) %}
+{% if not public_proxy %}
     # what a browser reads that an address rule refuses (not on the VPN, or a group that may not open the
     # site). The comment in it is nginx's own mark: Kiwi 0.1.282 tells this 403 from an app's by it, later ones by the
     # meta line. An app's own 403 passes as it is. On a machine that strangers reach it stays the bare 403.
@@ -310,7 +383,7 @@ http {
     server {
         listen 80 default_server;
         server_name _;
-{% if public_names or ex.names %}
+{% if public_proxy %}
 {% if ex.names %}
 
         # the addresses this network's own machines come from (fail2ban here writes them down): the
@@ -331,7 +404,7 @@ http {
 {% endif %}
 
         location / {
-            return 301 https://$host$request_uri;
+{{ closed('            ', '$kiwi_redirect_closed') }}            return 301 https://$host$request_uri;
         }
 {% else %}
         return 301 https://$host$request_uri;
@@ -348,7 +421,14 @@ http {
             proxy_set_header Host $host;
         }
         location / {
-            return 301 https://$host$request_uri;
+            # Only the node knows which pages are closed. Ask its redirect with just the name and path.
+            if ($kiwi_outside = 0) { return 301 https://$host$request_uri; }
+            proxy_pass http://{{ ip }}:80;
+            proxy_method CHECK;
+            proxy_pass_request_headers off;
+            proxy_pass_request_body off;
+            proxy_set_header Host $host;
+            proxy_set_header Content-Length "";
         }
     }
 
@@ -399,11 +479,10 @@ http {
 {# a partner with this network's own domain sees it as <its name>.<domain> (federation, translated
    at the link): the same site answers that name too; with a certificate the partner's CA signed
    (alias_fullchain) in a server of its own, which the partner's devices trust #}
-{% set al = (federation or {}).get('alias') %}
-{% set suffix = '.' ~ al.domain if al else '' %}
-{% set alias_name = (s.server_name[:-(suffix | length)] ~ '.' ~ al['as']) if al and s.server_name.endswith(suffix) else '' %}
+{% set alias_name = partner(s.server_name) %}
 {% set own_block = alias_name and alias_fullchain_present %}
 {% for v in ['site'] + (['alias'] if own_block else []) %}
+{% set opened = s.public and s.public_admin and v == 'site' %}
 
     # {{ s.comment }}{{ ', as a partner network sees it' if v == 'alias' else '' }}
     server {
@@ -457,12 +536,14 @@ http {
         limit_req zone=kiwi_bulk burst={{ rate_limit * 40 }} nodelay;
         limit_conn kiwi_conn 60;
 {% endif %}
-{% elif (public_names or ex.names) and not via %}
+{% elif public_proxy and not via %}
         # 443 is open to the internet on this machine (its own public names, or a node's it hands on);
         # this site is not for it
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
+{% if public_proxy and s.admin_page and not opened %}
+{{ closed('        ') }}{% endif %}
         {{ headers(s, '        ') | trim }}
         client_max_body_size {{ s.client_max_body_size or '0' }};
 {% if s.proxy_read_timeout %}
@@ -496,21 +577,12 @@ http {
 {% for loc in s.extra_locations %}
 
         location {{ loc.path }} {
-{% if loc.admin %}
-            # an admin area inside this site: not for the VPN groups without the admin pages
-{% for c in (access or {}).admin or [] %}{% for p in c | parallel(mesh_subnets) %}
-            deny {{ p }};
-{% endfor %}{% endfor %}
-{% endif %}
-{{ shut_out(s, loc) }}{% if loc.config %}
-            {{ loc.config }}
-{% endif %}
-{% if loc.proxy %}
+{{ area(s, loc, opened) }}{% if loc.proxy %}
             {{ proxy(s if loc.proxy is true else dict(s, proxy_pass=loc.proxy)) | trim }}
 {% endif %}
         }
 {% endfor %}
-{% if not (public_names or ex.names) %}
+{% if not public_proxy %}
 
         error_page 403 @vpn_only;
         location @vpn_only {
@@ -528,10 +600,12 @@ http {
         listen {{ '443 ssl' if via else tls_listen }};
         http2 on;
         server_name {{ s.alias }};
-{{ who(s, '        ') }}{% if (public_names or ex.names) and not via %}
+{{ who(s, '        ') }}{% if public_proxy and not via %}
         {% for m in mesh_subnets or [mesh_subnet] %}allow {{ m }}; {% endfor %}
         deny all;
 {% endif %}
+{% if public_proxy and (s.admin_page or s.extra_locations | selectattr('admin') | list) %}
+{{ closed('        ', '$kiwi_redirect_closed') }}{% endif %}
         return 301 https://{{ s.server_name }}$request_uri;
     }
 {% endfor %}
@@ -547,6 +621,8 @@ http {
         ssl_certificate_key /etc/nginx/onion-privkey.pem;
 {% endif %}
         server_name {{ onion[s.server_name] }};
+{% if public_proxy and s.admin_page %}
+{{ closed('        ') }}{% endif %}
         # a page's own requests name the hidden address as their origin; the service, which hears its usual name, took them for
         # another site's (Immich 4 refuses those). Another site's origin passes as it is
         set $kiwi_origin $http_origin;
@@ -568,16 +644,7 @@ http {
 {% for loc in s.extra_locations %}
 
         location {{ loc.path }} {
-{% if loc.admin %}
-            # an admin area inside this site: not for the VPN groups without the admin pages
-{% for c in (access or {}).admin or [] %}{% for p in c | parallel(mesh_subnets) %}
-            deny {{ p }};
-{% endfor %}{% endfor %}
-{% endif %}
-{% if loc.config %}
-            {{ loc.config }}
-{% endif %}
-{% if loc.proxy %}
+{{ area(s, loc, false, true) }}{% if loc.proxy %}
             {{ proxy(s if loc.proxy is true else dict(s, proxy_pass=loc.proxy), true) | trim }}
 {% endif %}
         }

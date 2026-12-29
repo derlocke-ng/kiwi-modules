@@ -1,19 +1,24 @@
 """The reverse proxy: what one name can break or tell, and a renewed certificate cut in the middle. The scripts run as they are
 rendered, with a stand-in for podman and nginx."""
+from http.client import HTTPResponse
 import os
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "lib"))
-from kiwimodules import modules  # noqa: E402
+from kiwimodules import modules, profiles, resolver  # noqa: E402
 from kiwimodules.util import KiwiError  # noqa: E402
 import test_access_rules as rules  # noqa: E402
+import test_render  # noqa: E402
 
 MASTER, MESH = rules.MASTER, rules.MESH
 
@@ -105,6 +110,248 @@ class Names(unittest.TestCase):
             self.assertTrue(env.tests["network"](good), good)
         for bad in ("999.999.999.999/99", "192.168.0.0/16 10.0.0.0/8", "gate.home", "192.168.0.0/33", "", None, "fe80::1%eth0"):
             self.assertFalse(env.tests["network"](bad), bad)
+
+
+class AdminPages(unittest.TestCase):
+    setUp, tearDown, write, stack_of = (test_render.TestRender.setUp, test_render.TestRender.tearDown, test_render.TestRender.write,
+                                        test_render.TestRender.stack_of)
+    pages = {"backup-server": ["backup"], "dns": ["dns"], "portainer": ["containers"], "downloader": ["dl", "jd"],
+             "vault": ["vault"], "xmpp": ["chat"]}
+
+    def node(self, opened=(), via=MASTER, **proxy):
+        apps = {"backup-server": {"backup_domain": "backup.example.org"}, "dns": {"pihole_hostname": "dns.example.org"},
+                "portainer": {"portainer_hostname": "containers.example.org"}, "vault": {"vault_domain": "https://vault.example.org"},
+                "downloader": {"download_dir": "/mnt/dl", "transmission_hostname": "dl.example.org", "jd_hostname": "jd.example.org"},
+                "xmpp": {"xmpp_domain": "chat.example.org"}}
+        for name in opened:
+            apps[name]["public_admin"] = True
+        apps["reverse-proxy"] = dict(test_render.TLS, public=True, via=via, **proxy)
+        return dict(test_render.SH3, node=dict(apps, modules=["vpn-client"] + list(apps)))
+
+    def test_only_the_six_apps_have_the_switch(self):
+        ms = modules.discover()
+        settings = {n: s for n, m in ms.modules.items() for s in m.settings if s.key == "public_admin"}
+        self.assertEqual(set(settings), set(self.pages))
+        for s in settings.values():
+            self.assertEqual((s.type, s.default, s.help), ("bool", False, "Opens its admin page for the Internet, under its public name."))
+        self.assertFalse(any(s.get("admin") for s in ms.get("downloader").nginx["servers"]))
+
+    def test_each_public_name_keeps_its_certificate_and_its_own_switch(self):
+        for opened in ([], ["vault", "downloader", "dns"], ["xmpp", "portainer", "backup-server"]):
+            data = self.node(opened)
+            data["node"]["xmpp"]["separate"] = bool(opened)
+            m, b = self.stack_of(data)
+            conf = b.files["kn-nginx/nginx.conf"][0]
+            acme = b.files["kiwi/acme.sh"][0].split("for name in ")[1].split(";")[0].split()
+            spec = resolver.stack_spec(m, profiles.discover()["node"])
+            renderer = modules.Renderer()
+            names = renderer.exposure(spec)[0]
+            self.assertCountEqual(names, acme)
+            self.assertTrue(set(names) <= set(renderer.service_names(spec)))
+            self.assertCountEqual(renderer.admin_names(spec), ["backup.example.org", "containers.example.org", "dns.example.org"])
+            sites = {s.split("server_name ")[1].split(";")[0]: s for s in blocks(conf)}
+            for app, words in self.pages.items():
+                for word in words:
+                    name = word + ".example.org"
+                    with self.subTest(name=name, opened=opened):
+                        self.assertIn(name, names)
+                        self.assertIn("/acme/%s/fullchain.pem" % name, sites[name])
+                        area = app in ("vault", "xmpp")
+                        page = name + ("/admin" if area else "")
+                        self.assertEqual(any(page in w and "closed for the Internet" in w and app + ".public_admin" in w
+                                             for w in m.warnings), app not in opened)
+                        site = sites[name]
+                        if area:
+                            rest, site = site.split("location ^~ /admin {")
+                            self.assertNotIn("$kiwi_outside", rest)
+                        self.assertEqual("if ($kiwi_outside)" in site.split("proxy_pass")[0], app not in opened)
+            self.assertIn("if ($kiwi_outside)", sites["jabber.sh3.home"])
+            self.assertIn("if ($kiwi_redirect_closed)", sites["vault.sh3.home"])
+            self.assertFalse(any("does nothing" in w for w in m.warnings))
+
+    def test_only_names_that_answer_count(self):
+        data = self.node(["downloader", "portainer"])
+        data["node"]["downloader"].update(jdownloader=False, transmission_hostname="dl.home")
+        data["node"]["portainer"]["portainer_hostname"] = "containers.home"
+        for public in (True, False):
+            data["node"]["reverse-proxy"]["public"] = public
+            m, _ = self.stack_of(data)
+            for name in ("downloader", "portainer"):
+                self.assertIn(name + ".public_admin does nothing without a public name.", m.warnings)
+            self.assertFalse(any("jd.example.org" in w for w in m.warnings))
+            self.assertEqual(any("closed for the Internet" in w for w in m.warnings), public)
+
+    def test_the_standby_takes_the_pages_setting(self):
+        for opened in (False, True):
+            data = self.node()
+            data["node"]["modules"].remove("portainer")
+            settings = dict(data["node"].pop("portainer"), public_admin=opened)
+            _, b = self.stack_of(data, {"portainer": (settings, {})})
+            self.assertNotIn("containers.example.org", b.files["kn-nginx/nginx.conf"][0])
+            site = next(s for s in blocks(b.files["kn-nginx/nginx-ready.conf"][0]) if "server_name containers.example.org;" in s)
+            self.assertEqual("if ($kiwi_outside)" in site, not opened)
+
+    def test_pihole_alone_still_gets_the_challenge_from_the_master(self):
+        data = self.node()
+        data["node"]["modules"] = ["vpn-client", "reverse-proxy", "dns"]
+        _, b = self.stack_of(data)
+        rules = b.files["kn-vpn-client/post-rules.txt"][0]
+        self.assertIn("-s 10.8.0.1 -d 10.8.0.25 -p tcp --dport 80 -j DNAT", rules)
+        self.assertNotIn("--dport 443 ", rules)
+        self.assertEqual(rules.count("--dport 80 "), 1)
+
+    def serve(self, conf, node=None):
+        # The real sites, with temporary paths, loopback listeners and one backend that says what reached it.
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        sockets = [socket.socket() for _ in range(4)]
+        for s in sockets:
+            s.bind(("127.0.0.1", 0))
+        http, https, forwarded, app = [s.getsockname()[1] for s in sockets]
+        for s in sockets:
+            s.close()
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=box.home",
+                        "-keyout", d + "/privkey.pem", "-out", d + "/fullchain.pem"], check=True, capture_output=True)
+        os.makedirs(d + "/.well-known/acme-challenge", exist_ok=True)
+        with open(d + "/.well-known/acme-challenge/token", "w") as f:
+            f.write("challenge")
+        conf = re.sub(r"/etc/nginx/(acme/[^/]+/)?", d + "/", conf).replace("/var/www/acme", d)
+        conf = re.sub(r"^\s*(access_log|error_log|pid|include) +.*?;$", "", conf, flags=re.M)
+        conf = conf.replace("worker_processes auto;", "master_process off; daemon off; pid nginx.pid; error_log stderr;")
+        conf = conf.replace("http {", """http {
+    access_log off;
+    client_body_temp_path body; proxy_temp_path proxy; fastcgi_temp_path fastcgi; uwsgi_temp_path uwsgi; scgi_temp_path scgi;
+    server { listen 127.0.0.1:%s; return 200 "$http_x_real_ip $http_upgrade"; }
+""" % app)
+        conf = re.sub(r"set \$(backend|join) https?://[^;]+;", r"set $\1 http://127.0.0.1:%d;" % app, conf)
+        for port, local in ((80, http), (443, https), (8443, forwarded)):
+            conf = re.sub(r"listen %s\b" % port, "listen 127.0.0.1:%s" % local, conf)
+        if node:
+            stream = os.path.join(os.path.dirname(shutil.which("nginx")), "../lib/nginx/modules/ngx_stream_module.so")
+            if os.path.isfile(stream):
+                conf = "load_module %s;\n" % os.path.abspath(stream) + conf
+            elif "--with-stream " not in subprocess.run(["nginx", "-V"], capture_output=True, text=True).stderr:
+                self.skipTest("needs nginx stream")
+            conf = conf.replace("127.0.0.1:8443", "127.0.0.1:%s" % forwarded)
+            conf = conf.replace(rules.NODE + ":8443", "127.0.0.1:%s" % node.forwarded).replace(rules.NODE + ":80", "127.0.0.1:%s" % node.http)
+        with open(d + "/nginx.conf", "w") as f:
+            f.write(conf)
+        args = ["nginx", "-p", d, "-c", f.name]
+        result = subprocess.run(args + ["-t"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        nginx = subprocess.Popen(args, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(nginx.communicate, timeout=5)
+        self.addCleanup(nginx.terminate)
+        for _ in range(100):
+            if nginx.poll() is not None:
+                self.fail(nginx.communicate()[1])
+            try:
+                socket.create_connection(("127.0.0.1", http), timeout=1).close()
+                break
+            except ConnectionRefusedError:
+                time.sleep(.02)
+
+        def ask(host, path="/", source="127.0.0.2", visitor="", plain=False):
+            port = http if plain else forwarded if visitor else https
+            conn = socket.create_connection(("127.0.0.1", port), timeout=3, source_address=(source, 0))
+            if visitor:
+                family, dest = ("TCP6", "::1") if ":" in visitor else ("TCP4", "127.0.0.1")
+                conn.sendall(("PROXY %s %s %s 45678 443\r\n" % (family, visitor, dest)).encode())
+            if not plain:
+                conn = ssl._create_unverified_context().wrap_socket(conn, server_hostname=host)
+            with conn:
+                conn.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nX-Real-IP: 10.8.0.7\r\nX-Forwarded-For: 10.8.0.7\r\n"
+                              "Upgrade: websocket\r\nConnection: close\r\n\r\n" % (path, host)).encode())
+                with HTTPResponse(conn) as response:
+                    response.begin()
+                    return response.status, response.getheader("Content-Type"), response.read()
+        ask.http, ask.forwarded = http, forwarded
+        return ask
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_nginx_checks_the_visitor_before_redirect_and_upgrade(self):
+        shared = {"allow": ["10.8.255.1", "198.18.1.0/24"], "deny": ["10.8.255.2", "198.18.0.0/16"]}
+        data = self.node(via="127.0.0.1", access={"admin": ["10.8.5.0/24"]}, federation={"names": {"dl.example.org": shared}, "deny": shared["deny"]})
+        _, b = self.stack_of(data)
+        ask = self.serve(b.files["kn-nginx/nginx.conf"][0])
+        refused = (403, "text/plain", b"Closed for the Internet. Connect to the VPN first.\n")
+        for host, path in (("containers.example.org", "/"), ("jd.example.org", "/socket"), ("dl.example.org", "/"),
+                           ("dns.example.org", "/api"), ("backup.example.org", "/sh3.home/config"),
+                           ("vault.example.org", "/admin"), ("chat.example.org", "/admin/")):
+            with self.subTest(host=host):
+                self.assertEqual(ask(host, path), refused)
+                self.assertEqual(ask(host, path, plain=True), refused)
+                for visitor in ("203.0.113.8", "2001:db8::8"):
+                    self.assertEqual(ask(host, path, "127.0.0.1", visitor), refused)
+                self.assertEqual(ask(host, path, "127.0.0.1", "10.8.0.7")[0], 200)
+        for visitor in ("10.8.0.1", "192.168.1.13", "fd00::7", "fe80::1", "::1", "172.128.0.1"):
+            self.assertEqual(ask("backup.example.org", "/sh3.home/config", "127.0.0.1", visitor)[0], 200, visitor)
+        self.assertEqual(ask("containers.example.org", source="127.0.0.1")[2], b"127.0.0.1 websocket")
+        self.assertEqual(ask("containers.example.org", visitor="10.8.0.7"), refused)    # PROXY from someone else
+        self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.5.1")[0], 200)
+        self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.255.1")[0], 200)
+        self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "10.8.255.2")[0], 403)
+        self.assertEqual(ask("dl.example.org", "/", "127.0.0.1", "198.18.1.7")[0], 200)
+        self.assertEqual(ask("jd.example.org", "/", "127.0.0.1", "198.18.1.7")[0], 403)
+        self.assertEqual(ask("vault.sh3.home", "/admin"), refused)
+        self.assertEqual(ask("vault.sh3.home", "/admin", "127.0.0.1")[0], 301)
+        self.assertEqual(ask("vault.example.org", "/api")[0], 200)
+        self.assertEqual(ask("chat.example.org")[0], 302)
+        self.assertEqual(ask("chat.example.org", "/join", plain=True)[0], 301)
+        self.assertEqual(ask("containers.example.org", "/.well-known/acme-challenge/token", plain=True)[2], b"challenge")
+
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_a_backup_on_either_mesh_reaches_every_name(self):
+        # Give the site all three kinds of second name, and a location that replaces the server's address rules.
+        renderer = modules.Renderer()
+        site = renderer.ms.get("backup-server")
+        site.nginx = dict(site.nginx, also="second.example.org default include", vpn_name="backup",
+                          extra_locations=[dict(path="/client.home/", config="allow all;", proxy=True)])
+        proxy = dict(public=True, via=MASTER, federation={"alias": {"domain": "home", "as": "there.home"}})
+        spec = modules.StackSpec("node", "box.home", ["mesh", "reverse-proxy", "backup-server"], domain="home",
+                                 vpn_ip="127.2.0.7", mesh_subnet="127.2.0.0/16", files={"mesh/config_a": "config"},
+                                 module_config={"mesh": {"mesh_b": "127.3.0.0/16"}, "reverse-proxy": proxy,
+                                                "backup-server": {"backup_domain": "backup.example.org"}})
+        ask = self.serve(renderer.render(spec).files["kn-nginx/nginx.conf"][0])
+        for name in ("backup.example.org", "second.example.org", "backup.box.home", "backup.box.there.home", "default", "include"):
+            for source, status in (("127.2.0.1", 200), ("127.3.0.8", 200), ("127.0.0.2", 403)):
+                self.assertEqual(ask(name, "/client.home/config", source)[0], status, (name, source))
+                self.assertEqual(ask(name, "/", source, plain=True)[0], 301 if status == 200 else 403, (name, source))
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_opening_the_public_name_keeps_the_access_rules(self):
+        access = {"admin": ["10.8.5.0/24"], "others": ["10.8.6.0/24"]}
+        shared = {"names": {"vault.example.org": {"allow": ["10.8.255.1"], "deny": ["10.8.255.2"]}}}
+        _, b = self.stack_of(self.node(self.pages, via="127.0.0.1", access=access, federation=shared))
+        ask = self.serve(b.files["kn-nginx/nginx.conf"][0])
+        for app, words in self.pages.items():
+            for word in words:
+                name, path = word + ".example.org", "/admin" if app in ("vault", "xmpp") else "/"
+                self.assertEqual(ask(name, path)[0], 200, name)
+                self.assertEqual(ask(name, path, plain=True)[0], 301, name)
+                self.assertEqual(ask(name, path, "127.0.0.1", "10.8.6.4")[0], 403, name)
+        for visitor in ("10.8.5.4", "10.8.255.1", "192.168.1.13"):
+            self.assertEqual(ask("vault.example.org", "/admin", "127.0.0.1", visitor)[0], 403, visitor)
+            self.assertEqual(ask("vault.example.org", "/", "127.0.0.1", visitor)[0], 200, visitor)
+        self.assertEqual(ask("vault.sh3.home", "/admin")[0], 403)
+        self.assertEqual(ask("jabber.sh3.home", "/admin")[0], 403)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_the_master_answers_its_own_name_and_hands_on_a_nodes(self):
+        _, b = self.stack_of(self.node(via="127.0.0.1"))
+        node = self.serve(b.files["kn-nginx/nginx.conf"][0])
+        master = dict(test_render.MACHINES["gate"]["master"])
+        master["dns"] = dict(master["dns"], pihole_hostname="gate.example.org")
+        master["reverse-proxy"] = dict(test_render.TLS, public=True, exposed={"names": {"vault.example.org": rules.NODE}})
+        _, b = self.stack_of(dict(test_render.MACHINES["gate"], master=master))
+        ask = self.serve(b.files["km-nginx/nginx.conf"][0], node)
+        for name in ("gate.example.org", "vault.example.org"):
+            for plain in (False, True):
+                self.assertEqual(ask(name, "/admin", plain=plain)[0], 403)
+            self.assertEqual(ask(name, "/.well-known/acme-challenge/token", plain=True)[2], b"challenge")
+        self.assertEqual(ask("gate.example.org", "/admin", "127.0.0.1")[0], 200)
+        self.assertEqual(ask("vault.example.org", "/api")[0], 200)
+        self.assertEqual(ask("vault.example.org", "/api", plain=True)[0], 301)
 
 
 class RenewedCertificate(unittest.TestCase):

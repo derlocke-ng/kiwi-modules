@@ -4,7 +4,7 @@ module:
   name: dns
   title: DNS server (Pi-hole)
   summary: "DNS server that blocks ads and trackers"
-  version: 1.7.0
+  version: 1.8.0
   description: "Pi-hole v6 — the DNS server for the VPN or the LAN, which blocks ads, forwarding to the VPN client's DNS-over-TLS; serves the network's own names and, optionally, the Mullvad SOCKS5 proxies'"
   category: core
 
@@ -237,6 +237,11 @@ settings:
     label: Admin page host name
     help: "Empty: pihole.<hostname>. Served by the reverse proxy when there is one."
     default: ""
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page for the Internet, under its public name."
+    default: false
   - key: fleet_records
     type: bool
     label: Local DNS records

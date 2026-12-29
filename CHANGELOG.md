@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Admin pages close to the Internet on the next apply, even with a public name. To open one, set `public_admin: true` in `portainer`, `dns`, `backup-server`, `vault`, `xmpp` or `downloader`. Both downloaders share the switch. Vaultwarden and Jabber keep their user pages open. Backup clients need a VPN or home address while the server is closed.
+
 ## 0.244.0 — Pi-hole's own lists in the backup
 
 - **Pi-hole's own lists are in the backup** (backup 1.8, dns): blocklists, allowed and blocked names, groups and clients that somebody set in Pi-hole's own page come back with a restore. Kiwi's own entries are left out, they come from the settings. A restore that was cut off goes on where it was.

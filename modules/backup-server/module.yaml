@@ -4,7 +4,7 @@ module:
   name: backup-server
   title: Backup server (restic)
   summary: "Keeps the backups of your machines"
-  version: 1.7.3
+  version: 1.8.0
   description: "Where the backup client of other machines stores its backups: restic's REST server behind the reverse proxy at backup.<hostname>. Each backup client reaches only its own repository, and can add to it but not delete."
   category: storage
   node_types: [node]
@@ -104,6 +104,11 @@ settings:
     help: "Empty: backup.<hostname>."
     default: ""
     pattern: '[a-z0-9.-]*'
+  - key: public_admin
+    type: bool
+    label: Public admin page
+    help: "Opens its admin page for the Internet, under its public name."
+    default: false
   - key: offsite_url
     group: Offsite copy
     label: Offsite URL
