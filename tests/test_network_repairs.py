@@ -472,9 +472,9 @@ export -f ip iptables iptables-restore nft systemctl
         self.assertIn("ip rule del pref 32710 iif eth0.10 table 128", log)
         self.assertIn("ip rule add pref 32710 iif lan0 table 128", log)
         self.assertNotIn("-D FORWARD -i lan0 -o lan0 -j DROP", log)
-        # a network manager dropped its rule for the LAN: the old drops go all the same
+        # nothing here is from an earlier gateway: rules of the same form are the admin's own
         shutil.rmtree(Path(self.tmp, "state"))
-        self.assertIn("-D FORWARD -i lan0 -o lan0 -j DROP", self.run_gateway(script, BR="br0"))
+        self.assertNotIn("-D FORWARD", self.run_gateway(script, BR="br0"))
 
     def test_gateway_waits_with_its_rules(self):
         """While the VPN client does not answer yet, a group of the home network is still held to its rules."""

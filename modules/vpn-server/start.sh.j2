@@ -104,7 +104,8 @@ load() {        # TABLE CHAIN...: stdin's rules for this table in one commit. CH
     case $text in *COMMIT) printf '%s\n' "$text" | restore ;; *) return 1 ;; esac
 }
 parts() {       # TABLE: the parts of $rules that have a rule in it
-    printf '%s\n' "$rules" | awk -v table="$1" '$1 == "part" { part = $2 } $1 == "else" { part = "" } $1 == table && part != "" && !said[part]++ { print part }'
+    printf '%s\n' "$rules" | awk -v table="$1" -v left=" $left " '$1 == "peer" { missing = NF > 1 && index(left, " peer:" $2 " "); next } missing { next }
+        $1 == "part" { part = $2 } $1 == "else" { part = "" } $1 == table && part != "" && !said[part]++ { print part }'
 }
 tidy() {        # the chains in which sift tried something, also those of a start that was cut off there
     for table in nat mangle filter; do for do in -F -X; do
@@ -114,14 +115,17 @@ tidy() {        # the chains in which sift tried something, also those of a star
 sift() {        # each part of $rules by itself, in chains that nobody uses: which ones does the kernel refuse?
     for table in nat mangle filter; do for part in $(parts $table); do
         is_left "$part" && continue
-        printf '%s\nwhole\n' "$rules" | awk -v want="$part" -v table="$table" '$1 == "part" { part = $2 } $1 == "else" { part = "" }
-            part == want && $1 == table { print "part " want; gsub(/KIWI_/, "KIWI_TRY_"); print } $1 == "whole"' | load $table 2>/dev/null || leave "$part"
+        printf '%s\nwhole\n' "$rules" | awk -v want="$part" -v table="$table" -v left=" $left " '
+            $1 == "peer" { missing = NF > 1 && index(left, " peer:" $2 " "); next } $1 == "whole" { print; next } missing { next }
+            $1 == "part" { part = $2 } $1 == "else" { part = "" }
+            part == want && $1 == table { print "part " want; gsub(/KIWI_/, "KIWI_TRY_"); print }' | load $table 2>/dev/null || leave "$part"
     done; done
     tidy
 }
 put() { printf '%s\n' "$rules" | load "$@"; }
 lacks() {       # TABLE: this kernel has no such table, and no rule needs it once the parts that stay out are gone
     ! "$ipt" -w 5 -t "$1" -S >/dev/null 2>&1 && printf '%s\n' "$rules" | awk -v table="$1" -v left=" $left " '
+        $1 == "peer" { missing = NF > 1 && index(left, " peer:" $2 " "); next } missing { next }
         $1 == "part" { part = $2; other = 0; next }
         $1 == "else" { other = 1; next }
         $1 == table && other == (part != "" && index(left, " " part " ") > 0) { exit bad = 1 }
@@ -503,7 +507,7 @@ filter -A KIWI_INPUT -p tcp --dport {{ p }} -j DROP
 filter -A KIWI_FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 filter -A KIWI_FORWARD -s {{ mesh_subnet }} -d {{ docker_subnet }} -j DROP
 {% set docker_web = runtime == 'docker' and (public_names or (exposed or {}).get('names')) %}
-{% for port in [docker_http, docker_https] if docker_web %}
+{% for port in [10080, 10443] if docker_web %}
 # Docker's target for a published web port must not be another way in from the VPN.
 filter -A KIWI_INPUT ! -i eth0 -p tcp --dport {{ port }} -j DROP
 {% endfor %}
@@ -579,7 +583,7 @@ part marks
 mangle -A KIWI_OUTPUT -p udp --sport 51820 -j MARK --set-mark 65
 {# 443: a public site's replies to the internet; its replies to the mesh stay on wg0. And other ports strangers reach here:
    Jabber in this network, and what is handed on to a node #}
-{% set open = [('tcp', 80)] + ([('tcp', 443)] if public_names or (exposed or {}).get('names') else []) + ([('tcp', docker_http), ('tcp', docker_https)] if docker_web else []) %}
+{% set open = [('tcp', 80)] + ([('tcp', 443)] if public_names or (exposed or {}).get('names') else []) + ([('tcp', 10080), ('tcp', 10443)] if docker_web else []) %}
 {% set xm = module_config.get('xmpp', {}) %}
 {% if has_xmpp and xm.get('xmpp_domain') and not xm.get('separate') %}{% set _ = open.extend([('tcp', 5222), ('tcp', 5223), ('tcp', 5269)]) %}{% endif %}
 {% for p in (exposed or {}).get('ports') or [] %}{% set _ = open.append((p.proto or 'tcp', p.port)) %}{% endfor %}
@@ -1117,7 +1121,8 @@ stands() {
     if [ "$shut" = all ]; then names=all
     else names=$(printf '%s\n' "$groups" | awk -v left=" $left " '/^# group / {net = $4; gsub(/[():]/, "", net); if (index(left, " group:" net " ")) {printf "%s%s", c, $3; c = ","}}'); fi
     set -- ${names:+"groups=$names"}
-    for i in $left; do case $i in group:*|peer:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
+    for i in $left; do case $i in group:*) ;;
+{%- for p in (federation or {}).values() if p.exit %} peer:{{ p.mesh | network }}) is_left wg-fed || set -- "$@" wg-fed ;;{% endfor %} peer:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
     set -- "$@" ${without:+"without=$without"}
     publish=1
     state open "$*" && publish=''
@@ -1145,7 +1150,7 @@ try_again() {       # Only add missing parts. The working rules, links and defau
     old=$left
     for part in $anew; do case $part in wg-*) ;; *) left=$(but "$part") ;; esac; done
 {% if has_vpn_client %}
-    if is_left exit; then left=$(but exit); real_way; retry_route=1; fi
+    if is_left exit; then left=$(but exit); real_way; is_left exit || is_left marks || retry_route=1; fi
     case " $anew " in *" marks "*) retry_route=1 ;; esac
     if [ -n "$retry_route" ] && ! is_left exit && ! is_left marks; then left=$(but internet); fi
 {% endif %}

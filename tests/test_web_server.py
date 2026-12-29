@@ -237,30 +237,13 @@ class AdminPages(unittest.TestCase):
                 self.stack_of(dict(test_render.SH3, node={"modules": ["reverse-proxy", "vault"], "vault": {"vault_domain": "https://vault.example.org"},
                                                           "reverse-proxy": dict(test_render.TLS, public=True, via=via)}))
 
-    def test_docker_web_ports_move_for_configured_listeners(self):
+    def test_docker_web_ports_are_reserved_in_the_vpn_servers_namespace(self):
         gate = test_render.MACHINES["gate"]
         for port in (10080, 10443):
             master = dict(gate["master"], dns={"web_port": port, "pihole_hostname": "dns.example.org"},
                           **{"reverse-proxy": dict(test_render.TLS, public=True)})
-            _, b = self.stack_of(dict(gate, master=master), runtime="docker")
-            self.assertIn("%d:%d/tcp" % (port - 10000, port + 1), b.compose["services"]["km-vpn-server"]["ports"])
-        master["dns"]["web_port"] = 10080
-        master["tor"] = {"socks_bind": "0.0.0.0:10443"}
-        master["reverse-proxy"]["exposed"] = dict(names={"away.example.org": "10.8.0.3"},
-                                                  ports=[dict(port=10081, to="10.8.0.3:10081")])
-        _, b = self.stack_of(dict(gate, master=master), runtime="docker")
-        published = b.compose["services"]["km-vpn-server"]["ports"]
-        self.assertIn("10081:10081/tcp", published)
-        conf = b.files["km-nginx/nginx.conf"][0]
-        firewall = b.files["km-vpn-server/start.sh"][0]
-        jail = b.files["km-fail2ban/config/fail2ban/jail.d/kiwi.local"][0]
-        for public, internal in ((80, 10082), (443, 10444)):
-            self.assertIn("%d:%d/tcp" % (public, internal), published)
-            self.assertIn("listen %d" % internal, conf)
-            self.assertIn('"%d:172.64.0.1"' % internal, conf)
-            self.assertIn("! -i eth0 -p tcp --dport %d -j DROP" % internal, firewall)
-            self.assertIn("--sport %d ! -d" % internal, firewall)
-        self.assertIn("10082,10444", jail)
+            with self.assertRaisesRegex(KiwiError, "both listen on %d" % port):
+                self.stack_of(dict(gate, master=master), runtime="docker")
 
     def serve(self, conf, node=None, reply="$http_x_real_ip $http_upgrade"):
         # The real sites, with temporary paths, loopback listeners and one backend that says what reached it.

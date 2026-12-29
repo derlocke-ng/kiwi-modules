@@ -1433,8 +1433,8 @@ due() {
         start=$(( now - $(stat -c %Y "$DIR/last-success") ))
         (( start < -3600 || start > limit )) || return 1    # (one dated ahead: the clock was wrong then)
     fi
-    # held writes a mark. The backup waits for the lock and checks again.
-    flock -n 9 || return 0
+    # held writes a mark. Leave a restore alone. A running restore test gives way to the backup itself.
+    if ! flock -n 9; then [[ -f $DIR/test-running ]]; return; fi
     if held 2>/dev/null; then [[ $AUTO_RESTORE == yes ]]; return; fi
     return 0
 }
@@ -1580,16 +1580,10 @@ test_size() { # SNAPSHOT on $TARGET: "ENTRIES BYTES" a restore of it gives, as r
     echo "$n $b"
 }
 
-test_time() { # SNAPSHOT KIND MODULE: sets t, when it was made. A frozen copy without the dumps' folder was made while the app's
-              # database was stopped, its files are the copy: no dump to look for (by its paths: a tag would be a group of its own to the prune)
-    local json paths
-    json=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1") || return 1
-    if [[ $2 == frozen ]]; then
-        paths=$(grep -o '"paths": *\[[^]]*\]' <<<"$json")
-        [[ -z $paths || $paths == *"\"/source$DIR/dumps/$3\""* ]] || dumped=''
-    fi
-    t=$(grep -o '"time": *"[^"]*"' <<<"$json" | head -n 1 | sed 's/^"time": *"//; s/"$//')
-    [[ -n $t ]] && t=$(date -d "$t" +%s 2>/dev/null)
+test_time() { # SNAPSHOT on $TARGET: when it was made, in seconds
+    local t
+    t=$(LIMIT=$ASK_LIMIT restic -- --no-lock snapshots --json "$1" | grep -o '"time": *"[^"]*"' | head -n 1 | sed 's/^"time": *"//; s/"$//')
+    [[ -n $t ]] && date -d "$t" +%s 2>/dev/null
 }
 
 dump_whole() { # NAME: the dump on standard input is whole, as far as its kind tells
@@ -1679,7 +1673,7 @@ restore_test() { # [MODULE]: one module's newest copy restored into a scratch fo
         snap=${SNAP[$kind]#* }
         server=${server:-$(name "$TARGET")}
         ids+=${ids:+,}$snap
-        if ! WANT[$kind]=$(test_size "$snap") || ! test_time "$snap" "$kind" "$m"; then
+        if ! WANT[$kind]=$(test_size "$snap") || ! t=$(test_time "$snap"); then
             test_note "$m" failed "$at" "$ids" "$server" 0 0 - - "what the copy holds could not be read" || return 1
             return 2
         fi

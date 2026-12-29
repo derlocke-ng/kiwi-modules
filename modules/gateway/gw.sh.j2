@@ -228,10 +228,6 @@ untrust() {
 # A runtime policy can only be deleted by reloading all of firewalld. Disconnect it instead.
 firewall_del() {
     local policies
-    if ! command -v firewall-cmd >/dev/null; then     # (taken off the machine meanwhile, with all it held)
-        rm -f "$state"/{policy,site,site--permanent,source,source--permanent}
-        return 0
-    fi
     if [[ -f $state/policy ]]; then
         policies=$(firewall-cmd --get-policies) || return 1
         if [[ " $policies " == *' kiwi-lan-gateway '* ]]; then
@@ -281,8 +277,10 @@ previous() (
     if [[ -n $old && $old != "$PUB_IFACE" ]]; then
         PUB_IFACE=$old
         rules_del
-    else                    # (also without its rule for the LAN: a network manager may have dropped it, the drops are still there)
+    elif [[ -n $old ]]; then
         rules_del keep
+    else                    # (nothing of an earlier gateway here: rules like these are somebody else's)
+        return 0
     fi
     iptables -D FORWARD -i "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT 2>/dev/null || true
     if [[ -n $BRIDGE ]]; then
@@ -302,7 +300,7 @@ stays() (
         systemctl disable kiwi-gateway-remove.service || return 1
         rm -f "$state/kiwi-gateway-remove.service"
     fi
-    [[ -f $state/remove.sh ]] || { touch "$state/first" && record; }
+    [[ -s $state/remove.sh ]] || { touch "$state/first" && record; }
 )
 
 # Read back the old arguments, including a bridge that may have disappeared by now. Keep the routes on a restart.
@@ -326,7 +324,7 @@ else
     remove "$1"
 fi
 END
-    } > "$state/remove.sh.new" && mv -f "$state/remove.sh.new" "$state/remove.sh"
+    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
 }
 
 firewall_add() {
@@ -409,7 +407,7 @@ if [[ ${1:-start} = stop ]]; then
     if [[ ${SERVICE_RESULT:-success} != success ]] || systemctl is-enabled -q kn-gateway.service 2>/dev/null || systemctl list-jobs --no-legend 2>/dev/null | grep -Eq 'kn-gateway[.]service +([^ ]*-)?restart '; then
         exit 0
     fi
-    if [[ -f $state/remove.sh ]]; then /bin/bash "$state/remove.sh" gone
+    if [[ -s $state/remove.sh ]]; then /bin/bash "$state/remove.sh" gone
     elif [[ -n $PUB_IFACE ]]; then bridge; rules_del; fi
     {{ guard_remove }}
     echo "[kiwi-gw] routing removed"

@@ -24,7 +24,7 @@ mode     = normal
 {% if f2b_web %}
 {# FORWARD sees the destination after Docker has translated the published port. #}
 {% set docker_web = runtime == 'docker' and not f2b_behind and (not (module_config.get('reverse-proxy') or {}).get('network_mode') or public_names or exposed.names) %}
-{% set web = 'http,https,' ~ docker_http ~ ',' ~ docker_https if docker_web else 'http,https' %}
+{% set web = 'http,https,10080,10443' if docker_web else 'http,https' %}
 
 # the public sites.{% if f2b_behind %} They come through the master, which hands each connection on with
 # the visitor's address in front: only nginx knows that address here, so a ban is a line in
@@ -87,7 +87,7 @@ enabled  = true
 {% set _ = (udp if p.proto == 'udp' else tcp).append(p.port | string) %}
 {% endfor %}
 {% if docker_web %}
-{% set _ = tcp.extend([docker_http, docker_https]) %}
+{% set _ = tcp.extend(['10080', '10443']) %}
 {% endif %}
 port     = {{ tcp[:15] | join(',') }}
 {% if udp or tcp | length > 15 %}

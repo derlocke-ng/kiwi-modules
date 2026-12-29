@@ -4302,7 +4302,7 @@ esac
         out = self.render("ask", self._mesh_node("ask"))
         with open(os.path.join(out, "kiwi", "mesh.sh")) as f:
             self.assertNotIn("the linked networks' VPN subnets", f.read())
-        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.0/16", "cas": ["A", "B"]}])
+        _m, b = self.stack_of(dict(self._mesh_node("ask"), name="ask"), linked=[{"name": "south", "mesh": "10.179.0.1/16", "cas": ["A", "B"]}])       # (as its card may give it: no route takes that)
         with open(os.path.join(out, "kiwi", "mesh.sh"), "w") as f:
             f.write(b.files["kiwi/mesh.sh"][0])
         net = self._run_mesh(out, os.path.join(self.tmp, "ask-run"))
@@ -4316,7 +4316,7 @@ esac
             files = {k: v[0] for k, v in b.files.items()}
             php[bool(linked)] = files["nextcloud-aio-nextcloud/kiwi.config.php"]
             self.assertEqual({k: v for k, v in files.items() if k.startswith("kiwi/ca/linked")},
-                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south-2.crt": "B\n"} if linked else {})
+                             {"kiwi/ca/linked-south.crt": "A\n", "kiwi/ca/linked-south.2.crt": "B\n"} if linked else {})
         self.assertNotIn("allow_local_remote_servers", php[False])
         self.assertIn("$CONFIG['allow_local_remote_servers'] = true;", php[True])
         self.assertIn("$CONFIG['default_certificates_bundle_path'] = '/etc/ssl/certs/ca-certificates.crt';", php[False])

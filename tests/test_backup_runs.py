@@ -179,9 +179,6 @@ if cmd == "snapshots":
         if os.path.getsize(F + "/looks") > int(fails("looks").split()[1]): sys.exit("restic: no answer")
     got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] in host) and (not ids or s["short_id"] in ids)]
     print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
-if cmd == "stats":
-    s = next(s for s in snaps if s["short_id"] == r[-1])
-    print(json.dumps({"total_file_count": len(s["files"]), "total_size": sum(map(len, s["files"].values()))})); sys.exit(0)
 if cmd == "restore":
     s = next(s for s in snaps if s["short_id"] == r[1])
     kill = fails("kill", ",".join(s["tags"][:2]))
@@ -446,7 +443,7 @@ class BackupRuns(unittest.TestCase):
         self.rebuilt()
         with open(os.path.join(self.docker, "kiwi", "backup", "lock"), "w") as f:
             fcntl.flock(f, fcntl.LOCK_EX)
-            self.assertEqual(self.run_it("due"), 0, self.said)
+            self.assertEqual(self.run_it("due"), 1, self.said)
             d = os.path.dirname(f.name)
             open(d + "/test-running", "w").close()
             self.assertEqual(self.run_it("due"), 0, self.said)          # a test gives way to a backup, only when one is due
@@ -681,24 +678,6 @@ class BackupRuns(unittest.TestCase):
                 dumps.add((name in first, any(p.endswith("/pg_dumpall.sql") for p in snap["files"])))
         self.assertEqual(dumps, {(True, True), (False, False)})
         self.assertRegex(self.said, re.escape(db) + r" is not running: its dump of \d{4}-\d\d-\d\d \d\d:\d\d UTC is kept")
-        with open(os.path.join(self.fake, "bin", "df"), "w") as f:
-            f.write("#!/bin/sh\necho Filesystem; echo test 10485760 0 8388608\n")
-        os.chmod(f.name, 0o755)
-        self.assertEqual(self.run_it("restore-test", "paperless"), 0, self.said)
-        with open(os.path.join(self.docker, "kiwi/backup/restore-test")) as f:
-            self.assertIn("paperless ok ", f.read())
-        self.assertFalse([1 for x in self.stored() if "kiwi" in str(json.load(open(os.path.join(self.fake, "servers", x)))["tags"])])
-        # a copy that says it holds the dumps, and holds none: that is a dump missing
-        for name in set(self.stored()) - first:
-            path = os.path.join(self.fake, "servers", name)
-            with open(path) as f:
-                snap = json.load(f)
-            self.assertNotIn("/source%s/kiwi/backup/dumps/paperless" % self.docker, snap["paths"])
-            snap["paths"].append("/source%s/kiwi/backup/dumps/paperless" % self.docker)
-            with open(path, "w") as f:
-                json.dump(snap, f)
-        self.assertEqual(self.run_it("restore-test", "paperless"), 2, self.said)
-        self.assertIn("its database dump is missing", self.said)
 
     def test_a_database_that_cannot_be_stopped_is_not_stored_while_it_writes(self):
         self.machine().put("monday")

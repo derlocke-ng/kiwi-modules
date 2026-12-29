@@ -161,7 +161,7 @@ events {
 {% else %}
         listen {{ port }}{{ ' ssl' if port == 443 }}{{ options }};
 {% if docker_ports %}
-        listen {{ docker_http if port == 80 else docker_https }}{{ ' ssl' if port == 443 }}{{ options }};
+        listen {{ 10000 + port }}{{ ' ssl' if port == 443 }}{{ options }};
 {% endif %}
 {% endif %}
 {% endmacro %}
@@ -190,7 +190,7 @@ stream {
     # trusted addresses, discarding the first PROXY header.
     map "$server_port:$remote_addr" $kiwi_next {
         default $kiwi_to;
-        "{{ docker_https }}:{{ docker_gateway }}" 127.0.0.2:8443;
+        "10443:{{ docker_gateway }}" 127.0.0.2:8443;
     }
     map $kiwi_next $kiwi_bind {
         default "";
@@ -200,7 +200,7 @@ stream {
     server {
         listen 443;
 {% if docker_ports %}
-        listen {{ docker_https }};
+        listen 10443;
         listen 127.0.0.2:8443 proxy_protocol;
         proxy_bind $kiwi_bind;
 {% endif %}
@@ -337,8 +337,8 @@ http {
     map "$server_port:$remote_addr" $kiwi_outside {
         default $kiwi_outside_by_ip;
 {% if docker_ports %}
-        "{{ docker_http }}:{{ docker_gateway }}" 1;
-        "{{ docker_https }}:{{ docker_gateway }}" 1;
+        "10080:{{ docker_gateway }}" 1;
+        "10443:{{ docker_gateway }}" 1;
 {% endif %}
 {% if forwarded %}
         ~^8443: $kiwi_handed_on;

@@ -1046,6 +1046,7 @@ put() {     # FILE MODE GROUP: the text on stdin, written only when it is anothe
     if [ -f "$1" ] && [ "$(<"$tmp")" = "$(<"$1")" ]; then rm -f "$tmp"; return 0; fi
     case $1 in
         *.key|*.psk|*.netdev) pending "$remake" ;;
+        *.conf) pending ;;
         *.network) if [ -n "$netd" ]; then pending; else pending "$remake"; fi ;;
     esac
     sync "$tmp" && mv -f "$tmp" "$1" || { rm -f "$tmp"; return 1; }
@@ -1150,7 +1151,8 @@ failed=''
 for x in a b; do
     if [ -z "$netd" ]; then
         # (the other master's goes on, and so do the rules below: the error is this script's end)
-        set_up "kiwi-mesh-$x" || { echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; }
+        if set_up "kiwi-mesh-$x"; then rm -f "$net/.kiwi-mesh-$x-remake"       # (each by itself: the next run would take a tunnel down that works)
+        else echo "mesh: kiwi-mesh-$x could not be set up" >&2; failed=1; fi
     elif ip link show "kiwi-mesh-$x" >/dev/null 2>&1; then set_up "kiwi-mesh-$x" || true; fi
     loose "kiwi-mesh-$x"
 done

@@ -422,7 +422,6 @@ def _jinja():
     env.tests["ipv4_address"] = lambda value: isinstance(value, str) and _address(value, 4)
     # what a VPN server's rules take: settings that reach iptables (vpn-server)
     env.tests.update(ipv4=_ipv4, lan_rule=_lan_rule, vpn_group=_vpn_group, vpn_targets=_vpn_targets, vpn_links=_vpn_links)
-    env.globals.update(docker_http=10080, docker_https=10443)
     _ENV = env
     return env
 
@@ -1109,7 +1108,7 @@ class Renderer:
             # address of the container whose namespace it shares (the master)
             "dns_container_ip": self._netns_ip(spec, ips, "dns"),
             "ca_cert_dir": (spec.docker_dir + "/kiwi/ca") if spec.ca_cert else "",
-            "linked_subnets": [_prefix(x["mesh"]) for x in spec.linked if x.get("mesh")],
+            "linked_subnets": [str(_network(_prefix(x["mesh"])) or x["mesh"]) for x in spec.linked if x.get("mesh")],
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),
@@ -1310,12 +1309,11 @@ class Renderer:
         services, volumes, networks = {}, {}, {}
         module_services = {}
         owners = {}         # service -> its module
-
-        def compose(mod):
+        for name in ordered:
+            mod = self.ms.get(name)
             text = mod.template("compose")
             if text is None:
-                return None
-            name = mod.name
+                continue
             ctx = _compose_safe(self.module_context(spec, ordered, base, name))
             rendered = self.render_text(text, ctx, "modules/%s/%s" % (name, mod.templates["compose"]))
             try:
@@ -1326,13 +1324,6 @@ class Renderer:
             listen = ctx.get("listen")
             if isinstance(listen, str) and listen.strip():
                 self.bind_ports(name, listen.strip(), doc)
-            return doc
-
-        for name in ordered:
-            mod = self.ms.get(name)
-            doc = compose(mod)
-            if doc is None:
-                continue
             for svc, body in (doc.get("services") or {}).items():
                 if svc in services:
                     raise KiwiError("%s: %s and %s are not for one machine: both run %s" % (spec.hostname, owners[svc], name, svc))
@@ -1366,10 +1357,7 @@ class Renderer:
         on_stub = self.check_ports(services, self.host_ports(spec, ordered, base, services, owners), spec.warnings)
         bundle.no_resolved_stub = any(svc not in bundle.ready_services and self.ms.get(owners[svc]).host.get("disable_resolved_stub")
                                       for svc in on_stub)
-        moved = self.check_listen_ports(spec, ordered, base, services, module_services)
-        if moved in owners:
-            # Only the service that publishes the web ports needs the new targets.
-            services[moved]["ports"] = compose(self.ms.get(owners[moved]))["services"][moved]["ports"]
+        self.check_listen_ports(spec, ordered, base, services, module_services)
         self.add_host_names(spec, base, services)
         base["through_vpn_ips"], base["fixed_ips"] = self.through_vpn(spec, ordered, base, services, module_services)
         self.ask_for_disks(spec, ordered, base, services, module_services)
@@ -1503,8 +1491,7 @@ class Renderer:
     def check_listen_ports(self, spec, ordered, base, services, module_services):
         """Containers that share one network namespace (network_mode:
         service:X) share its port space: two modules declaring the same
-        listen port there fail on the machine, so they fail here.
-        Return the service whose Docker web targets had to move, if any."""
+        listen port there fail on the machine, so they fail here."""
         owner = {}
         for svc, body in services.items():
             mode = str((body or {}).get("network_mode") or "")
@@ -1546,32 +1533,6 @@ class Renderer:
                 for other in names:
                     spec.warnings.append("%s and %s both listen on %s/tcp inside %s." % (other, name, port, ns))
                 names.append(name)
-
-        if spec.runtime != "docker" or "reverse-proxy" not in module_services:
-            return
-        ns = owner[module_services["reverse-proxy"][0]]
-        if not (services.get(ns) or {}).get("ports"):
-            return
-        # The user's listeners and published ports take precedence over both internal targets.
-        taken = {int(p) for space, p, proto in seen if space == ns and proto == "tcp" and p.isdigit()}
-        for body in services.values():
-            for port in (body or {}).get("ports") or []:
-                fields = quadlet.publish_port(port).split("/")[0].rsplit(":", 2)
-                if len(fields) > 1 and fields[-2]:
-                    lo, hi = _port_range(fields[-2])
-                    taken.update(range(max(1, lo), min(65535, hi) + 1))
-        moved = None
-        for key in ("docker_http", "docker_https"):
-            port = self.env.globals[key]
-            while port in taken:
-                port += 1
-            if port > 65535:
-                raise KiwiError("%s: No free TCP port remains for the Docker reverse proxy." % spec.hostname)
-            if port != self.env.globals[key]:
-                base[key] = port
-                moved = ns
-            taken.add(port)
-        return moved
 
     def add_host_names(self, spec, base, services):
         """Inside the containers the host's own service names must reach the
@@ -2033,7 +1994,7 @@ class Renderer:
             bundle.add_file("kiwi/ca/kiwiCA.crt", spec.ca_cert if spec.ca_cert.endswith("\n") else spec.ca_cert + "\n", 0o644)
             for x in spec.linked:       # beside the network's own, for the containers that trust this folder
                 for i, pem in enumerate(x.get("cas") or ()):
-                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], "-%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
+                    bundle.add_file("kiwi/ca/linked-%s%s.crt" % (x["name"], ".%d" % (i + 1) if i else ""), pem.rstrip("\n") + "\n", 0o644)
         if spec.runtime == "podman":
             secrets = self.secret_values(spec, ordered)
             bundle.quadlets, envs = quadlet.from_compose_with_env(

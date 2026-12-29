@@ -74,7 +74,7 @@ derived:
     iptables -t mangle -F KIWI_GW_GUARD 2>/dev/null || true;
     iptables -t mangle -X KIWI_GW_GUARD 2>/dev/null || true
   gateway_gone: >-
-    f=/var/lib/kiwi-gateway/remove.sh; if [ -f "$f" ]; then /bin/bash "$f" gone; fi;
+    f=/var/lib/kiwi-gateway/remove.sh; if [ -s "$f" ]; then /bin/bash "$f" gone; fi;
     {{ guard_remove }}
 
 templates:

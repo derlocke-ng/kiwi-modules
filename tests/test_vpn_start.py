@@ -785,11 +785,13 @@ exec %s "$@"
                 if [ "$1" = 12 ]; then
                     cp kernel/filter.KIWI_FORWARD before
                     cp kernel/nat.KIWI_OUTPUT translations
+                    cp run/kiwi-firewall said
                     echo retry >> calls
                     : > fail
                 fi
                 [ "$1" -lt 14 ]""")
             self.assertEqual(state, "open", self.said)
+            self.assertEqual((d / "said").read_text().split()[2:], ["wg-fed"] if first.get("exit") else [])        # (an exit that is away is said)
             before = (d / "before").read_text()
             self.assertIn("-i wg-fed -j KIWI_FED", before)
             if first.get("exit"):
@@ -803,6 +805,14 @@ exec %s "$@"
             self.assertEqual(calls.count(good), 1)
             self.assertEqual(calls.count("ip link del wg-fed"), 1)
             self.assertEqual(sum("peer KEY " in x for x in calls), 2)
+
+    def test_a_kernel_that_refuses_a_failed_partners_rules_keeps_the_other(self):
+        """29 Dec 2026, review: the search for what the kernel refuses tried the failed partner's rules too, and took the whole link down."""
+        far = dict(PARTNER, public_key="FAR", mesh="10.11.0.0/16", dns="10.11.0.1", endpoint="198.51.100.10")
+        d = self.folder(has_vpn_client=True, federation={"away": self.TRANSLATED["away"], "far": far})
+        state = self.start(d, fail="rule add pref 90", refuse="NETMAP\nsport 51820 -j MARK")[0]
+        self.assertTrue(state.startswith("open ") and "marks" in state and "wg-fed" not in state, (state, self.said))
+        self.assertIn("-A KIWI_FORWARD -i wg-fed -j KIWI_FED", self.chain(d, "KIWI_FORWARD"))
 
     def test_retry_exit_routes(self):
         for fail in ("rule add pref 110", "route replace default via 172.20.0.3"):
