@@ -1004,6 +1004,13 @@ esac
             self.assertEqual(re.findall("max_size=([^ ]+)", conf), ["%dm" % half] * 2)
         self.assertIn("max_size=7g ", self.stack({"cache": dict(apt_size="7g")}).files["kn-cache/apt-nginx.conf"][0])
 
+    def test_the_caches_ask_the_networks_dns(self):
+        for runtime in ("podman", "docker"):
+            b = self.stack({"cache": {}, "reverse-proxy": {}}, runtime=runtime)
+            server = re.search(r"resolver (\S+) valid", b.files["kn-nginx/nginx.conf"][0]).group(1)
+            for name in ("files", "apt"):
+                self.assertEqual(re.findall(r"resolver ([^;]*) valid", b.files["kn-cache/%s-nginx.conf" % name][0]), [server])
+
     def test_empty_registry_list(self):
         warnings, b = self.warnings({"cache": dict(registries=[])})
         self.assertIn("cache.registries", warnings)

@@ -7,7 +7,8 @@
 worker_processes 1;
 events { worker_connections 256; }
 http {
-    resolver 1.1.1.1 1.0.0.1 valid=300s ipv6=off;
+    # the DNS of its container network, as the web server: names go nowhere the network's own DNS does not send them
+    resolver {{ '127.0.0.11' if runtime == 'docker' else docker_gateway }} valid=300s ipv6=off;
     proxy_cache_path /var/cache/nginx/files/direct levels=1:2 keys_zone=files:10m max_size={{ half }}m inactive=90d use_temp_path=off;
     # what a server sends on to a mirror: kept apart (one request cannot look into one cache twice)
     proxy_cache_path /var/cache/nginx/files/mirrored levels=1:2 keys_zone=mirrored:10m max_size={{ half }}m inactive=90d use_temp_path=off;
