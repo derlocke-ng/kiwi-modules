@@ -1090,7 +1090,7 @@ move_to 1
             self.assertIn("KS_STACK_CHECKS=('km-nginx|/bin/sh /etc/nginx/start.sh')", f.read())
         with open(os.path.join(out, "km-nginx", "start.sh")) as f:
             start = f.read()
-        self.assertLess(start.index("cp /etc/nginx/fullchain.pem"), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
+        self.assertLess(start.index('stand_in "$name"'), start.index('[ -z "${KIWI_CHECK:-}" ] || exec nginx -t'))
         self.assertLess(start.index("exec nginx -t"), start.index("exec nginx -g"))
         # the accounts: Kanidm's own config test, the program itself (its image has no shell)
         self.assertIn(("kn-accounts", "exec /sbin/kanidmd configtest -c /config/server.toml"),
@@ -7359,7 +7359,7 @@ class TestFederation(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         ops = lambda text: set(re.findall(r"^    ([a-z|]+)\)", text[text.index('case "${1:-}" in'):], re.M))
         self.assertEqual(ops(sh), {"create", "reset", "list", "delete", "earlier", "forget", "update", "disable|enable", "oauth", "setup", "people"})
-        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group", "factors"})
+        self.assertEqual(ops(own) - ops(sh), {"jabber", "desktop", "member", "members", "groups", "group", "factors", "login"})
         # the apps: people of the second provider get an ID of their own, whatever name they chose, and no role
         nc = read(out, "kiwi/cloud-accounts.sh")
         self.assertNotIn("user_oidc:provider accounts ", nc)
