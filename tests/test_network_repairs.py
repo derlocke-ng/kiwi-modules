@@ -12,6 +12,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_render as render  # noqa: E402
 from kiwimodules import modules  # noqa: E402
+from kiwimodules.util import KiwiError  # noqa: E402
 
 
 DASH = shutil.which("dash") or "sh"       # (Debian's sh, where there is one)
@@ -1014,6 +1015,11 @@ esac
             conf = self.stack({"cache": dict(files_size=size)}).files["kn-cache/files-nginx.conf"][0]
             self.assertTrue(conf.startswith("# The install images"))
             self.assertEqual(re.findall("max_size=([^ ]+)", conf), ["%dm" % half] * 2)
+        for size in ("", "0g", "00m"):                      # nothing kept: the images of today went at the next start
+            with self.subTest(size=size):
+                with self.assertRaisesRegex(KiwiError, "cache.files_size is empty or 0"):
+                    self.stack({"cache": dict(files_size=size)})
+                self.stack({"cache": dict(files_size=size, files=False)})
         self.assertIn("max_size=7g ", self.stack({"cache": dict(apt_size="7g")}).files["kn-cache/apt-nginx.conf"][0])
 
     def test_the_caches_ask_the_networks_dns(self):
