@@ -708,7 +708,7 @@ class AccessRules(unittest.TestCase):
             cleanup = gw.split("rules_del() {")[1].split("\n}")[0]
             # The groups are held in mangle, before every ACCEPT in FORWARD, and the VPN is closed until they are: before the waits
             self.ordered(gw, 'VPN_SUBNET="10.8.0.0/17"', 'VPN_RANGES="10.8.0.0/17 10.8.0.0/16"',
-                         'guard "$(endpoints)" "$shut" || exit 1', "\nlan_groups || exit 1\n", "for _ in $(seq 60); do", "\nremember || exit 1\n",
+                         'guard "$(endpoints)" || exit 1', "\nlan_groups || exit 1\n", "for _ in $(seq 60); do", "\nremember || exit 1\n",
                          'iptables -I INPUT -i "$BRIDGE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$BRIDGE" -o "$PUB_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT',
                          'iptables -I FORWARD -i "$PUB_IFACE" ! -o "$PUB_IFACE" -d "$VPN_SUBNET" -j ACCEPT',
@@ -741,7 +741,7 @@ class AccessRules(unittest.TestCase):
             guard = gw[gw.index("guard() {"):gw.index("\n}", gw.index("guard() {")) + 2]
             gone = gw[gw.index("    nft delete table inet kiwi_gateway 2>/dev/null"):gw.index('    echo "[kiwi-gw] routing removed"')]
             groups = gw[gw.index("lan_list() {"):gw.index("\n}", gw.index("lan_again() {")) + 2]
-            there = next(x for x in gw.splitlines() if x.startswith("lan_there() {"))
+            there = gw[gw.index("jumps() {"):gw.index("\n}", gw.index("jumps() {")) + 2]
             self.kernel("bash -ec " + shlex.quote("\n".join(
                 variables + ['BRIDGE=br0 state=$(mktemp -d) shut=""', "endpoints() { echo 192.0.2.2 51820; }", there, guard, groups, "lan_groups"] + commands) + """
 grep -q '^open [0-9]*$' "$state/firewall.state"

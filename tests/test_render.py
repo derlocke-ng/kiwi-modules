@@ -2684,10 +2684,12 @@ restic() {
                    [[ $3 != cloud-frozen ]] || paths="\"/volume/cloud_db\",\"/source$DIR/dumps/cloud\""
                    [[ $3 != cloud-bulk ]] || paths='"/source/data"'
                    [[ ${MOVED:-} != "$3" ]] || paths='"/source/before"'
+                   [[ -z ${ASTRAY:-} ]] || paths+=',"/source/before"'
                    [[ ${MOVED:-} != cloud-frozen || $3 != cloud-frozen ]] || paths+=",\"/source$DIR/dumps/cloud\",\"/source$DIR/holds/cloud\""
-                   [[ -z ${UNREAD:-} || ! -e $DIR/asked ]] || return 1
-                   touch "$DIR/asked"
-                   printf '[{"time":"2026-12-06T03:00:00Z","paths":[%s],"short_id":"%s"}]\n' "$paths" "$3" ;;
+                   [[ ${UNREAD:-} != silent || ! -e $DIR/asked ]] || return 1
+                   printf '[{"time":"2026-12-06T03:00:00Z","paths":[%s],"short_id":"%s"}]\n' "$paths" "$3"
+                   [[ ${UNREAD:-} != first && ( ${UNREAD:-} != second || ! -e $DIR/asked ) ]] || return 1
+                   touch "$DIR/asked" ;;
         stats) local id=${*: -1}
                printf '{"total_size":%s,"total_file_count":%s,"snapshots_count":1}\n' \
                    "${CLAIM:-$(find "$SRC/$id" -type f -printf '%s\n' | awk '{s += $1} END {print s + 0}')}" "$(find "$SRC/$id" | wc -l)" ;;
@@ -2779,9 +2781,24 @@ trap 'test_clean' EXIT
         self.assertEqual(failed(src, DOWN="1"), "no backup server answered")
         # made before a folder setting changed: it reads back whole, and a restore of it is refused (a review, 29 Dec 2026)
         # (what backup.sh itself keeps, the dumps and the secrets' sums, lies where it was and is none of the app's data)
-        self.assertEqual(failed(src, "vault", UNREAD="1"), "what the copy holds could not be read")
+        for unread in ("silent", "first", "second"):        # (first, second: it prints, and says that it failed)
+            self.assertEqual(failed(src, "vault", UNREAD=unread), "what the copy holds could not be read", unread)
         for module, kind in (("vault", "vault-frozen"), ("cloud", "cloud-bulk"), ("cloud", "cloud-frozen")):
             self.assertEqual(failed(src, module, MOVED=kind), "its newest copy holds none of the folders it has now: a restore would put nothing back")
+        # the folder that is still there is empty, the files lie where the app had them before: restored or read through
+        moved = self.server_with()
+        os.makedirs(os.path.join(moved, "vault-frozen/source/before"))
+        os.rename(os.path.join(moved, "vault-frozen/source/v/db.sqlite3"), os.path.join(moved, "vault-frozen/source/before/db.sqlite3"))
+        for tight in ("", "1"):
+            self.assertEqual(failed(moved, "vault", ASTRAY="1", TIGHT=tight),
+                             "its newest copy holds files, but none in the folders the app has now: a restore would put none of them back")
+        # a folder that the app no longer has, beside one with its files: nothing wrong
+        with open(os.path.join(moved, "vault-frozen/source/v/a b"), "w") as f:
+            f.write("a")
+        for tight in ("", "1"):
+            rc, out, err, lines, _d = self.restore_test("restore_test vault", moved, ASTRAY="1", TIGHT=tight)
+            self.assertEqual((rc, lines[0].split()[2]), (0, "ok"), out + err)
+        src = self.server_with()
         # its database without its files is no whole run (a review, 25 Dec 2026)
         shutil.rmtree(os.path.join(src, "cloud-bulk"))
         self.assertEqual(failed(src), "no backup holds its database and its files of one run")

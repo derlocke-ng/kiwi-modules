@@ -21,7 +21,7 @@ PUB_IFACE="{{ pub_iface | shdouble }}"
 CONTAINER_IP="{{ vpn_client_ip }}"
 {% endif %}
 DOCKER_SUBNET="{{ docker_subnet }}"
-VPN_SUBNET="{{ vpn_subnet or mesh_subnet }}"
+VPN_SUBNET="{{ vpn_nets }}"
 OWN_MESH_IP="{{ vpn_ip }}"
 PROXY_IP="{{ proxy_ip }}"
 VPN_RANGES="{{ vpn_ranges }}"
@@ -301,18 +301,18 @@ stays() (
         systemctl disable kiwi-gateway-remove.service || return 1
         rm -f "$state/kiwi-gateway-remove.service"
     fi
-    [[ -s $state/remove.sh ]] || { touch "$state/first" && record; }
+    [[ -s $state/remove.sh ]] || { touch "$state/first" && record true; }
 )
 
 # Read back the old arguments, including a bridge that may have disappeared by now. Keep the routes on a restart.
 remember() (
     umask 077
     exec 8<"$state" && flock 8 || return 1
-    if [[ -f $state/first ]]; then previous
-    else /bin/bash "$state/remove.sh" replace "$PUB_IFACE" "$DOCKER_SUBNET" "$VPN_SUBNET" || return 1; fi
-    record && rm -f "$state/first"
+    if [[ -f $state/first ]]; then record previous && rm -f "$state/first"
+    else record /bin/bash "$state/remove.sh" replace "$PUB_IFACE" "$DOCKER_SUBNET" "$VPN_SUBNET"; fi
 )
 
+# COMMAND...: takes out what was there. Only when the new record is written: a full disk leaves the LAN what it has
 record() {
     {
         declare -p state PUB_IFACE BRIDGE DOCKER_SUBNET VPN_SUBNET OWN_MESH_IP PROXY_IP ENDPOINT_PREF LAN_PREF REPLY_PREF REPLY
@@ -325,7 +325,8 @@ else
     remove "$1"
 fi
 END
-    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
+    } > "$state/remove.sh.new" && sync "$state/remove.sh.new" || { rm -f "$state/remove.sh.new"; return 1; }
+    "$@" && mv -f "$state/remove.sh.new" "$state/remove.sh" && sync "$state"
 }
 
 firewall_add() {
@@ -429,37 +430,48 @@ lan_list() {
 RULES
 }
 # Every way of the LAN into the VPN: each range, and this machine's own VPN address behind the proxy. For the card of the last start
-# too, until remember has taken out its routes
+# too, until remember has taken out its routes. What comes back out of the groups' chain gets the mark that the guard asks for
 lan_ways() {
-    local card net
+    local card way
     while read -r card; do
-        for net in $VPN_RANGES; do echo "-A KIWI_GW_IN -i \"$card\" -d $net -j KIWI_GW_LAN"; done
-        [[ -z $OWN_MESH_IP || -z $PROXY_IP ]] ||
-            echo "-A KIWI_GW_IN -i \"$card\" -d $PROXY_IP -m conntrack --ctstate DNAT --ctorigdst $OWN_MESH_IP -j KIWI_GW_LAN"
+        while read -r way; do
+            printf -- '-A KIWI_GW_IN -i "%s" -d %s -j %s\n' "$card" "$way" KIWI_GW_LAN "$card" "$way" 'MARK --set-xmark 0x2000/0x2000'
+        done < <(printf '%s\n' $VPN_RANGES ${PROXY_IP:+${OWN_MESH_IP:+"$PROXY_IP -m conntrack --ctstate DNAT --ctorigdst $OWN_MESH_IP"}})
     done < <({ echo "$PUB_IFACE"; sed -n 's/^declare -- PUB_IFACE="\(..*\)"$/\1/p' "$state/remove.sh" 2>/dev/null; } | sort -u)
 }
 # MARK, the rules on standard input: all of it or nothing. The mark in the kernel says what is there: all-SUM, or left-SUM without
 # what was refused
 lan_load() {
-    local there=''
-    ! lan_there || there='-D FORWARD -j KIWI_GW_IN'
+    local there=0
+    jumps KIWI_GW_IN || there=$?
+    [[ $there != 4 ]] || return 4
     {
         printf '%s\n' '*mangle' ':KIWI_GW_IN - [0:0]' ':KIWI_GW_LAN - [0:0]'
         lan_ways
         cat
-        printf '%s\n' "-A KIWI_GW_IN -m comment --comment kiwi-gw-$1" ${there:+"$there"} '-I FORWARD 1 -j KIWI_GW_IN' COMMIT
+        echo "-A KIWI_GW_IN -m comment --comment kiwi-gw-$1"
+        [[ $there != 0 ]] || echo '-D FORWARD -j KIWI_GW_IN'
+        printf '%s\n' '-I FORWARD 1 -j KIWI_GW_IN' COMMIT
     } | iptables-restore -w 5 --noflush
 }
 lan_try() { printf '%s\n' '*mangle' ':KIWI_GW_TRY - [0:0]' "$@" COMMIT | iptables-restore -w 5 --noflush 2>/dev/null; }
 lan_sum() { { lan_ways; lan_list; } | sha256sum | cut -c 1-16; }
-lan_mark() { lan_there && iptables -w 5 -t mangle -S KIWI_GW_IN 2>/dev/null | sed -n 's/.*--comment "\{0,1\}kiwi-gw-\([a-z]*-[0-9a-f]*\).*/\1/p'; }
-# open|closed [groups=SUBNET,…]: as the VPN server's firewall.state, for kiwi-server to read; nothing here goes by it. 0: it is new
+lan_mark() {        # 4: the lock is kept
+    local rules
+    jumps KIWI_GW_IN 2>/dev/null && rules=$(iptables -w 5 -t mangle -S KIWI_GW_IN 2>/dev/null) || return
+    sed -n 's/.*--comment "\{0,1\}kiwi-gw-\([a-z]*-[0-9a-f]*\).*/\1/p' <<< "$rules"
+}
+# open|closed [groups=SUBNET,…]: as the VPN server's firewall.state, for kiwi-server to read; nothing here goes by it. 0: it is new.
+# When it cannot be written (a full disk) there is none rather than an old one, and it is new once
+told=''
 lan_state() {
     local word='' second='' rest=''
     read -r word second rest 2>/dev/null < "$state/firewall.state"
     [[ "$word $rest" != "$1 ${2:-}" || ! $second =~ ^[0-9]+$ ]] || return 1
-    echo "$1 $(date +%s)${2:+ $2}" > "$state/firewall.state.new" && mv -f "$state/firewall.state.new" "$state/firewall.state"
-    return 0
+    { echo "$1 $(date +%s)${2:+ $2}" > "$state/firewall.state.new" && mv -f "$state/firewall.state.new" "$state/firewall.state"; } 2>/dev/null ||
+        rm -f "$state/firewall.state.new" "$state/firewall.state" 2>/dev/null
+    [[ $told != "$1 ${2:-}" ]] || return 1
+    told="$1 ${2:-}"
 }
 lan_shut() {        # shut, or '' to open
     guard "$(endpoints)" "$1" && shut=$1
@@ -470,7 +482,7 @@ lan_groups() {
     local rule net sum good='' left='' refused='' said more=''
     sum=$(lan_sum)
     if said=$(lan_list | lan_load "all-$sum" 2>&1); then
-        lan_shut '' || return 1
+        [[ -z $shut ]] || lan_shut '' || return 1
         ! lan_state open || echo "[kiwi-gw] The rules of the LAN groups stand"
         return 0
     fi
@@ -481,7 +493,7 @@ lan_groups() {
         if lan_try "${rule/KIWI_GW_LAN/KIWI_GW_TRY}"; then
             good+=$rule$'\n'
         elif [[ $rule = *' -j DROP' ]]; then
-            refused=1
+            refused=1           # (a firewall that refuses `-s NET -j DROP` takes nothing at all: no group could be held)
         else
             read -r _ _ _ net _ <<< "$rule"
             [[ ,$left, = *",$net,"* ]] || left+=${left:+,}$net
@@ -491,7 +503,7 @@ lan_groups() {
     iptables -w 5 -t mangle -F KIWI_GW_TRY 2>/dev/null
     iptables -w 5 -t mangle -X KIWI_GW_TRY 2>/dev/null
     if [[ -z $refused ]] && printf '%s' "$good" | lan_load "$([[ -n $left ]] && echo left || echo all)-$sum" 2>/dev/null; then
-        lan_shut '' || return 1
+        [[ -z $shut ]] || lan_shut '' || return 1
         ! lan_state open "${left:+groups=$left}" || echo "$said$more" >&2
         return 0
     fi
@@ -500,16 +512,28 @@ lan_groups() {
     ! lan_state closed || echo "$said"$'\n'"[kiwi-gw] The firewall refused the rules of the LAN groups. The VPN is closed for the LAN until they stand." \
         "Its Internet and SSH to this machine go on. It will try again in 30 seconds." >&2
 }
-# What is in the kernel decides: a rule that is missing is tried again, and all of it when something else took it out
+# What is in the kernel decides: a rule that is missing is tried again, and all of it when something else took it out.
+# 4: somebody keeps the lock. Nothing is known then, and what is there stays
+left_for=0
 lan_again() {
-    local sum
+    local sum mark status=0
     sum=$(lan_sum)
-    case $(lan_mark) in
+    mark=$(lan_mark) || status=$?
+    [[ $status != 4 ]] || return 4
+    case $mark$shut in
         "all-$sum") lan_state open || true ;;
         "left-$sum")
+            left_for=$((left_for + 1))
             if lan_list | lan_load "all-$sum" 2>/dev/null; then
+                left_for=0
                 ! lan_state open || echo "[kiwi-gw] The rules of the LAN groups stand"
-            elif ! grep -q ' groups=' "$state/firewall.state" 2>/dev/null; then lan_groups || return 1; fi ;;
+            # each rule by itself: after 30 seconds, 1, 2, 4 … minutes, then every 64 minutes
+            elif (( (left_for & (left_for - 1)) == 0 || left_for % 128 == 0 )); then
+                ! lan_try || lan_groups || return 1
+            elif [[ $told ]]; then
+                # shellcheck disable=SC2086   # open and the groups
+                lan_state $told || true
+            fi ;;
         *) lan_groups || return 1 ;;
     esac
 }
@@ -553,7 +577,7 @@ case "${1:-start}" in
 {% endif %}
             ip route show table 128 2>/dev/null | grep -q "^throw $DOCKER_SUBNET" || ip route add table 128 throw "$DOCKER_SUBNET" 2>/dev/null || true
 {% if lan_groups %}
-            lan_again || exit 1
+            lan_again || { [[ $? != 4 ]] || continue; exit 1; }
 {% endif %}
             endpoints_add || exit 1
 {% if mesh %}
@@ -565,9 +589,7 @@ case "${1:-start}" in
 esac
 
 # Cover the wait as well as a changed interface. A failed transaction leaves the previous guard in place.
-# The VPN is closed for the LAN as long as the kernel has no rules of the LAN groups; at a restart those of before stay.
-lan_there || shut=shut
-guard "$(endpoints)" "$shut" || exit 1
+guard "$(endpoints)" || exit 1
 bridge
 stays || exit 1
 {% if lan_groups %}
@@ -602,12 +624,13 @@ fi
 
 if systemctl is-active -q firewalld 2>/dev/null; then
     firewall_add || { echo "[kiwi-gw] could not set the LAN policy" >&2; exit 1; }
+    guard "$(endpoints)" "$shut" || exit 1      # (with its iptables backend a reload takes out all of iptables' rules)
 fi
 # Only now, with everything there that can fail or take long
 remember || exit 1
 {% if lan_groups %}
 # firewalld may have loaded anew, and the card of the last start is out
-lan_again || exit 1
+lan_again || [[ $? = 4 ]] || exit 1
 {% endif %}
 # Only clear the old exit when switching between the mesh and a VPN client.
 {% if mesh %}

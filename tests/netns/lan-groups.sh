@@ -3,7 +3,7 @@
 # this repository renders them, with vpn-client and with mesh, with FORWARD's policy ACCEPT (podman) and DROP (Docker), with iptables-nft
 # and iptables-legacy. A client of a group (l), one of no group (p), the machine's SSH, the Internet through the VPN, and a stream of packets to what is
 # forbidden during a first start, restarts and applies: none may get through. Then a DROP the kernel refuses, a refused single rule,
-# a chain that somebody took out, and the gateway taken off. It needs root: on a Linux VM (on-vm.sh says what it has, and NETNS_SSH):
+# iptables' rules taken out as by a reload of firewalld, a lock that somebody keeps (legacy), and the gateway taken off. It needs root: on a Linux VM (on-vm.sh says what it has, and NETNS_SSH):
 #
 #   tests/netns/lan-groups.sh root@ADDRESS [nft|legacy [vpn-client|mesh [ACCEPT|DROP]]]        or NETNS_VM=root@ADDRESS
 #
@@ -89,7 +89,7 @@ g() { at g env PATH="$W/bin:$real" KIWI_GW_STATE="$W/state" "$@"; }
 
 world() {   # vpn-client|mesh ACCEPT|DROP nft|legacy
     local n
-    via=$1; echo "$3" > "$W/tool"; rm -rf "$W/state" "$W/refuse" "$W/no-nft"; touch "$W/enabled"
+    base=(); via=$1; echo "$3" > "$W/tool"; rm -rf "$W/state" "$W/refuse" "$W/no-nft"; touch "$W/enabled"
     for n in home g l p r m c x; do ip netns add $n; at $n ip link set lo up; at $n sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
     at home ip link add lan type bridge; at home ip link set lan up
     for n in g l p r; do ip link add "v$n" type veth peer name lan netns $n; ip link set "v$n" netns home; at home ip link set "v$n" master lan up; at $n ip link set lan up; done
@@ -118,14 +118,23 @@ world() {   # vpn-client|mesh ACCEPT|DROP nft|legacy
     at m ip link set vpn up; at m ip route add 10.8.0.25/32 dev vpn; at m ip route add 192.168.0.0/16 dev vpn
     at g "iptables-$3" -P FORWARD "$2"
     # what must not come: the group's stream at the VPN and at the proxy, and anything of the LAN's clients at the LAN's own router
-    at m iptables-nft -t raw -A PREROUTING -d 10.8.0.41; at m iptables-nft -t raw -A PREROUTING -d 10.9.0.41
+    # (443: the machines between answer the check below with ICMP, seconds later)
+    for n in tcp udp; do at m iptables-nft -t raw -A PREROUTING -d 10.8.0.41 -p $n --dport 443; at m iptables-nft -t raw -A PREROUTING -d 10.9.0.41 -p $n --dport 443; done
     at x iptables-nft -t raw -A PREROUTING -s 192.168.20.10; for n in 192.168.20.10 192.168.1.10; do at r iptables-nft -t raw -A PREROUTING -s $n; done
     in_ m python3 "$W/serve.py" "$W/gap" tcp:10.8.0.30:443 tcp:10.8.0.30:22 tcp:10.8.0.30:8000 tcp:10.8.0.40:22 tcp:198.51.100.1:80 udp:10.8.0.30:9999 & jobs1=$!
     in_ x python3 "$W/serve.py" "$W/x" tcp:0.0.0.0:443 & jobs1="$jobs1 $!"; in_ g python3 "$W/serve.py" "$W/g" tcp:0.0.0.0:22 & jobs1="$jobs1 $!"
+    at g iptables-nft -t raw -A PREROUTING -i lan -s 192.168.20.10
     sleep 0.5
+    # do the counters count, and does the stream come? before the gateway is there everything gets through
+    at g "iptables-$3" -P FORWARD ACCEPT; streams "$PROXY_IP"; at l ping -c 3 -i 0.2 -W 1 192.0.2.77 > /dev/null; sleep 0.5; kill $s1 $s2; wait $s1 $s2 2>/dev/null; sleep 1       # (the last ones are still under way)
+    for n in g m x r; do [ "$(seen $n)" -ge 3 ] 2>/dev/null && ok "$via, $2, $3: without the gateway $(seen $n) packets of the group come to $n" || no "the counter in $n: $(seen $n)"; from_now $n; done
+    at g "iptables-$3" -P FORWARD "$2"
 }
 end() { local n; unwatch; kill $jobs1; wait $jobs1 2>/dev/null; for n in home g l p r m c x; do ip netns del $n; done; }
-seen() { at "$1" iptables-nft -t raw -vnxL PREROUTING | awk 'NR > 2 {n += $1} END {print n + 0}'; }
+# packets that came to NAMESPACE since from_now; "unread" when it cannot be said (iptables-nft -Z leaves some)
+declare -A base=()
+seen() { local t; t=$(at "$1" iptables-nft -w 5 -t raw -vnxL PREROUTING 2>/dev/null) && awk -v b="${base[$1]:-0}" 'NR > 2 {n += $1; r = 1} END {if (!r) exit 1; print n - b}' <<< "$t" || echo unread; }
+from_now() { base[$1]=0; base[$1]=$(seen "$1"); }
 tcp() { at "$1" timeout 0.5 bash -c "exec 3<>/dev/tcp/$2/$3" 2>/dev/null && echo yes || echo no; }
 look() {    # NAME, then yes/no: the group's 443, its 22 there, other machines for no group, the proxy for no group
     local w=$1
@@ -143,8 +152,15 @@ unit() {    # as systemd starts it: SCRIPT-NAME. The watch goes on in the backgr
     g bash "$W/gw.$1" start > "$W/log" 2>&1 || no "gw.sh start: status $?: $(tail -n 3 "$W/log")"
     last=$1; in_ g env PATH="$W/bin:$real" KIWI_GW_STATE="$W/state" bash "$W/gw.$1" watch >> "$W/log" 2>&1 & watcher=$!
 }
-streams() { rm -f "$W/gap"; in_ l python3 "$W/stream.py" 10.8.0.41 $([ "$via" = mesh ] && echo 10.9.0.41) 10.8.0.25 & s1=$!; in_ p python3 "$W/stream.py" slow 10.8.0.30 & s2=$!; }
-stopped() { kill $s1 $s2; wait $s1 $s2 2>/dev/null; is "$(seen m) $(seen x)" "0 0" "$1: packets of the group that came to a forbidden machine, to the pages"; is "$(seen r)" 0 "$1: packets of the LAN beside the VPN"; }
+again() { kill -0 "$watcher" 2>/dev/null || { watcher=''; unit "$last"; }; }       # (with mesh the watch ends without the bridge's rules: systemd starts it anew)
+streams() { rm -f "$W/gap"; in_ l python3 "$W/stream.py" 10.8.0.41 $([ "$via" = mesh ] && echo 10.9.0.41) 10.8.0.25 "$@" & s1=$!; in_ p python3 "$W/stream.py" slow 10.8.0.30 & s2=$!; }
+stopped() {
+    local n
+    kill -0 $s1 && kill -0 $s2 || no "$1: a stream ended before it was stopped"
+    kill $s1 $s2; wait $s1 $s2 2>/dev/null; n=$(seen g); from_now g
+    [ "$n" -ge 200 ] 2>/dev/null && ok "$1: packets of the group that came to the gateway: $n" || no "$1: packets of the group that came to the gateway: $n (expected 200 and more)"
+    is "$(seen m) $(seen x)" "0 0" "$1: packets of the group that came to a forbidden machine, to the pages"; is "$(seen r)" 0 "$1: packets of the LAN beside the VPN"
+}
 left() { grep -o '^[a-z]*\|groups=.*' "$W/state/firewall.state" 2>/dev/null | paste -sd' '; }
 until_ok() { local i; for i in $(seq 60); do "$@" >/dev/null 2>&1 && return; sleep 0.25; done; return 1; }
 
@@ -157,10 +173,30 @@ round() {
     # restarts and applies, one after the other
     streams; sleep 0.5; t=$(date +%s)
     for i in 1 2 3 4 5 6 7 8 9 10; do unit a; sleep 0.2; unit b; sleep 0.2; done; sleep 0.5
-    stopped "$name, 20 restarts and applies in $(($(date +%s) - t)) s"; echo "      the longest pause of a permitted stream: $(cat "$W/gap") ms"
+    stopped "$name, 20 restarts and applies in $(($(date +%s) - t)) s"
+    i=$(cat "$W/gap"); [ "${i:-0}" -gt 0 ] && [ "$i" -lt 3000 ] && ok "$name: the longest pause of a permitted stream: $i ms" || no "$name: the longest pause of a permitted stream: ${i:-not measured} ms"
     look "$name, after them" yes yes yes
-    # somebody takes the chains out: the watch brings them back
-    g iptables -t mangle -F FORWARD; until_ok eval '[ "$(tcp l 10.8.0.30 8000)" = no ]'; look "$name, chain taken out and back" yes yes yes
+    # a reload of firewalld with its iptables backend: every rule of iptables goes. The watch brings the groups back
+    streams; sleep 0.3
+    for i in 1 2 3; do
+        [ $i != 1 ] || kill -STOP "$watcher"
+        for t in mangle filter; do g iptables -w 5 -t $t -F; g iptables -w 5 -t $t -X; done; at g "iptables-$3" -P FORWARD ACCEPT
+        [ $i != 1 ] || is "$(tcp l 10.8.0.30 443) $(tcp p 10.8.0.40 22) $(tcp l 198.51.100.1 80) $(tcp l 192.168.20.2 22)" "no no yes yes" "$name, iptables' rules gone: the VPN for both, the Internet, SSH"
+        [ $i != 1 ] || kill -CONT "$watcher"
+        until_ok eval 'again; [ "$(tcp l 10.8.0.30 443)" = yes ]'
+    done
+    stopped "$name, iptables' rules gone and back"; unit b; at g "iptables-$3" -P FORWARD "$2"; look "$name, iptables' rules back" yes yes yes
+    # somebody keeps the lock (iptables-legacy has one): short, and longer than an apply waits
+    if [ "$3" = legacy ]; then
+        touch "$W/no-nft"; flock /run/xtables.lock sleep 2 & sleep 0.3; g bash "$W/guard.b"; wait $!; rm "$W/no-nft"
+        is "$(g iptables -w 5 -t mangle -S FORWARD | grep -c KIWI_GW_GUARD)" 1 "$name, a lock for 2 s: jumps to the guard"
+        g iptables -w 5 -t mangle -F KIWI_GW_GUARD; g iptables -w 5 -t mangle -D FORWARD -j KIWI_GW_GUARD; g iptables -w 5 -t mangle -X KIWI_GW_GUARD
+        streams; flock /run/xtables.lock sleep 70 & i=$!; sleep 0.3
+        g bash "$W/gw.a" start > "$W/log" 2>&1; echo "      an apply under the lock: status $?"
+        is "$(tcp l 10.8.0.30 22) $(tcp p 10.8.0.40 22)" "no no" "$name, an apply under a lock: the VPN for both"
+        kill $i; pkill -P $i; wait $i 2>/dev/null; unit a; stopped "$name, a lock kept"; look "$name, after the lock" yes no yes; unit b
+        is "$(g iptables -w 5 -t mangle -S FORWARD | grep -c 'KIWI_GW_IN')" 1 "$name, after the lock: jumps to the groups"
+    fi
     # one rule refused, and taken again later
     echo 'dport 443 -j RETURN' > "$W/refuse"; unit a; look "$name, one rule refused" no no yes
     is "$(left)" "open groups=192.168.20.0/24" "$name: the state"; grep -q "left out a rule of group:192.168.20.0/24" "$W/log" && ok "$name: the log names it" || no "$name: the log: $(cat "$W/log")"
@@ -173,6 +209,12 @@ round() {
         look "$name, DROP refused ($i)" no no no; is "$(left)" closed "$name: the state"
         rm "$W/refuse"; until_ok eval '[ "$(tcp l 10.8.0.30 443)" = yes ]'; look "$name, DROP taken ($i)" yes yes yes
     done
+    # nft did not answer at boot: the guard is iptables' own, and goes when gw.sh has the other in; and the other way round
+    rm "$W/no-nft" "$W/enabled"; unwatch; g bash "$W/gw.b" stop > /dev/null; touch "$W/enabled" "$W/no-nft"
+    g bash "$W/guard.b"; is "$(tcp p 10.8.0.40 22)" no "$name, boot without nft: any machine"
+    rm "$W/no-nft"; unit b; look "$name, boot without nft" yes yes yes
+    is "$(g iptables -w 5 -t mangle -S | grep -c KIWI_GW_GUARD)" 0 "$name, boot without nft: rules of its guard"
+    touch "$W/no-nft"; g bash "$W/guard.b"; look "$name, nft gone while its guard stands" yes yes yes; rm "$W/no-nft"
     # no groups any more, and the gateway taken off
     unit none; is "$(tcp l 10.8.0.40 22)" yes "$name, no groups any more: any machine"
     unwatch; rm "$W/enabled"; g bash "$W/gw.none" stop >/dev/null
