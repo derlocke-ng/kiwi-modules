@@ -1,5 +1,33 @@
 # Changelog
 
+## Unreleased
+
+- **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** When the line or the power
+  went in the middle of a file, its first half stayed at the other place. A restore of that machine's backups could not decrypt it and
+  ended with an error, although every backup was there. A backup server that was lost then did not get its backups back by itself.
+- **SFTP:** rclone keeps an unfinished file under a temporary name (`NAME.5fa13189.partial`). These files are left out of every restore
+  and every comparison now. One that is older than a day is deleted at the end of a night's copy that went well.
+- **WebDAV:** rclone writes under the real name at once. Before its first file, each night now writes a record at the other place: what it
+  sends for the first time, and what it sends again because it is damaged or gone there. A night that ended well closes the record. A restore
+  leaves out an unreadable file only when an open record shows that no backup needs it, and names it. When the record cannot be written,
+  nothing goes there that night, and the copy counts as failed.
+- **A restore says when a file is missing.** It checks every file against its name, the SHA-256 of what it holds, and looks for the files that
+  the record has on their way. Without this check, a pack that was damaged at the other place and whose second sending was cut off was
+  missing after a restore without a word. Now the automatic return stops, `backup-offsite.sh restore NAME DIR` ends with an error, and both
+  name every missing or damaged file, one per line. All the others are in `DIR`. A repository without its `config` counts as not whole.
+  When the other place does not answer for the record, the restore says so and counts as failed: try it again.
+- `backup-offsite.sh restore NAME/snapshots DIR` still fetches a part of a repository, without this check. `DIR` may be relative.
+- **A backup that ends while a night makes its list** goes there whole or not at all. Before, its index could go without its pack, and the
+  night still said that all was done.
+- **A loss after a first copy that was cut off:** no backup had been completed at the other place yet. The new store says so, puts what
+  is there aside into `.gone` for 30 days, and does not take packs without a backup for its repository.
+- **The first night of a new backup server that has no backup yet** no longer counts as a failed copy. A store that is empty although a copy ran
+  before, or although something lies at the other place, still does.
+- **A night sends what the store held when it began.** A backup made meanwhile goes the next night.
+- **What a night sends is on the store's list before it goes.** After a power cut in the middle of a copy, files that had gone there were
+  in no list, and when this store lost them later the next copy said "up to date". Now it counts as failed and says so.
+- A copy that an earlier version made has no record yet: until the next night a file cut off under its real name stops a restore, as before.
+
 ## 0.250.0 — Linked networks change without a VPN restart
 
 - **Linked networks: a change of what they may reach no longer restarts the VPN (vpn-server 1.22.0).** The master takes the new
