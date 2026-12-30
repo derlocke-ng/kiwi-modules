@@ -88,6 +88,21 @@ choose; nothing that keeps data does by default.
 | `hub` | node, master | A hub built on kiwi-framework (Armory or your own fork) as a container behind the reverse proxy. |
 | `turn` | master | coturn, a TURN server for the calls in a hub's chat when two people's networks allow no direct path. It passes the browsers' encrypted media on and keeps nothing. Each call gets a login that expires (`hub.ice_hours`, 12 by default). A hub on the same master finds it, kiwi-server names it to a hub on a node. |
 
+### Database dumps after an app is removed
+
+Before a backup, an app can write a database dump to `kiwi/backup/dumps/MODULE` in the
+stack folder. Only root can read it. The dump goes to each backup server with the
+part of the app that is frozen during the backup.
+
+After you remove the app, the nightly backup keeps that local folder until its newest
+file is at least 90 days old. It deletes the folder only if a backup server still lists
+at least one file in that folder in a completed snapshot of this machine. If no server
+can confirm that, the local copy stays. The check runs again the next night.
+
+The copy also stays while the app has a hold, a pending import or a mark from a restore
+or move. A restore and a backup of one app leave these copies alone. When the nightly
+run deletes a copy, it logs the app's name and the date of the newest file in UTC.
+
 ### How long logs with addresses are kept
 
 Three modules keep logs that name the addresses of people and devices. Each one has a setting

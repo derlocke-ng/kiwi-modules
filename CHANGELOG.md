@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Backup 1.8.3** deletes a removed app's local database dumps once the newest file is 90 days old.
+  The nightly run first checks that a backup server still has a file in that app's dumps folder for this machine.
+  The local copy stays if the check fails or the app is on hold, awaiting import, being restored or moving.
+
 ## 0.251.0 — The offsite copy after a night that was cut off, two masters and quiet devices
 
 - **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** When the line or the power
