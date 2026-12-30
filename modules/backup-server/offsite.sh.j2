@@ -189,6 +189,12 @@ lock=$dir/offsite.lock
 skip+=(--bwlimit "{{ offsite_bwlimit }}")
 {% endif %}
 {% raw %}
+# rclone writes a file there as NAME.5fa13189.partial until it is whole. A night that was cut off leaves such a half file: no part of the
+# repository, and nothing decrypts it. A restore that fetched it too failed each time, with every file back (a lab, 30 Dec 2026).
+# Only beside the names restic gives: a real name that merely ends like that is a file as any other
+unfinished='([0-9a-f]{64}|config)\.[0-9A-Za-z]{8}\.partial'
+no_unfinished=(--exclude "{{$unfinished}}")
+but_unfinished() { grep -vE "(^|[ /])$unfinished\$" "$@"; (( $? <= 1 )); }      # [FILE]: a list of names without them (none left is no error)
 # A repository of the copy goes whole into .gone, and back. The power can go at any point of that, and a server can move it file by
 # file, or in one step and answer too late. So it is written down first (offsite-away: FROM TO, and the sum of its config, which
 # says which repository it is), each step is on the disk before the next one begins, and the next run ends it: always the way it
@@ -266,7 +272,7 @@ covers() { # NAME (after `permission`: what is here is in $run/files)
     local goes=$dir/offsite-fewer.$1+goes word
     word=$(sha256sum < "$dir/offsite-fewer.$1") || return 1
     [[ ! -e $goes || $(head -n 1 "$goes") != "$word" ]] || return 0
-    rclone lsf -R --files-only "kiwi:$1" > "$run/covers.raw" && sort "$run/covers.raw" > "$run/covers" && sed 's# [0-9]*$##' "$run/files" > "$run/names" &&
+    rclone lsf -R --files-only "kiwi:$1" > "$run/covers.all" && but_unfinished "$run/covers.all" > "$run/covers.raw" && sort "$run/covers.raw" > "$run/covers" && sed 's# [0-9]*$##' "$run/files" > "$run/names" &&
         sort "$run/names" > "$run/here.names" && comm -23 "$run/covers" "$run/here.names" > "$run/goes" &&
         { echo "$word" && cat "$run/goes"; } > "$goes.new" && sync "$goes.new" && mv -fT "$goes.new" "$goes" && sync "$dir" ||
         { rm -f "$goes.new"; return 1; }
@@ -341,7 +347,7 @@ bring_back() { # NAME...
         # A client may itself be named .NAME.incoming. A plus cannot occur in a repository name.
         rm -rf "$data/.$n.incoming+" || { echo "$n: could not clear its temporary folder"; rc=1; continue; }
         if mkdir -p "$data/.$n.incoming+" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming+:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                copy "kiwi:$n" /back --transfers 4 "${ca[@]}" && configured "$data/.$n.incoming+" && sync -f "$data/.$n.incoming+"; then
+                copy "kiwi:$n" /back --transfers 4 "${no_unfinished[@]}" "${ca[@]}" && configured "$data/.$n.incoming+" && sync -f "$data/.$n.incoming+"; then
             rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
             if [[ -e $data/$n ]]; then
                 echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming+)"; rc=1
@@ -365,7 +371,7 @@ case "${1:-}" in
              fi
              mkdir -p "$3" || exit 1
              for n in "${from[@]}"; do
-                 "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$n" /back --transfers 4 "${more[@]}" "${ca[@]}"; rc=$?
+                 "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$n" /back --transfers 4 "${no_unfinished[@]}" "${more[@]}" "${ca[@]}"; rc=$?
                  (( rc == 0 || (rc == 3 && ${#from[@]} > 1) )) || exit "$rc"        # (3: all of it is in the other one)
                  (( rc != 0 )) || { got=0; more=(--ignore-existing); }
              done
@@ -583,12 +589,13 @@ lost() { # NAME
     names=$(rclone lsf "kiwi:$n/snapshots" --files-only); rc=$?
     (( rc != 3 )) || return 1                   # (3: rclone's "no such folder": none was ever copied)
     (( rc == 0 )) || return 2
+    names=$(but_unfinished <<< "$names") || return 2
     # (what a clean-up took away here is not missing)
     names=$(grep -vxFf <(begun "$(config_here "$n")" "$dir/offsite-pruned.$n" | sed -n 's#^snapshots/\(.*/\)\{0,1\}##p') <<< "$names")
     away=$(grep -c . <<< "$names")
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
-    rclone lsf -R --files-only "kiwi:$n/data" --format sp --separator ' ' > "$run/packs"; rc=$?
-    (( rc == 0 || rc == 3 )) || return 2
+    rclone lsf -R --files-only "kiwi:$n/data" --format sp --separator ' ' > "$run/packs.all"; rc=$?
+    (( rc == 0 || rc == 3 )) && but_unfinished "$run/packs.all" > "$run/packs" || return 2
     theirs=$(awk 'FILENAME == ARGV[1] { went[$0]; next } NF < 2 || $1 !~ /^[0-9]+$/ { bad = 1; exit }
         { p = "data/" substr($0, index($0, " ") + 1); if (!(p in went)) sum += $1 } END { if (bad) exit 1; printf "%.0f", sum }' <(begun "$(config_here "$n")" "$dir/offsite-pruned.$n") "$run/packs") && [[ -n $theirs ]] || return 2
     bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
@@ -745,10 +752,16 @@ lacking() { # into $run/lacks: what this store had when the run began and has st
         find -H "$data" -mindepth 2 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%s %P\n' > "$run/here.raw" &&
         sort "$run/here.raw" > "$run/here" || return 1
     [[ -s $run/here || ! -s $run/all ]] || return 1             # (nothing here any more: the store's disk went)
+    sed 's/^[^ ]* //' "$run/there" | grep -E "^[^/]+/([^/]+/)*$unfinished\$" | awk -F/ 'FILENAME == ARGV[1] { here[$1]; next } $1 in here' "$run/all" - > "$run/unfinished"
     comm -23 "$run/here" "$run/there" | awk 'FILENAME == ARGV[1] { all[$0]; next } FILENAME == ARGV[2] { left[$0]; next }
         { n = substr($0, index($0, " ") + 1); r = n; sub("/.*", "", r); if (n in all && !(r in left)) print n }' "$run/all" "$run/left" - > "$run/lacks"
     ps=("${PIPESTATUS[@]}")
     (( ps[0] == 0 && ps[1] == 0 ))
+}
+unfinished_gone() { # the half files `lacking` saw in the repositories of this store, a day old at least: another copy may still write one
+    [[ -s $run/unfinished ]] || return 0
+    { sed 's|^|+ /|' "$run/unfinished" && echo "- **"; } > "$run/rules" && rclone delete kiwi: --filter-from /kiwi/rules --min-age 1d --stats 0 2>/dev/null ||
+        echo "half files of nights that were cut off stay at the other place: it lets nobody delete them. A restore leaves them out"
 }
 rules() { # index|snapshots|rest [FILE...]: the filter of that step in $run/rules: what is left out first (one kind of filter only)
     local what=$1 i
@@ -904,6 +917,7 @@ elif (( rc == 0 )); then
              "does not bring the network back. Tried again next time"
         exit 1
     fi
+    [[ -n ${allowed[*]} ]] || unfinished_gone     # (a night by a person's `fewer` deletes what that covers, and nothing else)
     result='done'
     echo "the copy at the other place is up to date ($(( $(date +%s) - started )) s)"
 elif (( rc == 10 )); then

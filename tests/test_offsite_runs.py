@@ -23,7 +23,7 @@ import test_render  # noqa: E402
 from test_render import SH3  # noqa: E402
 
 RCLONE = r'''#!/usr/bin/env -S python3 -IS
-import os, re, shutil, sys
+import os, re, shutil, sys, time
 F, a = os.environ["FAKE"], sys.argv[1:]
 if "obscure" in a: sys.exit(1) if os.path.exists(F + "/no-obscure") else print("obscured"); sys.exit(0)
 vols = {}
@@ -39,16 +39,17 @@ def where(p):
     if p.startswith("dav:"): return F + "/home/" + p[4:]              # (an SFTP account's home: an address without a folder)
     top = "/" + p.split("/")[1]; return vols[top] + p[len(top):]
 skip, backup, words, only, i, rules = [], "", [], None, 1, []
-glob = lambda g: re.compile("^" + re.escape(g).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")
+glob = lambda g: re.compile("(^|.*/)" + g[2:-2] + "$") if g.startswith("{{") else re.compile("^" + re.escape(g).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")
 cut = {"--max-duration": None, "--max-transfer": None}
 while i < len(a):
     if a[i] in cut: cut[a[i]] = a[i + 1]; i += 2; continue
     if a[i] == "--cutoff-mode": i += 2; continue
-    if a[i] == "--exclude": skip.append(re.compile("^" + re.escape(a[i + 1]).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")); i += 1
+    if a[i] == "--exclude": skip.append(glob(a[i + 1])); i += 1
     elif a[i] == "--backup-dir": backup = a[i + 1]; i += 1
     elif a[i] == "--filter": rules.append((a[i + 1][0], glob(a[i + 1][2:]))); i += 1
     elif a[i] == "--filter-from": rules += [(x[0], glob(x[2:])) for x in open(where(a[i + 1])).read().splitlines() if x]; i += 1
     elif a[i] == "--files-from-raw": only = {"/" + x for x in open(where(a[i + 1])).read().split()}; i += 1
+    elif a[i] == "--min-age": assert a[i + 1] == "1d"; old = time.time() - 86400; i += 1
     elif a[i] in ("--transfers", "--stats", "--bwlimit", "--ca-cert", "--combined"): i += 1
     elif not a[i].startswith("-"): words.append(a[i])
     i += 1
@@ -84,6 +85,10 @@ elif cmd == "size":
 elif cmd == "about":
     print(open(F + "/about").read() if os.path.exists(F + "/about") else "{}")
 elif cmd == "deletefile": os.remove(where(words[0]))
+elif cmd == "delete":
+    if os.path.exists(F + "/no-delete"): sys.stderr.write("ERROR : Couldn't delete: permission denied\n"); sys.exit(1)
+    for rel in list(files(where(words[0]))):
+        if os.path.getmtime(where(words[0]) + rel) < old: os.remove(where(words[0]) + rel)
 elif cmd == "cat":
     s = open(where(words[0]), "rb").read(); sys.stdout.buffer.write(s); sys.stdout.flush(); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
@@ -149,6 +154,7 @@ elif cmd in ("copy", "sync"):
             sys.stderr.write("2026/12/25 04:24:32 ERROR : %s: Source and destination exist but do not match: immutable file modified\n" % rel[1:])
             bad = 6; continue
         if words[0].startswith("kiwi:") and not os.path.getsize(src + rel): bad = 1; continue       # ("too short to be encrypted")
+        if words[0].startswith("kiwi:") and re.search(r"/[0-9a-f]{64}[.]\w{8}[.]partial$", rel): bad = 1; continue      # ("failed to authenticate decrypted block")
         if os.path.exists(dst + rel) and backup:
             os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
         os.makedirs(os.path.dirname(dst + rel), exist_ok=True); shutil.copy(src + rel, dst + rel)
@@ -162,6 +168,7 @@ else: sys.exit("fake rclone: " + " ".join(a))
 '''
 
 
+HEX = "0123456789abcdef" * 4                 # (a name as restic gives it: a SHA-256)
 AGE = "age-encryption.org/v1\n"           # (how an age file begins: what is not one stays here)
 
 
@@ -1142,6 +1149,81 @@ elif cmd == "lsf":'''))
     def nothing_went(self, *why):
         now = self.tree(self.there)
         self.assertEqual({f: now.get(f) for f in self.all_there}, self.all_there, (why, self.said))
+
+    def left_unfinished(self, *names, days=0):
+        """Files that rclone had not written whole when a night was cut off, as they lie at the place."""
+        for n in names:
+            p = os.path.join(self.there, n)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write("half")
+            os.utime(p, (time.time() - days * 86400 - 60,) * 2)
+        return names
+
+    def at_place(self, *names):
+        return [n for n in names if os.path.exists(os.path.join(self.there, n))]
+
+    def test_a_restore_leaves_half_files_out(self):
+        """A night was cut off in the middle of a pack. The whole repository was fetched after it: every file came, and the restore
+        failed all the same, for good (a lab, 30 Dec 2026, backlog 750)."""
+        self.store("sh3.home", list("abcd"))
+        real = "sh3.home/data/ab/pack-e.5fa13189.partial"               # (a real name that merely ends like that)
+        with open(os.path.join(self.data, real), "w") as f:
+            f.write("e")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.left_unfinished(*("sh3.home/%s.5fa13189.partial" % n for n in ("data/ab/" + HEX, "index/" + HEX, "snapshots/" + HEX, "config")))
+        by_hand = os.path.join(self.tmp, "back")
+        self.assertEqual(self.copy("restore", "sh3.home", by_hand), 0, self.said)
+        self.assertEqual(self.tree(by_hand), self.tree(self.data + "/sh3.home"))
+        kept = self.tree(self.data + "/sh3.home")
+        self.assertIn("data/ab/pack-e.5fa13189.partial", kept)
+        for how in ("bring-back", "first"):                             # the store is lost, and its machine
+            shutil.rmtree(self.data + "/sh3.home")
+            for n in glob.glob(self.dir + "/offsite-[flp]*"):
+                if n.rsplit("/", 1)[1] in ("offsite-first", "offsite-last", "offsite-listed", "offsite-pending"):
+                    os.remove(n)
+            self.assertEqual(self.copy(how), 0, (how, self.said))
+            self.assertEqual(self.tree(self.data + "/sh3.home"), kept, how)
+
+    def test_half_files_go_when_a_night_ended_well(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        n = "sh3.home/data/ab/%s.%s.partial"
+        old = self.left_unfinished(n % (HEX, "5fa13189"), "sh3.home/snapshots/%s.aZ09aZ09.partial" % HEX, "sh3.home/config.5fa13189.partial", days=1)
+        new = self.left_unfinished(n % (HEX, "00000000"))               # (another copy may write it still)
+        others = self.left_unfinished(n % ("pack-a", "5fa13189"), n % (HEX, "5fa1318"), n % (HEX[1:], "5fa13189"), "sh3.home/x%s.5fa13189.partial" % HEX,
+                                      "%s.5fa13189.partial" % HEX, "gone.home/data/ab/%s.5fa13189.partial" % HEX, days=9)     # no half file, or not in a repository of this store
+        with self.subTest("a night that did not end well"):
+            self.fake_file("look-fails", "")
+            self.assertEqual(self.copy(), 1, self.said)
+            os.remove(self.fake + "/look-fails")
+            self.assertEqual(len(self.at_place(*old, *new, *others)), 10)
+        with self.subTest("a place that lets nobody delete"):
+            self.fake_file("no-delete", "")
+            self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+            self.assertIn("half files of nights that were cut off stay at the other place", self.said)
+            self.assertEqual(len(self.at_place(*old, *new, *others)), 10)
+            os.remove(self.fake + "/no-delete")
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.at_place(*old, *new, *others), [*new, *others], self.said)
+        self.assertNotIn("half files", self.said)
+
+    def test_half_files_count_in_no_look(self):
+        """They are no backup of this store that is gone from here, no size of its data, and nothing a person's `fewer` covers."""
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        half = self.left_unfinished(*("sh3.home/snapshots/%s.%08d.partial" % (HEX, i) for i in range(9)), "sh3.home/data/ab/%s.5fa13189.partial" % HEX)
+        with open(os.path.join(self.there, half[-1]), "w") as f:
+            f.write("x" * 9000)
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)      # (9 snapshots and 9 kB more would be "less than half")
+        self.assertEqual(self.at_place(*half), list(half))
+        for n in half:
+            os.utime(os.path.join(self.there, n), (1, 1))
+        os.remove(self.data + "/sh3.home/snapshots/a")
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+        self.assertEqual((self.copy(), self.held("sh3.home")[-3:]), (0, ["b", "c", "d"]), self.said)
+        self.assertEqual(self.at_place(*half), list(half), self.said)           # left out only
+        self.assertEqual((self.copy(), self.at_place(*half)), (0, []), self.said)       # the night after it
 
     def test_a_store_that_came_back_in_part_moves_nothing_there(self):
         with self.subTest("the power went before a pack was here"):

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** rclone keeps a file it has
+  not sent whole under a temporary name (`NAME.5fa13189.partial`). When the line or the power went in the middle of a file, that half
+  file stayed at the other place. A restore of that machine's backups fetched it too, could not decrypt it and ended with an error, although every
+  backup was back. A backup server that was lost then did not get its backups back by itself. This concerns SFTP; to WebDAV rclone
+  writes under the real name.
+- Half files are left out of every restore and every comparison now. One that is older than a day is deleted at the end of a night's
+  copy that went well.
+
 ## 0.250.0 — Linked networks change without a VPN restart
 
 - **Linked networks: a change of what they may reach no longer restarts the VPN (vpn-server 1.22.0).** The master takes the new
