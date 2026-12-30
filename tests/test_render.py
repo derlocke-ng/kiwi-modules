@@ -97,7 +97,10 @@ def as_text(data):
 
 def read(out, rel):
     with open(os.path.join(out, rel)) as f:
-        return as_commands(f.read()) if rel.endswith("vpn-server/start.sh") else f.read()
+        if rel.endswith("vpn-server/start.sh"):
+            shares = os.path.join(os.path.dirname(rel), "shares.rules")
+            return as_commands(f.read(), read(out, shares) if os.path.exists(os.path.join(out, shares)) else "")
+        return f.read()
 
 
 
@@ -3252,7 +3255,7 @@ nc_scan cloud
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *"--format sp"*) (cd "%s/data" && find . -mindepth 2 -type f -printf "%%s %%P\\n") ;; *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *"/data --format sp"*) ;; *"--format sp"*) (cd "%s/data" && find . -mindepth 2 -type f -printf "%%s %%P\\n") ;; *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
                     '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*"copy kiwi:"*) for a; do case $a in *:/back:z) printf c > "${a%%:/back:z}/config" ;; esac; done ;; '
@@ -6546,8 +6549,7 @@ class TestFederation(unittest.TestCase):
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": own}
         m["dns_records"] = RECORDS + [["10.8.0.25", "shop.home"]]
         out = self.render("gate-fed", m)
-        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
-            start = as_commands(f.read())
+        start = read(out, "km-vpn-server/start.sh")
         self.assertIn("ip link add wg-fed type wireguard", start)
         self.assertIn("listen-port 51822 fwmark 65", start)      # gate exits through Mullvad: the link must not
         self.assertIn("endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25", start)
@@ -12449,6 +12451,7 @@ wg() {
             new = self._links("new%d" % i, links, stubs, "./missing/log")
             d = tempfile.mkdtemp(dir=self.tmp)
             shutil.copy(os.path.join(self.tmp, "groups.rules"), d)
+            shutil.copy(os.path.join(self.tmp, "old.bundle", "km-vpn-server", "shares.rules"), d)
             os.mkfifo(os.path.join(d, "release"))
             env = {"PATH": self.tmp, "KEY": slow["public_key"]}
             with self.subTest(links=list(links)), open(os.path.join(d, "release"), "r+b", buffering=0) as release:

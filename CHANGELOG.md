@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.250.0 — Linked networks change without a VPN restart
+
+- **Linked networks: a change of what they may reach no longer restarts the VPN (vpn-server 1.22.0).** The master takes the new
+  rules over while it runs. Open connections that stay allowed go on, what is no longer allowed ends at once.
+- **Offsite copy after a rebuild (backup-server 1.9.2):** when a clean-up ran on the rebuilt machine before its first copy, the copy
+  failed for good, also after `backup-offsite.sh fewer`. It goes on now by itself.
+- `backup-offsite.sh fewer NAME` covers what was missing when it was said, also from an earlier store of that machine. A backup that
+  came later is not covered. When something else is missing then, the copy stops, deletes nothing and says how to go on.
+
 ## 0.249.0 — The offsite copy checks what arrived
 
 - **The nightly offsite copy counts as done only when a look at the other place shows no difference (backup-server 1.9.1).**
