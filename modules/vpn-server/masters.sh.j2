@@ -203,7 +203,8 @@ decide() {
                 ip route del "$a/32" dev "$link" 2>/dev/null; unset "via[$a]"
                 if (( h <= SLOW )); then say "$a is heard here again"; else say "$a is not heard by $name any more either"; fi
             fi
-        elif (( h > GONE && t <= SLOW )) || (( h >= LOST && ! ${slow[$a]:-0} && ${theirs[$a]} >= ROW )); then
+        # (one with its lone keepalive here is reached here until the next one is late, however much it sends to the other)
+        elif (( h > GONE && t <= SLOW )) || (( (h > SLOW || (h >= LOST && ! ${slow[$a]:-0})) && ${theirs[$a]} >= ROW )); then
             if ip route replace "$a/32" dev "$link" src "$me"; then via[$a]=$now; say "$a is not heard here: it goes through $name"; fi
         fi
     done

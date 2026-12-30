@@ -45,7 +45,8 @@ esac""",
     "wg": r"""echo "wg $*" >> calls; case "$*" in "show wg0 endpoints") printf 'k\t198.51.100.7:51820\n' ;; esac
 printf '%s\n' "wg $*" | grep -qE -f fail && exit 1
 case "$*" in "set wg-fed peer "*) echo "$*" >> peers ;; esac""",
-    "sleep": r"""[ "$1" = 5 ] || exit 1; echo >> pauses; [ -e pause ] && sh ./pause "$(($(wc -l < pauses)))" """,
+    # (a pause begins once the start is over, as five real seconds do: it holds the lock until it has said how it stands)
+    "sleep": r"""[ "$1" = 5 ] || exit 1; exec 8>> run/kiwi-start.lock; flock -w 20 8; exec 8>&-; echo >> pauses; [ -e pause ] && sh ./pause "$(($(wc -l < pauses)))" """,
     "getent": "exit 2"}
 # all else that the scripts call, and nothing more: whatever this machine has (its own iptables, ip and wg) is out of reach
 SYSTEM = "sh bash awk sed grep cat cp mv rm date sha256sum flock sort cut tr head tail wc mkdir chmod touch env kill dirname basename".split()
@@ -160,12 +161,17 @@ done
 
     def test_phone_keeps_its_direct_route_while_using_the_other_master(self):
         # In the kernel drill with pf pinging B, A saw only a keepalive, a rekey and a keepalive.
-        # Once the phone really disappears here it still has to go over the link.
+        # Once its next keepalive is late here it goes over the link: 30 seconds, not the minute of one that says nothing to either.
         rows = [(0, 372, 90, 0)]
         for s in range(2, 126, 2):
             count = 372 if s < 10 else 404 if s < 36 else 616 if s < 62 else 648
             rows.append((s, count, 0 if s == 36 else "-", 0))
-        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "124 replace 10.8.5.4/32"])
+        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "94 replace 10.8.5.4/32"])
+
+    def test_a_phone_with_its_keepalive_here_alone_never_changes_its_way(self):
+        # Five minutes of keepalives every 25 seconds here, a packet every second at the other master
+        rows = [(s, 1000 + 32 * (s // 25), 2 - s // 120 if s % 120 == 0 else "-", 0) for s in range(0, 300)]
+        self.assertEqual(self.master_routes(rows)[1:], ["25 del 10.8.5.4/32"])     # (the first keepalive ends what came before it)
 
     def test_a_peer_made_anew_is_no_slow_one(self):
         # A lone keepalive marks it as slow. Its counter starts again when the peer is made anew: the mark goes with it.

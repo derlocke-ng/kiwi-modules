@@ -248,11 +248,23 @@ class SeveralGroups(unittest.TestCase):
                 if mesh.endswith("/15"):
                     self.assertFalse(chain.lets("10.8.3.1", "10.9.1.1", 22, "wg-fed", mark=301))
 
-    def test_all_without_internet_does_not_grant_an_unnamed_translated_link(self):
-        groups = dict(local=group(3, internet=False), net=group(4, reach=[]), named=group(5, reach=["moved"], internet=False))
-        chain, _ = self.render(groups=groups, member_of={"a": ["local", "net"]}, device_ips={"a": "10.8.3.1"})
-        for src in ("10.8.3.1", "10.8.3.2", "10.8.4.1", "10.8.5.1"):
-            self.assertEqual(chain.lets(src, NODE, 443, "wg-fed", mark=302), src == "10.8.5.1", src)
+    def test_all_without_internet_grants_every_link_and_a_block_wins(self):
+        """A group with everything reaches the linked networks too, with or without the Internet."""
+        groups = dict(local=group(3, internet=False), net=group(4, reach=[]), named=group(5, reach=["moved"], internet=False),
+                      closed=group(6, internet=False, block=["moved"]))
+        chain, _ = self.render(groups=groups, member_of={"a": ["local", "net"], "b": ["local", "closed"]},
+                               device_ips={"a": "10.8.3.1", "b": "10.8.3.3"})
+        for src in ("10.8.3.1", "10.8.3.2", "10.8.3.3", "10.8.4.1", "10.8.5.1", "10.8.6.1"):
+            self.assertEqual(chain.lets(src, NODE, 443, "wg-fed", mark=302), src in ("10.8.3.1", "10.8.3.2", "10.8.5.1"), src)
+
+    def test_everything_reaches_a_link_inside_our_own_range(self):
+        link = dict(self.LINKS["plain"], mesh="10.8.40.0/24")
+        for internet in (True, False):
+            with self.subTest(internet=internet):
+                chain, _ = self.render(groups={"a": group(3, block=["peers"], internet=internet)}, federation={"plain": link})
+                self.assertTrue(chain.lets("10.8.3.1", "10.8.40.5", 443, "wg-fed"))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.40.5", 443))
+                self.assertFalse(chain.lets("10.8.3.1", "10.8.4.5", 443))
 
     def test_a_link_exit_with_no_sources_is_not_everyone(self):
         for name, net in (("one", "10.8.6.1/32"), ("isolated", "10.8.6.0/31")):

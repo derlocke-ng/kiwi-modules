@@ -324,7 +324,9 @@ under "$(until_ok 20 at p ping -c 1 -W 1 10.8.0.1)" 3 "and the PC is answered th
 for m in a b; do at p wg set vpn-$m private-key <(echo "$pk"); done; P[p]=$pp; away
 under "$(until_ok 10 at p ping -c 1 -W 1 10.8.0.1)" 5 "the PC leaves with its next key: its own tunnel after, s"; is "$(who a)" p "its address is at that key"
 echo "== 11 the PC leaves for a place that reaches the first master only"
-at g wg set site private-key <(echo "$nk") peer "$pp" allowed-ips 10.8.3.4/32; until_ok 15 at p ping -c 1 -W 1 10.9.0.2 >/dev/null; home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
+at g wg set site private-key <(echo "$nk") peer "$pp" allowed-ips 10.8.3.4/32; until_ok 15 at p ping -c 1 -W 1 10.9.0.2 >/dev/null
+until_ok 15 at_peer b p >/dev/null      # (the second one looks every 2 s which key is used: a PC that goes home before that look is at its first key there)
+home g; under "$(until_ok 5 at p ping -c 1 -W 1 10.9.0.2)" 3 "at home again, s"; until_ok 5 at_peer b g >/dev/null
 at p iptables-nft -I OUTPUT 1 -d "${PUB[b]}" -j DROP; away; until_ok 5 at p ping -c 1 -W 1 10.8.0.1 >/dev/null
 at p ping -q -i 1 10.8.0.1 >/dev/null 2>&1 & S=$!     # (it sends, as a PC does: a silent one goes over the link only after 60 s, masters.sh)
 under "$(until_ok 20 at_peer b p)" 12 "the second one hears it from the first, and has the address back at the PC's own peer after, s"

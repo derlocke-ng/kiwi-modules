@@ -97,3 +97,15 @@ class TestModuleDocs(unittest.TestCase):
         # A later release may pin any of these images.
         moving = {tag for tag in tags if "latest" in tag or tag == "stable"}
         self.assertFalse(moving.difference(release.split("`")[1::2]))
+
+
+class ActionsOfOthers(unittest.TestCase):
+    def test_each_is_one_commit(self):
+        """A tag can be moved to other code by whoever owns it; these programs see what publishes our images."""
+        folder = os.path.join(ROOT, ".github", "workflows")
+        for name in sorted(os.listdir(folder)):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                for used in re.findall(r"(?m)^\s*(?:- )?uses: *([^\s#]+)", f.read()):
+                    with self.subTest(workflow=name, uses=used):
+                        self.assertTrue(used.startswith("./") or re.search(r"@[0-9a-f]{40}$", used), "not a commit: tools of others stand as a commit, "
+                                        "with the version beside it")
