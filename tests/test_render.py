@@ -3255,7 +3255,7 @@ nc_scan cloud
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *"--format sp"*) (cd "%s/data" && find . -mindepth 2 -type f -printf "%%s %%P\\n") ;; *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *"/data --format sp"*) ;; *"--format sp"*) (cd "%s/data" && find . -mindepth 2 -type f -printf "%%s %%P\\n") ;; *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
                     '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*"copy kiwi:"*) for a; do case $a in *:/back:z) printf c > "${a%%:/back:z}/config" ;; esac; done ;; '

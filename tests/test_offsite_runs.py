@@ -291,9 +291,9 @@ class OffsiteRuns(unittest.TestCase):
         shutil.rmtree(self.there + "/sh3.home/data")
         self.assertEqual(self.copy(), 0, self.said)
         self.assertTrue(os.path.isfile(self.there + "/sh3.home/data/ab/pack-a"))
-        self.fake_file("rt", RCLONE.replace('elif cmd == "size":', '''elif cmd == "size" and words[0].endswith("/data"):
-    print('{"bytes":0}'); sys.exit(1)
-elif cmd == "size":'''))
+        self.fake_file("rt", RCLONE.replace('elif cmd == "lsf":', '''elif cmd == "lsf" and words[0].endswith("/data"):
+    print("1 ab/pack-a"); sys.exit(1)
+elif cmd == "lsf":'''))
         self.assertEqual(self.copy(), 1, self.said)
 
     def test_review_offsite_marks(self):
@@ -1118,6 +1118,123 @@ elif cmd == "size":'''))
         self.assertEqual(sorted(os.listdir(self.data)), ["sh3.home"])
         self.assertEqual(sorted(os.listdir(os.path.join(self.data, "sh3.home", "snapshots"))), list("bcdefgh"))
 
+    def tree(self, top):
+        out = {}
+        for d, _s, names in os.walk(top):
+            for n in names:
+                with open(os.path.join(d, n), "rb") as f:
+                    out[os.path.relpath(os.path.join(d, n), top)] = f.read()
+        return out
+
+    def rebuilt(self, *snapshots, back=True):
+        """The machine was lost with its store; the new one has all of it back (or asks for it only), and no copy went from it yet."""
+        self.store("sh3.home", snapshots)
+        self.assertEqual(self.copy(), 0, self.said)
+        self.all_there = self.tree(self.there)
+        shutil.rmtree(self.data)
+        os.makedirs(self.data)
+        for f in glob.glob(os.path.join(self.dir, "offsite-*")):
+            if os.path.isfile(f) and not f.endswith((".sh", ".env")):
+                os.remove(f)
+        if back:
+            self.assertEqual(self.copy("first"), 0, self.said)
+
+    def nothing_went(self, *why):
+        now = self.tree(self.there)
+        self.assertEqual({f: now.get(f) for f in self.all_there}, self.all_there, (why, self.said))
+
+    def test_a_store_that_came_back_in_part_moves_nothing_there(self):
+        with self.subTest("the power went before a pack was here"):
+            self.rebuilt(*"abcdefgh")
+            os.remove(self.data + "/sh3.home/data/ab/pack-a")
+            for night in range(2):
+                self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+                self.assertIn("files of these backups are missing here that no clean-up took away", self.said)
+                self.nothing_went(night)
+        with self.subTest("one of two did not come back"):
+            self.store("m1.home", list("xyz"))
+            self.rebuilt(*"abcdefgh")
+            shutil.rmtree(self.data + "/m1.home")
+            self.pruned("sh3.home", ["h"])
+            for night in range(2):
+                self.assertEqual(self.copy(), 0, self.said)
+                self.assertIn("holds what this store has not (m1.home): nothing is deleted there", self.said)
+                self.nothing_went(night)
+        with self.subTest("the disk with the store went away"):
+            shutil.rmtree(self.data)
+            os.makedirs(self.data)
+            for night in range(2):
+                self.copy()
+                self.assertIn("nothing is deleted there", self.said)
+                self.nothing_went(night)
+
+    def test_the_power_goes_while_a_store_comes_back(self):
+        """Before the list, between the list and the name, after it: the list has more than is here then, and nothing of it is taken
+        for pruned, not in a night before the next try either. The next try brings the rest."""
+        with open(self.cuts, "w") as f:
+            f.write('shopt -s extglob; cut_n=0; set -T\n'
+                    "trap '[[ $BASH_SUBSHELL != 0 || \" ${FUNCNAME[*]-} \" != *\" came \"* && ! ( \" ${FUNCNAME[*]-} \" == *\" bring_back \"* &&"
+                    " $BASH_COMMAND == @(came|mv|sync)* ) ]] || (( ++cut_n != CUT )) || kill -9 $$' DEBUG\n")
+        between = 0
+        for cut in range(1, 200):
+            self.rebuilt(*"abcdefgh", back=False)
+            rc = self.copy("first", cut=cut)
+            if rc != -9:
+                break
+            listed = os.path.exists(os.path.join(self.dir, "offsite-listed"))
+            between += listed and not os.path.isdir(self.data + "/sh3.home")
+            for night in range(2):
+                self.copy()
+                self.nothing_went(cut, night)
+            self.assertEqual(self.copy("first"), 0, (cut, self.said))
+            self.assertEqual(self.tree(self.data + "/sh3.home"), self.tree(self.there + "/sh3.home"), (cut, self.said))
+            self.assertEqual(self.copy(), 0, (cut, self.said))
+            self.nothing_went(cut, "whole again")
+        self.assertEqual(rc, 0, self.said)
+        self.assertGreater(between, 0)
+
+    def test_a_clean_up_before_the_first_copy_of_a_new_store_is_followed(self):
+        self.rebuilt(*"abcdefgh")
+        self.pruned("sh3.home", ["h"])
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
+        self.assertEqual(os.listdir(self.there + "/sh3.home/data/ab"), ["pack-h"])
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
+
+    def test_a_loss_before_the_first_copy_of_a_new_store_is_a_loss(self):
+        self.rebuilt(*"abcdefgh")
+        os.remove(self.data + "/sh3.home/data/ab/pack-a")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
+        self.assertIn("files of these backups are missing here that no clean-up took away", self.said)
+        self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+
+    def test_a_clean_up_that_took_most_of_the_data_is_no_loss(self):
+        self.store("sh3.home", list("abcdefgh"))
+        with open(self.data + "/sh3.home/data/ab/pack-a", "w") as f:
+            f.write("a" * 5000)
+        self.assertEqual(self.copy(), 0, self.said)
+        self.pruned("sh3.home", None, "snapshots/a", "data/ab/pack-a")
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("bcdefgh")), self.said)
+
+    def test_fewer_is_about_all_the_place_has(self):
+        """Also what an earlier store of this machine sent, which is in no list of this one."""
+        for lists in ((), ("offsite-listed",)):
+            with self.subTest(gone=lists):
+                self.store("sh3.home", list("abcdefgh"))
+                self.assertEqual(self.copy(), 0, self.said)
+                self.store("sh3.home", ["h"])
+                p = os.path.join(self.dir, "offsite-listed")
+                with open(p) as f:
+                    left = [x for x in f if not re.search("[a-g]\n", x) or x.endswith("config\n")]
+                os.remove(p)
+                if not lists:
+                    with open(p, "w") as f:
+                        f.writelines(left)
+                self.assertEqual(self.copy(), 1, self.said)
+                self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+                self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
+                self.assertEqual(self.copy(), 0, self.said)
+                shutil.rmtree(self.there + "/.gone")
+
     # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
     def test_only_a_whole_permission_for_this_history_can_replace_the_copy(self):
         self.store("sh3.home", list("abcd"))
@@ -1151,6 +1268,8 @@ elif cmd == "size":'''))
         os.remove(self.data + "/sh3.home/data/ab/pack-a")
         self.assertEqual((self.copy(), self.held("sh3.home")), (1, list("abcdefgh")), self.said)
         self.assertEqual(len(os.listdir(self.there + "/sh3.home/data/ab")), 8)
+        self.assertIn("sh3.home: files that were here when fewer was said are not here now. Nothing is deleted", self.said)
+        self.assertIn("backup-offsite.sh restore sh3.home DIR; gone on purpose: say it once more, backup-offsite.sh fewer sh3.home", self.said)
 
     def test_a_prune_allows_only_the_snapshots_it_forgot(self):
         self.store("sh3.home", list("abcdefgh"))
@@ -1375,7 +1494,8 @@ elif cmd == "size":'''))
         self.assertEqual(log[:2], [pending, d], log)
         for n in ("m1.home", "sh3.home"):
             i = log.index(["copy", "kiwi:" + n, "/back"])
-            self.assertEqual(log[i + 1:i + 3], [["sync", "-f", self.data + "/." + n + ".incoming+"], ["sync", self.data]], log)
+            listed = [x if not x[1].startswith(self.dir + "/offsite-listed.") else "the list" for x in log[i + 1:i + 5]]
+            self.assertEqual(listed, [["sync", "-f", self.data + "/." + n + ".incoming+"], "the list", d, ["sync", self.data]], log)
         self.assertEqual(log[-1], d, log)                       # offsite-first, before the list goes
         self.assertEqual(sorted(os.listdir(self.data)), ["m1.home", "sh3.home"])
 
