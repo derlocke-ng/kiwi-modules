@@ -8247,7 +8247,7 @@ esac
         n["node"]["modules"] = ["vpn-client", "reverse-proxy", "xmpp"]
         n["node"].pop("preset", None); n["node"].pop("cloud", None)
         n["node"]["xmpp"] = {"xmpp_domain": "chat.example.org", "separate": True, "admin_password": "golden-xmpp",
-                             "invites": True, "requests": True, "registration": True}
+                             "invites": True, "requests": True, "registration": True, "admins": ["ben"]}
         n["node"].setdefault("reverse-proxy", {}).update(public=True, via="10.8.0.1",
                                                          access={"admin": ["10.9.5.0/24"]})    # a group without the admin pages
         out = self.render("xmpp-join", n)
@@ -8257,6 +8257,7 @@ esac
         self.assertEqual(pages["jabber.sh3.home"]["api"], "http://kn-vpn-client:5281/api")      # the internal instance
         self.assertEqual(pages["chat.example.org"]["api"], "http://kn-xmpp-public:5281/api")    # the public one
         self.assertEqual(pages["chat.example.org"]["host"], "chat.example.org")
+        self.assertEqual([p["admins"] for p in pages.values()], [["ben"], ["ben"]])             # no code makes an admin's address
         # each page is called after its own service: the internal one never after the public name
         self.assertEqual((pages["jabber.sh3.home"]["brand"], pages["chat.example.org"]["brand"]), ("jabber.sh3.home", "chat.example.org"))
         self.assertEqual(join["command"][join["command"].index("--ways") + 1], "invites,requests,captcha")
@@ -8887,7 +8888,7 @@ exec 3>&1
         self.assertIn("exec su ejabberd", text)
         # open sign-up when chosen; rooms by the admins only; more admins; files kept
         c = rendered("x1b", registration=True, room_creators="admins", admins=["anna", "ben"], file_days=0)[2]["ejabberd.yml"]
-        self.assertEqual(c["access_rules"]["register"], {"allow": "all"})
+        self.assertEqual(c["access_rules"]["register"], [{"deny": "admin"}, {"allow": "all"}])       # an admin's name is nobody's to register
         self.assertEqual(c["access_rules"]["muc_create"], {"allow": "admin"})
         self.assertEqual(c["acl"]["admin"]["user"], ["admin@jabber.hub1.home", "anna@jabber.hub1.home", "ben@jabber.hub1.home"])
         self.assertNotIn("mod_http_upload_quota", c["modules"])
@@ -10556,7 +10557,7 @@ class TestPeople(unittest.TestCase):
 
         class Bundle(Row):
             pass
-        user = lambda: Row(is_active=True, set_unusable_password=lambda: None)
+        user = lambda: Row(is_active=True, is_superuser=False, is_staff=False, set_unusable_password=lambda: None)
         anna, ben, carl = user(), user(), user()
         carl.is_active = False                                                           # disabled by Paperless's own admin
         gone, soon = [], day(2096, 2, 29, 10, 30)
@@ -10603,6 +10604,11 @@ class TestPeople(unittest.TestCase):
         run("begin", self.A)
         del shares[-1]
         self.assertEqual(state(), before)
+        # no admin any more: only who was one, and only these
+        anna.is_superuser = anna.is_staff = ben.is_superuser = True
+        self.assertEqual(run("noadmin", self.A, self.C), ["changed " + self.A, "done"])
+        self.assertEqual([(u.is_superuser, u.is_staff, u.is_active) for u in (anna, ben)], [(False, False, True), (True, False, True)])
+        self.assertEqual(run("noadmin", self.A), ["done"])
         # who was not active before Kiwi came gets no `begin`: the links are named, and stay
         self.assertEqual(run("end", self.C), ["already " + self.C, "open %s links 1" % self.C, "done"])
         self.assertEqual(state(), before)
@@ -11296,6 +11302,49 @@ class TestLogins(unittest.TestCase):
         self.assertEqual((hashed["address"], hashed["password"]), ("https://vault.sh3.home/admin", ""))   # a hash is not what is typed
         self.assertIn("hash", hashed["note"])
 
+    def test_a_login_says_whose_it_is(self):
+        """Backlog 742: shared, everybody's own, a program's; and only for emergencies once people sign in with their accounts."""
+        whose = lambda got: {x["label"]: (x["kind"], x["sso"], x["used_by"]) for x in got}      # noqa: E731
+        m1 = json.loads(json.dumps(MACHINES["m1"]))
+        m1["node"]["sftp"]["used_by"] = "scanner in the hall"
+        got = whose(self.logins("m1-whose", m1))
+        self.assertEqual(got["DNS server (Pi-hole)"], ("shared", False, ""))
+        self.assertEqual(got["File transfer (SFTP)"], ("program", False, "scanner in the hall"))
+        self.assertEqual(whose(self.logins("sh3", SH3)), {"Files (Nextcloud)": ("shared", False, ""), "Portainer": ("shared", False, ""),
+                                                          "Passwords (Vaultwarden)": ("own", False, "")})
+        sso = json.loads(json.dumps(SH3))
+        for part in ("cloud", "vault"):
+            sso["node"].setdefault(part, {}).update(accounts_client="kiwi-" + part, accounts_issuer="https://id.sh3.home/oauth2/openid/kiwi-" + part,
+                                                    accounts_secret="golden-client")
+        self.assertEqual(whose(self.logins("sh3-sso", sso)), {"Files (Nextcloud)": ("emergency", True, ""), "Portainer": ("shared", False, ""),
+                                                              "Passwords (Vaultwarden)": ("own", True, "")})
+
+    def test_the_kind_of_a_login_is_checked(self):
+        from kiwimodules import schema
+        from kiwimodules.util import KiwiError
+        pw = schema.load_settings("x", [{"key": "pw", "type": "secret"}, {"key": "on"}])
+        kind = lambda **d: schema.Login("x", dict({"label": "X"}, **d), pw).as_dict()["kind"]      # noqa: E731
+        self.assertEqual([kind(), kind(password="pw"), kind(password="pw", kind="program", used_by="a scanner")], ["own", "shared", "program"])
+        for d, why in (({"kind": "mine"}, "kind is one of own, shared, program"), ({"used_by": "a scanner"}, "used_by goes with kind: program"),
+                       ({"sso": "nope"}, "sso names 'nope'"), ({"kind": "program", "sso": "on"}, "not with kind: program")):
+            with self.assertRaisesRegex(KiwiError, why):
+                kind(**d)
+
+    def test_paperless_makes_the_networks_admins_superusers(self):
+        """Backlog 742: by the word the accounts tell Forgejo and Nextcloud; without the accounts nothing of it is there."""
+        n = json.loads(json.dumps(SH3))
+        n["node"].update(preset=None, cloud=None, modules=["vpn-client", "reverse-proxy", "paperless"], paperless={"admin_password": "golden-pl"})
+        n["node"] = {k: v for k, v in n["node"].items() if v is not None}
+        words = ("PAPERLESS_SOCIAL_ACCOUNT_SYNC_GROUPS_CLAIM=kiwi_roles", "PAPERLESS_SOCIAL_ACCOUNT_SYNC_SUPERUSER_GROUP=admin")
+
+        def env(name):
+            with open(os.path.join(self.render(name, n), "docker-compose.yml")) as f:
+                return yaml.safe_load(f)["services"]["kn-paperless"]["environment"]
+        self.assertFalse(set(words) & set(env("paper-own")))
+        n["node"]["paperless"].update(accounts_client="kiwi-paperless", accounts_issuer="https://id.sh3.home/oauth2/openid/kiwi-paperless",
+                                                     accounts_secret="golden-client")
+        self.assertTrue(set(words) <= set(env("paper-sso")))
+
     def test_without_a_reverse_proxy_a_page_has_no_address(self):
         data = {"name": "bare1", "domain": "home", "role": "node", "seed": "secrets/seed",
                 "node": {"modules": ["portainer"]}}
@@ -11313,7 +11362,7 @@ class TestLogins(unittest.TestCase):
                            "password": "admin_password", "note": "A note.", "when": "extra"}, settings, ["cloud"])
         self.assertEqual(full.as_dict(), {"label": "Files", "site": "cloud", "path": "/login", "address": "",
                                           "user": "{{ admin_user }}", "password": ["admin_password"], "note": "A note.",
-                                          "when": "extra"})
+                                          "when": "extra", "kind": "shared", "used_by": "", "sso": ""})
         self.assertEqual(Login("t", {"label": "Files"}).as_dict()["password"], [])           # a note-only login
         self.assertEqual(Login("t", {"label": "Files", "password": ["other_password", "admin_password"]}, settings).password,
                          ["other_password", "admin_password"])
