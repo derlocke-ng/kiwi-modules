@@ -97,7 +97,10 @@ def as_text(data):
 
 def read(out, rel):
     with open(os.path.join(out, rel)) as f:
-        return as_commands(f.read()) if rel.endswith("vpn-server/start.sh") else f.read()
+        if rel.endswith("vpn-server/start.sh"):
+            shares = os.path.join(os.path.dirname(rel), "shares.rules")
+            return as_commands(f.read(), read(out, shares) if os.path.exists(os.path.join(out, shares)) else "")
+        return f.read()
 
 
 
@@ -6546,8 +6549,7 @@ class TestFederation(unittest.TestCase):
         m["master"].setdefault("vpn-server", {})["federation"] = {"kiwi2": own}
         m["dns_records"] = RECORDS + [["10.8.0.25", "shop.home"]]
         out = self.render("gate-fed", m)
-        with open(os.path.join(out, "km-vpn-server", "start.sh")) as f:
-            start = as_commands(f.read())
+        start = read(out, "km-vpn-server/start.sh")
         self.assertIn("ip link add wg-fed type wireguard", start)
         self.assertIn("listen-port 51822 fwmark 65", start)      # gate exits through Mullvad: the link must not
         self.assertIn("endpoint 198.51.100.9:51822 allowed-ips 10.10.0.0/16 persistent-keepalive 25", start)
@@ -12400,6 +12402,7 @@ wg() {
             new = self._links("new%d" % i, links, stubs, "./missing/log")
             d = tempfile.mkdtemp(dir=self.tmp)
             shutil.copy(os.path.join(self.tmp, "groups.rules"), d)
+            shutil.copy(os.path.join(self.tmp, "old.bundle", "km-vpn-server", "shares.rules"), d)
             os.mkfifo(os.path.join(d, "release"))
             env = {"PATH": self.tmp, "KEY": slow["public_key"]}
             with self.subTest(links=list(links)), open(os.path.join(d, "release"), "r+b", buffering=0) as release:

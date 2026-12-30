@@ -5,9 +5,17 @@ import re
 _RULE = re.compile(r"^(filter|nat|mangle) -A (?:KIWI_(INPUT|FORWARD|OUTPUT|PREROUTING|POSTROUTING)|(KIWI_\w+))(?= )", re.M)
 
 
-def as_commands(start):
+def as_commands(start, shares=""):
     """start.sh with each rule as the command that would set it: `nat -A KIWI_PREROUTING ...` is `iptables -t nat -A PREROUTING ...`.
     The open rules only: those of the closed state, and what stands for a part that is left out, are not in it."""
+    if shares:
+        # Expand each partner jump in place so the existing packet tests see both source and destination.
+        def grants(jump):
+            prefix = "-A " + jump[2] + " "
+            return "\n".join(jump[1] + line[len(prefix):] for line in shares.splitlines() if line.startswith(prefix))
+
+        start = re.sub(r"(?m)^(filter -A KIWI_FED -s \S+ )-j (KIWI_SHARE_\d+)$", grants, start)
+        start += "".join(line + "\n" for line in shares.splitlines() if line.startswith("# share "))
     start = re.sub(r"(?ms)^else\n.*?(?=^part\b)", "", start.replace(function(start, "closed"), "").replace(function(start, "minimum"), ""))
     start = re.sub(r"\bway [a-z-]+ ", "", re.sub(r"\bway [a-z-]+ rule (?=\d)|(?<=^    )rule (?=\d)", "ip rule add pref ", re.sub(r"(?m)^part.*\n", "", start), flags=re.M))
     return _RULE.sub(lambda m: "iptables %s-A %s" % ("" if m[1] == "filter" else "-t %s " % m[1], m[2] or m[3]), start)

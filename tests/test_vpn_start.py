@@ -1,5 +1,6 @@
 """The VPN server's start.sh and run.sh run as they are rendered, with stand-ins for the kernel's commands: what is loaded in which order, what a
 refused rule closes, and what goes on after it. tests/netns/vpn-start.sh does the same with the kernel and packets."""
+import hashlib
 import ipaddress
 import os
 from pathlib import Path
@@ -62,6 +63,8 @@ class VpnStart(unittest.TestCase):
         kw = dict(dict(groups=GROUPS, dns_records=RECORDS, admin_from_mesh=False), **kw)
         files = {n: self.render("vpn-server/" + n, **kw) for n in ("start.sh", "groups.rules", "run.sh")}
         files["groups.minimum"] = self.render("vpn-server/groups.rules", output="groups_minimum", **kw)
+        if kw.get("federation"):
+            files["shares.rules"] = self.render("vpn-server/shares.rules", **kw)
         return files
 
     def folder(self, **kw):
@@ -1130,6 +1133,203 @@ exec %s "$@"
         self.start(d)
         self.start(d, "again")
         self.assertEqual([(d / f).read_text().split()[0] for f in ("firewall.state", "run/kiwi-firewall")], ["open", "open"])
+
+    def test_share_golden_and_live_output(self):
+        def bundle(links, records):
+            return self.renderer.render(access.modules.StackSpec("master", "gate.home", ["vpn-server"], vpn_ip="10.8.0.1",
+                                        module_config={"vpn-server": {"federation": links}}, dns_records=records))
+
+        path = "km-vpn-server/shares.rules"
+        self.assertNotIn(path, bundle({}, RECORDS).files)
+        links = {"away": dict(PARTNER, share=["box", "notes", "not-here:22", "10.8.0.0/24:8443"]),
+                 "near": dict(PARTNER, mesh="10.10.5.0/24", public_key="NEAR", **{"from": ["10.10.5.7"]})}
+        first = bundle(links, RECORDS)
+        self.assertIn(path, first.live)
+        self.assertEqual(first.files[path], ((Path(__file__).parent / "golden/vpn-server/shares.rules").read_text(), 0o644))
+        added = bundle(links, RECORDS + [("10.8.0.77", "not-here.home")])
+        changed = {name for name in first.files if first.files[name] != added.files[name]}
+        self.assertIn(path, changed)
+        self.assertLessEqual(changed, first.live)
+
+    def test_shares_close_on_a_cut_off_apply_and_on_damage(self):
+        links = {"away": dict(PARTNER, **{"from": ["10.10.3.0/24"]})}
+        d = self.folder(federation=links)
+        path = d / "shares.rules"
+        good = path.read_text()
+        (d / "good").write_text(good)
+        # A previous script can have shared the whole machine, or given it to a different partner.
+        wrong = [self.files(federation={"away": dict(links["away"], **change)})["shares.rules"]
+                 for change in (dict(share=["box"]), {"from": []}, dict(public_key="OTHER"))]
+        damaged = good.replace(" -p tcp --dport 22", "")
+        # Even with a correct checksum, only grants in this file's partner chains may enter the filter.
+        body = good.partition("# sum ")[0].replace("COMMIT", "-A KIWI_FORWARD -j ACCEPT\nCOMMIT")
+        foreign = body + "# sum " + hashlib.sha256(body.encode()).hexdigest() + "\n"
+        for i, contents in enumerate([None, "", good[:len(good) // 2], damaged, good + "COMMIT\n", foreign, *wrong]):
+            if contents is None:
+                path.unlink()
+            else:
+                path.write_text(contents)
+            with self.subTest(case=i):
+                self.assertEqual(self.start(d)[0], "open without=shares", self.said)
+                rules = self.rules(d)
+                self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.10.3.7", access.NODE, **{"-i": "wg-fed"})), "DROP")
+                self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet("10.8.3.7", CONTROL, "443")), "ACCEPT")
+
+        (d / "bad").write_text(damaged)
+        (d / "old").write_text(wrong[0])
+        state, _ = self.start(d, pause="""
+            cp kernel/filter.KIWI_SHARE_1 seen.$1
+            case $1 in
+                1|3|5) cp good shares.rules ;;
+                2) cp bad shares.rules ;;
+                4) cp old shares.rules ;;
+                6) rm shares.rules ;;
+                *) exit 1 ;;
+            esac""")
+        self.assertEqual(state, "open without=shares", self.said)
+        self.assertEqual([bool((d / ("seen.%d" % i)).read_text()) for i in range(1, 8)], [False, True, False, True, False, True, False])
+
+    def test_a_closed_share_still_allows_replies_but_not_an_old_grant(self):
+        d = self.folder(federation={"away": PARTNER})
+        self.start(d, pause='[ "$1" = 1 ] || exit 1; rm shares.rules')
+        for direction, want in (("REPLY", "ACCEPT"), ("ORIGINAL", "DROP")):
+            packet = self.packet("10.10.0.7", access.NODE, **{"-i": "wg-fed", "--ctstate": "ESTABLISHED,RELATED", "--ctdir": direction})
+            self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", packet), want, direction)
+
+    def test_link_replies_on_a_kernel_with_only_the_state_match(self):
+        for links in ({"away": PARTNER}, self.TRANSLATED):
+            d = self.folder(federation=links)
+            self.assertEqual(self.start(d, refuse="-m conntrack")[0], "open", self.said)
+            self.assertIn("-A KIWI_FORWARD ! -i wg-fed -o wg-fed -m state --state NEW -j CONNMARK --or-mark 0x80000000", self.chain(d, "KIWI_FORWARD", "mangle"))
+            for mark, want in (("0x80000000/0x80000000", "ACCEPT"), ("0", "DROP")):
+                packet = self.packet("10.10.0.7", access.NODE, "80", **{"-i": "wg-fed", "--state": "ESTABLISHED,RELATED", "--mark": mark})
+                self.assertEqual(self.verdict(self.rules(d), "KIWI_FORWARD", packet), want, mark)
+            if links == self.TRANSLATED:
+                before = self.chain(d, "KIWI_PREROUTING", "mangle")
+                self.assertIn("-A KIWI_PREROUTING -d 10.208.0.0/16 -j CONNMARK --set-xmark 301/0x7fffffff", before)
+                self.assertIn("-A KIWI_PREROUTING ! -i wg-fed -m connmark --mark 301/0x7fffffff -j MARK --set-mark 301", before)
+
+    def test_a_kernel_with_neither_conntrack_nor_marks_leaves_out_the_replies_alone(self):
+        d = self.folder(federation={"away": PARTNER})
+        self.assertEqual(self.start(d, refuse="-m conntrack|CONNMARK|-m connmark")[0], "open without=fed-replies", self.said)
+        self.assertIn("left out fed-replies", self.said)
+        self.assertNotIn("left out wg-fed", self.said)
+        rules = "\n".join(self.chain(d, "KIWI_FED") + self.chain(d, "KIWI_FORWARD"))
+        self.assertNotIn("0x80000000", rules)
+        self.assertIn("-j KIWI_SHARE_1", rules)         # (what is shared stays shared)
+
+    def test_a_refused_share_at_start_retries_without_opening_a_stale_chain(self):
+        d = self.folder(federation={"away": PARTNER})
+        self.assertEqual(self.start(d)[0], "open", self.said)
+        self.start(d, "closed")
+        # Observe every filter commit. The old chain must either be unreachable or empty until the watch retries.
+        restore = d / "bin/iptables-nft-restore"
+        restore.write_text(restore.read_text() + """
+if grep -q '^-A KIWI_FORWARD -i wg-fed -j KIWI_FED' kernel/filter.KIWI_FORWARD && [ -s kernel/filter.KIWI_SHARE_1 ]; then
+    echo granted >> calls
+fi
+""")
+        state, calls = self.start(d, refuse="SHARE_1 -d 10.8.0.9", pause="""
+            [ "$1" = 1 ] || exit 1
+            echo retry >> calls; : > refuse""")
+        self.assertIn("The firewall left out shares.", self.said)
+        self.assertEqual(state, "open", self.said)
+        self.assertEqual([x for x in calls if x in ("retry", "granted")], ["retry", "granted"])
+
+    def test_shares_removed_while_the_routes_change_never_open(self):
+        for retry in (False, True):
+            d = self.folder(federation={"away": PARTNER})
+            restore = d / "bin/iptables-nft-restore"
+            restore.write_text(restore.read_text() + """
+if [ -e remove ] && tail -1 calls | grep -q '^load nat 0 '; then
+    rm shares.rules remove
+fi
+""")
+            if retry:
+                state, _ = self.start(d, fail="link add wg-fed", pause='[ "$1" != 12 ] || { touch remove; : > fail; }; [ "$1" -le 12 ]')
+            else:
+                (d / "remove").touch()
+                state, _ = self.start(d)
+            with self.subTest(retry=retry):
+                self.assertEqual(state, "open without=shares", self.said)
+                self.assertEqual(self.chain(d, "KIWI_SHARE_1"), [])
+
+    def test_share_watch_uses_the_snapshot_it_checked(self):
+        links = {"away": PARTNER}
+        d = self.folder(federation=links)
+        for i in (7, 8):
+            records = [("10.8.0.%d" % i if ip == access.NODE else ip, name) for ip, name in RECORDS]
+            (d / str(i)).write_text(self.files(federation=links, dns_records=records)["shares.rules"])
+        (d / "bin/cat").write_text("""#!/bin/sh
+if [ "$1" = ./shares.rules ]; then
+    if [ -e swap ]; then rm swap; cp 7 shares.rules; fi
+    if [ -e vanish ]; then %s "$@"; rm shares.rules; exit; fi
+fi
+exec %s "$@"
+""" % (shutil.which("cat"), shutil.which("cat")))
+        self.start(d, pause="""
+            cp kernel/filter.KIWI_SHARE_1 seen.$1
+            case $1 in
+                1) cp 8 shares.rules; touch swap ;;
+                2) cp 8 shares.rules ;;
+                3) cp 7 shares.rules; touch vanish ;;
+                *) exit 1 ;;
+            esac""")
+        self.assertEqual([(d / ("seen.%d" % n)).read_text().split()[3] for n in (1, 2, 3)], [access.NODE, "10.8.0.7", "10.8.0.8"])
+        self.assertEqual((d / "seen.4").read_text(), "")
+
+    def test_share_reload_and_retry_respect_nested_peers(self):
+        links = {"away": dict(PARTNER, share=["new"]), "inside": dict(PARTNER, mesh="10.10.5.0/24", public_key="IN", **{"from": ["10.10.5.7"]})}
+        d = self.folder(federation=links)
+        (d / "added").write_text(self.files(federation=links, dns_records=RECORDS + [("10.8.0.77", "new.home")])["shares.rules"])
+        state, _ = self.start(d, fail="peer IN", pause="""
+            case $1 in
+                1) cp added shares.rules ;;
+                12) cp kernel/filter.KIWI_FED before; : > fail ;;
+                13) exit 1 ;;
+            esac""")
+        self.assertEqual(state, "open", self.said)
+        self.assertNotIn("-j KIWI_SHARE_2", (d / "before").read_text())
+        rules = self.rules(d)
+        for src, new, box in (("10.10.0.7", "ACCEPT", "DROP"), ("10.10.5.7", "DROP", "ACCEPT"), ("10.10.5.8", "DROP", "DROP")):
+            for dst, want in (("10.8.0.77", new), (access.NODE, box)):
+                self.assertEqual(self.verdict(rules, "KIWI_FORWARD", self.packet(src, dst, **{"-i": "wg-fed"})), want, (src, dst))
+
+    def test_a_refused_share_closes_and_retries_only_the_shares(self):
+        links = {"away": PARTNER}
+        d = self.folder(federation=links)
+        records = [("10.8.0.7" if ip == access.NODE else ip, name) for ip, name in RECORDS]
+        (d / "next").write_text(self.files(federation=links, dns_records=records)["shares.rules"])
+        state, calls = self.start(d, refuse="SHARE_1 -d 10.8.0.7", pause="""
+            case $1 in
+                1) cp next shares.rules ;;
+                2) cp kernel/filter.KIWI_SHARE_1 seen; : > refuse ;;
+                3) exit 1 ;;
+            esac""")
+        self.assertEqual(state, "open", self.said)
+        self.assertEqual((d / "seen").read_text(), "")
+        self.assertEqual(self.chain(d, "KIWI_SHARE_1"), ["-A KIWI_SHARE_1 -d 10.8.0.7 -p tcp --dport 22 -j ACCEPT"])
+        self.assertEqual(calls.count("ip link add wg-fed type wireguard"), 1)
+
+    def test_named_shares_follow_machines_without_a_restart(self):
+        links = {"away": dict(PARTNER, share=["new:8443"])}
+        first = self.files(federation=links)
+        added = self.files(federation=links, dns_records=RECORDS + [("10.8.0.77", "new.home")])
+        self.assertEqual(first["start.sh"], added["start.sh"])
+        self.assertNotEqual(first["shares.rules"], added["shares.rules"])
+        d = self.folder(federation=links)
+        (d / "added").write_text(added["shares.rules"])
+        state, calls = self.start(d, pause="""
+            cp kernel/filter.KIWI_SHARE_1 seen.$1
+            case $1 in
+                1) echo live >> calls; mv shares.rules first; cp added shares.rules ;;
+                2) mv first shares.rules ;;
+                *) exit 1 ;;
+            esac""")
+        self.assertEqual(state, "open", self.said)
+        self.assertEqual([(d / ("seen.%d" % i)).read_text() for i in (1, 2, 3)],
+                         ["", "-A KIWI_SHARE_1 -d 10.8.0.77 -p tcp --dport 8443 -j ACCEPT\n", ""])
+        self.assertEqual([x.split()[:3] for x in calls[calls.index("live") + 1:]], [["load", "filter", "0"]] * 2)
 
     def test_only_an_admin_group_or_a_link_changes_the_start(self):
         """A changed start.sh starts the VPN server anew, a changed groups.rules does not: a machine or an ordinary group changes the second one."""

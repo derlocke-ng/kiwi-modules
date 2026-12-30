@@ -1,0 +1,11 @@
+# shares f777097f06146e69dd695560e6a410913447c916c1275e7a0d4b5c4d2deafdca
+*filter
+:KIWI_SHARE_1 - [0:0]
+:KIWI_SHARE_2 - [0:0]
+-A KIWI_SHARE_1 -d 10.8.0.9 -j ACCEPT
+-A KIWI_SHARE_1 -d 10.8.0.9 -p tcp --dport 443 -j ACCEPT
+# share not-here:22: no such name in this fleet, left out
+-A KIWI_SHARE_1 -d 10.8.0.0/24 -p tcp --dport 8443 -j ACCEPT
+-A KIWI_SHARE_2 -d 10.8.0.9 -p tcp --dport 22 -j ACCEPT
+COMMIT
+# sum f0bc355fd1357adf2f9558ca08791f75b3de695ccfb2a33279679af6c2b32b19
