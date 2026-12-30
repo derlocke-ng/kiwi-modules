@@ -165,6 +165,8 @@ elif cmd in ("copy", "sync"):
         if words[0].startswith("kiwi:") and open(src + rel, "rb").read(9) in (b"half", b"half lost"):       # (cut off when it was sent there; or the connection breaks now)
             sys.stderr.write("2026/12/30 08:14:22 ERROR : %s: Failed to copy: %s\n" % (rel[1:], "failed to authenticate decrypted block - bad password?" if os.path.getsize(src + rel) == 4 else "connection lost"))
             bad = 1; continue
+        if words[0].startswith("kiwi:") and os.path.exists(F + "/second-try") and open(F + "/second-try").read() == rel[1:]:       # (rclone tries a file again, and it comes)
+            sys.stderr.write("2026/12/30 08:14:22 ERROR : %s: Failed to copy: failed to authenticate decrypted block - bad password?\n" % rel[1:])
         if words[0] == "/data" and os.path.exists(F + "/cut-off") and open(F + "/cut-off").read().split() == [rel[1:], "partial"]:     # (SFTP: under another name, and a damaged one is in .gone by then)
             if os.path.exists(dst + rel): os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
             os.makedirs(os.path.dirname(dst + rel), exist_ok=True); open(dst + rel + ".5fa13189.partial", "w").write("half")
@@ -1520,6 +1522,43 @@ elif cmd == "lsf":'''))
                 self.assertEqual({"sh3.home/" + n: x for n, x in self.tree(by_hand).items()}, whole)
                 self.assertEqual(self.at_place(*late.values()), list(late.values()))
 
+        for record in (True, False):
+            with self.subTest("and a pack that has to come does not", record=record):
+                new = self.two_nights("data/01")[0]
+                self.assertEqual(self.copy(), 0, self.said)
+                self.damaged_there(new["data/01"])
+                self.cut_sending(new["data/01"], "partial")
+                if not record:
+                    shutil.rmtree(self.there + "/.gone/sending")
+                stage = tempfile.mkdtemp(dir=self.tmp)
+                there, self.data = self.data, stage
+                self.more("a backup meanwhile")
+                self.data = there
+                self.fake_file("while-back", "cp -r '%s'/. '%s'" % (stage, self.there))
+                self.assertEqual(self.copy("restore", "sh3.home", tempfile.mkdtemp(dir=self.tmp)), 1, self.said)
+                self.assertEqual(re.findall(r"^  (.*)$", self.said.split("sh3.home: not whole")[1], re.M), [new["data/01"][len("sh3.home/"):]])
+
+    def test_a_file_that_came_on_the_second_try_is_whole(self):
+        """rclone says that it could not decrypt a file, tries again and gets it. Its sum is its name: what was said before counts no more."""
+        def both_there(new, *names):
+            for n in names:
+                shutil.copy(os.path.join(self.data, new[n]), os.path.join(self.there, new[n]))
+        with self.subTest("a snapshot: it is not put aside"):
+            new = self.two_nights("snapshots")[0]
+            both_there(new, "snapshots")
+            self.fake_file("second-try", new["snapshots"][len("sh3.home/"):])
+            self.assertNotIn("left out", self.comes_back(self.tree(self.data)))
+            self.assertNotIn("left out", self.said)
+            self.assertFalse(os.path.exists(self.dir + "/offsite-cut"))
+            self.assertEqual(self.at_place(new["snapshots"]), [new["snapshots"]])
+        with self.subTest("an index: the pack it names has to come"):
+            new = self.two_nights("index")[0]
+            both_there(new, "index")
+            os.remove(os.path.join(self.there, new["data/01"]))
+            self.fake_file("second-try", new["index"][len("sh3.home/"):])
+            self.refused(new["data/01"])
+        os.remove(self.fake + "/second-try")
+
     def test_a_check_that_could_not_be_made_is_no_restore(self):
         for name, body in (("sha256sum", '[[ $# == 0 ]] && exec /usr/bin/sha256sum\n/usr/bin/sha256sum "$@" | tail -n +2'), ("sha256sum", "[[ $# == 0 ]] && exec /usr/bin/sha256sum\nexit 1"),
                            ("find", '/usr/bin/find "$@"; [[ " $* " != *" posix-extended "* ]]'), ("xargs", "cat >/dev/null; exit 127")):
@@ -1869,7 +1908,8 @@ exec /usr/bin/find "$@"
         d = os.path.relpath(tempfile.mkdtemp(dir=self.tmp))
         self.assertEqual(self.copy("restore", "sh3.home/", d), 0, self.said)
         self.assertEqual({"sh3.home/" + n: x for n, x in self.tree(d).items()}, whole)
-        for name in ("sh3#home", "sh3#home/snapshots", ".gone", "..", "../snapshots", ".gone/2026-12-30", ".gone/2026-12-30/.."):
+        for name in ("sh3#home", "sh3#home/snapshots", "sh3.home/.", "sh3.home//", "sh3.home///", "sh3.home/..", "sh3.home/x/../", "sh3.home/./snapshots",
+                     "sh3.home/snapshots//", ".gone", "..", "../snapshots", ".gone/2026-12-30", ".gone/2026-12-30/.."):
             self.assertEqual(self.copy("restore", name, self.tmp + "/none"), 2, self.said)
             self.assertIn("not a name of a repository", self.said)
 

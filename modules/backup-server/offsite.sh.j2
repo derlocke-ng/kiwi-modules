@@ -400,9 +400,11 @@ download() { # NAME DIR [ARGUMENT...]: a repository of the copy into DIR, and a 
     fetch "$@"; rc=$?
     (( rc != 3 )) || return 3
     short_in "$2" || { echo "$n: what came could not be read back whole here: it counts as not restored"; return 1; }
-    { sed "s#^#$n/#" "$run/short" && sed -nE "s#^.*ERROR : (.*): Failed to copy: (failed to open source object: )?($unreadable).*\$#$n/\\1#p" "$run/said" &&
-        { [[ $n == .gone/* ]] || (( ${#from[@]} > 1 )) || configured "$2" || echo "$n/config"; }; } > "$run/unread" &&
-        find "$2" -type f -printf "$n/%P\n" > "$run/here" && awk 'FILENAME == ARGV[1] { no[$0]; next } !($0 in no)' "$run/unread" "$run/here" > "$run/whole" || return 1
+    # What the files here are counts, not what rclone said on the way: one that did not decrypt can come whole on its next try
+    { sed "s#^#$n/#" "$run/short" && { [[ $n == .gone/* ]] || (( ${#from[@]} > 1 )) || configured "$2" || echo "$n/config"; }; } > "$run/unread" &&
+        find "$2" -type f -printf "$n/%P\n" > "$run/here" && awk 'FILENAME == ARGV[1] { no[$0]; next } !($0 in no)' "$run/unread" "$run/here" > "$run/whole" &&
+        sed -nE "s#^.*ERROR : (.*): Failed to copy: (failed to open source object: )?($unreadable).*\$#$n/\\1#p" "$run/said" > "$run/failed" &&
+        awk 'FILENAME == ARGV[1] { whole[$0]; next } !($0 in whole)' "$run/whole" "$run/failed" >> "$run/unread" || return 1
     read_record || : > "$run/record"
     if (( rc != 0 )) || [[ ! -s $run/record ]]; then rclone lsf -R --files-only "kiwi:$n" > "$run/here" && sed "s#^#$n/#" "$run/here" > "$run/theirs" || return 1; fi
     # What the record has on its way; without one, what a half file there is of. (Of a repository in two folders neither has all)
@@ -484,7 +486,8 @@ case "${1:-}" in
              # a move into .gone that was cut off: what is in its two folders is one repository. First where it began, for each
              # file there is whole; of the other folder only what is missing, for one file of that can be cut short
              name=${2%/}; to=$(realpath -m -- "$3") || exit 1
-             [[ $name =~ ^([.]gone/[0-9]{4}-[0-9]{2}-[0-9]{2}/)?([^/]+)(/.+)?$ ]] && part=${BASH_REMATCH[3]} && repository_name "${BASH_REMATCH[2]}" ||
+             [[ $name =~ ^([.]gone/[0-9]{4}-[0-9]{2}-[0-9]{2}/)?([^/]+)(/.+)?$ ]] && part=${BASH_REMATCH[3]} && repository_name "${BASH_REMATCH[2]}" &&
+                 [[ $part/ != *//* && $part/ != */./* && $part/ != */../* ]] ||         # (each would be the whole repository, unchecked)
                  { echo "$2: not a name of a repository"; exit 2; }
              if [[ -n $part ]]; then
                  echo "$name: a part of a repository is fetched as it is there, without the check that all of it came"
