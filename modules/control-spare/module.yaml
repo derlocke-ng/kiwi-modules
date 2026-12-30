@@ -26,7 +26,7 @@ templates:
   ram: ../control/ram.service.j2
 
 derived:
-  # (without the VPN the local network is the page's own way in: a range named here would lock its login, backlog 728)
+  # (without the VPN the machine's own network, mesh_subnet then, is the page's way in: named here it would lock its login, backlog 728)
   lan_controllers: "{{ controller_lans | lans_beside('' if has_mesh or mesh_via else mesh_subnet) | join(' ') }}"
   docker: "{{ 'yes' if runtime == 'docker' else '' }}"
 

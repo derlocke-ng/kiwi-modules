@@ -18,7 +18,6 @@ import base64
 import ipaddress
 import hashlib
 import hmac
-import json
 import os
 import re
 import shlex
@@ -278,52 +277,9 @@ def _vpn_sums(rules):
     return {net: value.hexdigest() for net, value in sums.items()}
 
 
-def _vpn_pinned(groups):
-    """Of the groups start.sh knows, those that a start takes only with the checksum in groups.known."""
-    return {n: g for n, g in groups.items() if g.get("block") or n == "-none-" or ("of" in g and g.get("admin"))}
-
-
-def _vpn_about(groups, rules, *settings):
-    """What each address range of the pinned groups is set to, in one word for start.sh and groups.known: the groups at that range as
-    groups.rules reads them, the settings of the master, and `rules`, which are groups.rules with no other machine than this master
-    and the control node. So whatever changes a group's rules changes its word, and a new machine does not."""
-    sums = _vpn_sums(rules)
-    out = {}
-    for net in dict.fromkeys(g["subnet"] for g in _vpn_pinned(groups).values()):
-        here = [["of" in g, [str(r) for r in g.get("reach", ["all"]) or []], [bool(g.get(switch, given)) for switch, given in SWITCHES],
-                 [str(b) for b in g.get("block") or []], str(g.get("ping")), str(g.get("apart") or [])] for g in groups.values() if g["subnet"] == net]
-        out[net] = hashlib.sha256(json.dumps([here, [str(s) for s in settings], sums.get(net)]).encode()).hexdigest()[:16]
-    return out
-
-
-def _vpn_ways(group, ports, links, mesh, own):
-    """Those of these TCP ports that the admin group has on every machine, by its own words alone: none that a block could mean there. A
-    name in block is a machine, except for a linked network, this master itself (`own`) and the switches. For start.sh, which knows no machines."""
-    def meant(entry, port):
-        host, _, at = entry.partition(":")
-        if host in own or entry in links or entry in dict(SWITCHES):
-            return False
-        return at == str(port) if at else port in (80, 443) if entry == "apps" else not _ipv4(entry) or _network(entry).overlaps(_network(mesh))
-    if not {"all", "nodes"} & set(group.get("reach", ["all"]) or []):
-        return []
-    return [p for p in ports if not any(meant(str(b), p) for b in group.get("block") or [])]
-
-
-def _vpn_inside(net, ranges):
-    """The other groups' ranges inside this one. None: another group has all of this range too."""
-    if len([r for r in ranges if _network(net).subnet_of(_network(r))]) > 1:
-        return None
-    return [r for r in ranges if _network(r).subnet_of(_network(net)) and _network(r) != _network(net)]
-
-
 def _lans_beside(lans, own):
     """The controllers' networks without this machine's own, `own` (empty: it has the VPN, and all of them count)."""
     return [x for lan in lans for x in (link_ranges(lan, {}, exclude=own) if own and _ipv4(lan) else [lan])]
-
-
-def _with_sum(text):
-    """The text, and a last line with the checksum of all of it."""
-    return "%s# sum 0 %s" % (text, hashlib.sha256(text.encode()).hexdigest())
 
 
 def _vpn_group(group):
@@ -578,12 +534,7 @@ def _jinja():
     env.filters["link_ranges"] = link_ranges
     env.filters["vpn_names"] = _vpn_names
     env.filters["vpn_sums"] = _vpn_sums
-    env.filters["vpn_pinned"] = _vpn_pinned
-    env.filters["vpn_about"] = _vpn_about
-    env.filters["vpn_ways"] = _vpn_ways
-    env.filters["vpn_inside"] = _vpn_inside
     env.filters["lans_beside"] = _lans_beside
-    env.filters["with_sum"] = _with_sum
     env.filters["bad_block"] = _bad_block
     env.filters["vpn_device_error"] = _vpn_device_error
     env.filters["vpn_devices"] = vpn_devices

@@ -7,7 +7,7 @@
 # m is the master (203.0.113.1), c the control node, x a machine, adm an admin's device. One has the group guests alone (x's port 8000).
 # two is in the range of guests, and in staff (x whole, its port 22 blocked by another group: blocked wins). up is in that range too and in
 # devices, so an admin; down has an address of devices and is in guests only. new is in no group; old is from before, outside every group.
-# bl is in wary, admins with x's port 19132 blocked; up is in it too. off is in offline, admins without the Internet. Whatever happens, each asks all the time for what it may not have,
+# bl is in wary, admins with x's port 19132 blocked; up is in it too. Whatever happens, each asks all the time for what it may not have,
 # and what arrives is counted at x and c. old asks for the same and may: so the counting is known to work.
 set -u
 [ "$(id -u)" = 0 ] && [ -z "$(ip -o link show | grep -v -e ': lo:' -e '@NONE:')" ] || { sed -n '2,14p' "$0"; exit 2; }
@@ -24,8 +24,8 @@ W=$(mktemp -d /tmp/device-groups.XXXXXX); bad=0
 is() { if [ "$1" = "$2" ]; then echo "ok    $3: $1"; else echo "FAIL  $3: $1 (expected $2)"; bad=1; fi; }
 at() { local n=$1; shift; nsenter --net="/run/netns/$n" "$@"; }
 mkdir -p /run/netns; ip link set lo up; ip link add inet type bridge; ip link set inet up
-declare -A K P VPN=([c]=10.8.0.25 [x]=10.8.0.5 [adm]=10.8.3.7 [one]=10.8.1.8 [two]=10.8.1.9 [up]=10.8.1.10 [down]=10.8.3.9 [bl]=10.8.5.7 [off]=10.8.6.7 [new]=10.8.239.7 [old]=10.8.0.60)
-all="c x adm one two up down bl off new old"; i=1
+declare -A K P VPN=([c]=10.8.0.25 [x]=10.8.0.5 [adm]=10.8.3.7 [one]=10.8.1.8 [two]=10.8.1.9 [up]=10.8.1.10 [down]=10.8.3.9 [bl]=10.8.5.7 [new]=10.8.239.7 [old]=10.8.0.60)
+all="c x adm one two up down bl new old"; i=1
 for n in m $all; do
     ip netns add $n; at $n ip link set lo up; ip link add to-$n type veth peer name eth0 netns $n; ip link set to-$n master inet up
     at $n ip link set eth0 up; at $n ip addr add 203.0.113.$i/24 dev eth0; i=$((i + 1)); K[$n]=$(wg genkey); P[$n]=$(wg pubkey <<<"${K[$n]}")
@@ -55,7 +55,6 @@ master:
       careful: { subnet: 10.8.4.0/24, reach: [], peers: false, block: ["x:22"] }
       devices: { subnet: 10.8.3.0/24, reach: [all], admin: true }
       wary: { subnet: 10.8.5.0/24, reach: [all], admin: true, block: [$2] }
-      offline: { subnet: 10.8.6.0/24, reach: [all], admin: true, block: [internet] }
     no_group_subnet: 10.8.239.0/24
     member_of: { $1, up: [guests, devices, wary], down: [guests] }
     device_ips: { two: 10.8.1.9, up: 10.8.1.10, down: 10.8.3.9 }
@@ -99,8 +98,8 @@ has() {         # DEVICE: x's ports 8000, 9000 and 22, the control node, the nam
     echo "$(reach $1 10.8.0.5 8000) $(reach $1 10.8.0.5 9000) $(reach $1 10.8.0.5 22) $(reach $1 10.8.0.25 443) $(reach $1 10.8.0.1 53)"; }
 word() { in_m cat /run/kiwi-firewall 2>/dev/null | cut -d' ' -f 1,3-; }
 soon() { local s; for _ in $(seq 60); do s=$(word); [ "$s" = "$1" ] && break; sleep 0.2; done; is "$s" "$1" "$2"; }      # (a retry can be publishing its state just as we look)
-put_in() { local f; for f in groups.known groups.rules groups.spare groups.minimum ${2:-}; do cp "$W/$1/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; }
-passed() { awk -v old=${VPN[old]} -v adm=${VPN[adm]} '$1 != old && $1 != adm && ($3 == 19132 || $1 !~ /^10\.8\.(1\.10|5\.7|6\.7)$/ && ($3 == 22 || $3 == 443 || $3 == 9101)) {n += $4} END {print n + 0}' "$W/got-x" "$W/got-c"; }
+put_in() { local f; for f in groups.rules groups.spare groups.minimum ${2:-}; do cp "$W/$1/$f" "$C/$f.new"; mv "$C/$f.new" "$C/$f"; done; }
+passed() { awk -v old=${VPN[old]} -v adm=${VPN[adm]} '$1 != old && $1 != adm && ($3 == 19132 || $1 !~ /^10\.8\.(1\.10|5\.7)$/ && ($3 == 22 || $3 == 443 || $3 == 9101)) {n += $4} END {print n + 0}' "$W/got-x" "$W/got-c"; }
 seen() { awk -v ip="${VPN[$1]}" -v f=${3:-4} '$1 == ip && $3 == p {print $f}' p="$2" "$W/got-x" "$W/got-c"; }
 quiet() {       # WORDS COMMAND...: nothing arrives meanwhile that should not, from its first moment to its last
     local words=$1 a; shift; a=$(passed); "$@"; sleep 0.3; is $(($(passed) - a)) 0 "$words: packets that should not pass"; }
@@ -115,7 +114,7 @@ container() {   # a new one: nothing of the firewall or /run is left, and run.sh
     in_m bash /etc/wireguard/run.sh > "$W/run.log" 2>&1 & run=$!
     for _ in $(seq 100); do at m ip link show wg0 >/dev/null 2>&1 && break; sleep 0.1; done
     for n in $all; do at $n wg set wg0 peer "${P[m]}" remove; at $n wg set wg0 peer "${P[m]}" endpoint 203.0.113.1:51820 allowed-ips 10.8.0.0/16 persistent-keepalive 1; done
-    for _ in $(seq 60); do [ "$(at m wg show wg0 latest-handshakes 2>/dev/null | awk '$2 > 0' | wc -l)" -lt 11 ] || break; sleep 0.3; done; }
+    for _ in $(seq 60); do [ "$(at m wg show wg0 latest-handshakes 2>/dev/null | awk '$2 > 0' | wc -l)" -lt 10 ] || break; sleep 0.3; done; }
 others() {      # WORDS: those whom nothing below concerns
     is "$(has one)" "yes no no no yes" "$1: in guests alone"
     is "$(has adm)" "yes yes yes yes yes" "$1: an admin"
@@ -126,8 +125,7 @@ everybody() {   # WORDS TWO
     others "$1"
     is "$(has two)" "$2" "$1: in guests and more, x's port 22 blocked by one"
     is "$(has up)" "yes yes yes yes yes" "$1: in guests, devices and wary"
-    is "$(has bl)" "yes yes yes yes yes" "$1: an admin with a blocked port"
-    is "$(has off)" "yes yes yes yes yes" "$1: an admin without the Internet"; }
+    is "$(has bl)" "yes yes yes yes yes" "$1: an admin with a blocked port"; }
 stop() { kill $(jobs -p) 2>/dev/null; [ $bad = 0 ] && echo "PASSED" || { echo "FAILED"; tail -n 5 "$W"/*.log; }; exit $bad; }
 echo "== the container starts, three times"
 for _ in 1 2 3; do quiet "a first start" container; done
@@ -160,16 +158,7 @@ put_in good start.sh; for f in groups.rules groups.spare groups.minimum; do : > 
 quiet "a start without one" container; soon "open groups=all" "how it stands"
 is "$(has one) / $(has two) / $(has new)" "no no no no yes / no no no no yes / no no no no yes" "a guest, two, new"
 is "$(has adm) / $(has bl)" "no no yes yes yes / no no yes yes yes" "an admin, one with a block"; is "$(has up)" "no no yes yes yes" "in guests, devices and wary"; is "$(has down)" "no no no no yes" "an address of devices, in guests only"
-echo "== and no good checksums: an admin whose block is not port 22 keeps SSH and the control node"
-: > "$C/groups.known"; quiet "a start without them" container; soon "open groups=all" "how it stands"
-is "$(has adm) / $(has bl) / $(has off)" "no no yes yes yes / no no yes yes yes / no no yes yes yes" "an admin, one with a block, one without the Internet"
-echo "== good rules without the checksums: only what needs them is closed"
-for f in groups.rules groups.spare groups.minimum; do cp "$W/good/$f" "$C/$f"; done
-quiet "a start with them" container; soon "open groups=device.up,careful,wary,offline,-none-" "how it stands"; others "no checksums"
-is "$(has two) / $(has bl) / $(has off)" "yes yes no no yes / no no yes yes yes / no no yes yes yes" "two, an admin with a block, one without the Internet"
-steady "the checksums come" eval 'put_in good; sleep 7'; soon open "7 s later"; everybody "with the checksums" "yes yes no no yes"
 echo "== a good file again"
-for f in groups.rules groups.spare groups.minimum; do : > "$C/$f"; done; quiet "a start without one" container
 steady "a good file" eval 'put_in good; sleep 7'; soon open "7 s later"; everybody "at the end" "yes yes no no yes"
 echo "== closed with valid rules, before the next start"
 steady "closing" eval 'in_m bash /etc/wireguard/start.sh closed; sleep 1'
