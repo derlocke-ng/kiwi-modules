@@ -712,10 +712,10 @@ moved() { # the repositories that lost an index or a snapshot of the run's begin
 }
 lacking() { # into $run/lacks: what this store had when the run began and has still, and the place has not, or in another size. 1: not known
     local i out=() ps
-    : > "$run/left"                     # (the repositories that stay out of tonight's copy)
+    : > "$run/left" || return 1         # (the repositories that stay out of tonight's copy)
     for (( i = 0; i < ${#skip[@]}; i++ )); do
         [[ ${skip[i]} == --exclude ]] || continue
-        out+=(--exclude "${skip[i+1]}"); [[ ! ${skip[i+1]} =~ ^/([^/*]+)/[*][*]$ ]] || echo "${BASH_REMATCH[1]}" >> "$run/left"
+        out+=(--exclude "${skip[i+1]}"); [[ ! ${skip[i+1]} =~ ^/([^/*]+)/[*][*]$ ]] || printf '%s\n' "${BASH_REMATCH[1]}" >> "$run/left" || return 1
     done
     rclone lsf -R --files-only kiwi: --format sp --separator ' ' --exclude "/.gone/**" "${out[@]}" > "$run/there.raw" && sort "$run/there.raw" > "$run/there" &&
         find -H "$data" -mindepth 2 \( -path "$data/.*" -o -path "$data/*/locks" \) -prune -o -type f -printf '%s %P\n' > "$run/here.raw" &&
