@@ -12216,8 +12216,8 @@ class TestGroupRepairs(unittest.TestCase):
                 narrow = dict(self.PARTNER, mesh=dst + "/32", public_key="other")
                 for j, links in enumerate(({"there": p}, {"there": p, "other": narrow})):
                     rules = self.files("named%d%d" % (i, j), self.gate(groups=groups, federation=links))[0]["groups.rules"]
-                    for src in ("10.8.6.7", "10.8.7.7"):
-                        self.assertEqual(self.forwarded(rules, src, dst), not j)
+                    for src in ("10.8.6.7", "10.8.7.7"):       # (friends have everything, so every link)
+                        self.assertEqual(self.forwarded(rules, src, dst), not j or src == "10.8.7.7")
                         if net == "10.8.40.0/24":
                             self.assertFalse(self.forwarded(rules, src, dst, via="wg0"))
                         self.assertFalse(self.forwarded(rules, src, "10.8.33.7"))
@@ -12711,12 +12711,12 @@ PY
             if not line.startswith("-A KIWI_GROUPS_FWD ") or "ESTABLISHED" in line or "! --syn" in line or "-p icmp" in line:
                 continue
             r = re.fullmatch(r"-A KIWI_GROUPS_FWD(?: -s (?P<s>\S+))?(?: -o (?P<o>\S+))?(?: (?P<no>! )?-d (?P<d>\S+))?"
-                             r"(?: -m connmark (?P<nom>! )?--mark (?P<m>\d+))?(?: -p tcp --dport (?P<p>\d+))? -j (?P<j>ACCEPT|DROP)", line)
+                             r"(?: -m connmark (?P<nom>! )?--mark (?P<m>\d+))?(?: -p tcp --dport (?P<p>\d+))? -j (?P<j>ACCEPT|DROP|RETURN)", line)
             r = r.groupdict()
             within = lambda a, net: ipaddress.ip_address(a) in ipaddress.ip_network(net)          # noqa: E731
             if ((not r["s"] or within(src, r["s"])) and r["o"] in (None, via) and (not r["d"] or within(dst, r["d"]) != bool(r["no"]))
                     and (not r["m"] or (int(r["m"]) == mark) != bool(r["nom"])) and (not r["p"] or int(r["p"]) == port)):
-                return r["j"] == "ACCEPT"
+                return r["j"] != "DROP"
         return True         # (what no group's rule names goes on, as from every device)
 
     def test_a_linked_network_inside_a_translated_ones_range_is_reached(self):
@@ -12749,6 +12749,28 @@ PY
             self.assertEqual(self.forwarded(told, src, "10.8.0.77", mark["wide"]), wide, src)
             self.assertEqual(self.forwarded(told, src, "10.8.0.25", mark["narrow"]), narrow, src)        # (sh3's address here)
         self.assertFalse(self.forwarded(told, "10.8.9.9", "10.8.0.25", mark["wide"]))
+
+    def test_everything_has_the_linked_networks_also_without_the_internet(self):
+        """A group with all reached what a linked network shares only while its Internet switch was on. A block still wins."""
+        off = {"internet": False}
+        groups = {"on": {"subnet": "10.8.3.0/24", "reach": ["all"]}, "off": dict(off, subnet="10.8.4.0/24", reach=["all"]),
+                  "alone": dict(off, subnet="10.8.5.0/24", reach=["all"], peers=False), "shut": dict(off, subnet="10.8.6.0/24", reach=["all"], block=["there"]),
+                  "none": dict(off, subnet="10.8.7.0/24", reach=["all"], block=["all"]), "nodes": dict(off, subnet="10.8.9.0/24", reach=["nodes"]),
+                  "net": {"subnet": "10.8.10.0/24", "reach": []}, "no": dict(off, subnet="10.8.11.0/24", reach=["all"], block=["internet"])}
+        want = {"on": True, "off": True, "alone": True, "shut": False, "none": False, "nodes": False, "net": False, "no": True}
+        # a device in two groups: everything from the one, the Internet from the other
+        members, ips = {"both": ["off", "net"], "cut": ["off", "shut"]}, {"both": "10.8.12.2", "cut": "10.8.12.3"}
+        seen = {"mesh": "10.201.0.0/16", "domain": "x.home", "dns": "10.201.0.1", "link": "10.8.255.254"}
+        for name, link, dst, mark in (("plain", {}, "10.10.0.7", 0), ("ours", {"mesh": "10.8.0.0/16", "seen_as": seen}, "10.8.0.77", 301)):
+            told = self.files("links-" + name, self.gate(federation={"there": dict(self.PARTNER, **link)}, groups=groups, member_of=members,
+                                                         device_ips=ips))[0]["groups.rules"]
+            for group, may in want.items():
+                src = groups[group]["subnet"].replace(".0/24", ".9")
+                self.assertEqual(self.forwarded(told, src, dst, mark), may, (name, group))
+            self.assertTrue(self.forwarded(told, "10.8.12.2", dst, mark), name)
+            self.assertFalse(self.forwarded(told, "10.8.12.3", dst, mark), name)
+            for src in ("10.8.4.9", "10.8.5.9", "10.8.11.9"):          # the Internet stays off for them
+                self.assertFalse(self.forwarded(told, src, "1.1.1.1", via="eth0"), (name, src))
 
     def test_a_port_on_a_pages_name_is_that_port_of_its_machine(self):
         """What a person wrote with a port opens that port, by a page's name too (git.home:2222). Without a port a page is its web
