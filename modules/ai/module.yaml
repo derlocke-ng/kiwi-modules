@@ -111,7 +111,7 @@ logins:
     user: unsloth
     password: studio_password
     when: studio
-    note: "Set when Studio first started. If someone changed it on its page, the new one is not known here. Its API takes a key made on its page (Settings, API), not this password."
+    note: "Set when Studio first started. One changed on its page is not known here. Its API takes an API key made on its page, not this password."
   - label: Local AI (llama.cpp)
     password: api_key
     kind: program

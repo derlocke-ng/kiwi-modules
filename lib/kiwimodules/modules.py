@@ -1915,11 +1915,12 @@ class Renderer:
                                  if s["module"] == name and login.site in ("", s["site"])), "")
                     address = "https://%s%s" % (site, login.path) if site else ""
                 sso = bool(login.sso and ctx.get(login.sso))
-                out.append({"module": name, "label": login.label, "address": address, "sso": sso,
+                setting = next((k for k in login.password if ctx.get(k)), "")
+                out.append({"module": name, "label": login.label, "address": address, "sso": sso, "setting": setting,
                             "kind": "emergency" if sso and login.kind == "shared" else login.kind,
                             "used_by": self.render_text(login.used_by, ctx, what).strip(),
                             "user": self.render_text(login.user, ctx, what).strip(),
-                            "password": next((str(ctx[k]) for k in login.password if ctx.get(k)), ""),
+                            "password": str(ctx[setting]) if setting else "",
                             "note": self.render_text(login.note, ctx, what).strip()})
         return out
 

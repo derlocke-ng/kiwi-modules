@@ -61,7 +61,7 @@ logins:
     user: "{{ admin_email or 'admin@' ~ immich_host }}"
     password: admin_password
     sso: accounts_client        # while the network's accounts sign people in here, this one is for emergencies
-    note: "Made when Immich first started. An Immich from before December 2026 has the admin who opened it first, and a password changed inside Immich is not known here."
+    note: "This password was set when Immich first started. If someone changed it inside Immich, the new one is not known here."
 
 # how this part is named on the network: the setting that holds its name, and its own word.
 # By default it is immich.<machine>.<domain>; kiwi-server can name it immich.<domain> and keeps
