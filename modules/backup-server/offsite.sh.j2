@@ -906,7 +906,10 @@ on_the_way() {
     # (nothing new, and the one there is closed: it stays. Before this store's first whole night nobody knows that)
     if ! grep -qE '^(new|cut) ' "$run/sending" && [[ ! -e $kept && -e $dir/offsite-last ]]; then return 0; fi
     cp "$run/sending" "$kept.new" && sync "$kept.new" && mv -fT "$kept.new" "$kept" && sync "$dir" || return 1
-    write_record "$run/sending" || { (( $? != 8 )) || return 8; return 2; }
+    write_record "$run/sending" && return 0
+    (( $? != 8 )) || return 8
+    limits; (( $? != 8 )) || return 8           # (an SFTP server has no word for a full disk: its free space says it)
+    return 2
 }
 # All steps went through: the record there is closed, but for a repository that changed on the way (a prune) and goes on next night
 sent() { # 0; 8: the place is full; 1

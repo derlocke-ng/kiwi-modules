@@ -1452,6 +1452,18 @@ elif cmd == "lsf":'''))
                 os.remove(self.fake + "/" + how)
                 self.assertEqual(self.at_place(*late.values()), [])
                 self.comes_back(whole)                  # by the record of the night before, for nothing went there after it
+        with self.subTest("the place is full, and has no word for it: what is past its days goes all the same"):
+            self.two_nights("data/01")
+            os.makedirs(self.there + "/.gone/2020-01-01")
+            self.window("1G")
+            self.fake_file("about", '{"total": 2000000000, "used": 1999000000, "free": 1000000}')
+            self.fake_file("no-copyto", "")
+            self.assertEqual(self.copy(), 8, self.said)
+            self.assertIn("the other place is full", self.said)
+            self.assertEqual(os.listdir(self.there + "/.gone"), ["sending"])
+            for n in ("about", "no-copyto"):
+                os.remove(self.fake + "/" + n)
+            self.window()
         with self.subTest("a place that lets nobody delete keeps them all"):
             new, whole = self.two_nights("data/01")
             self.fake_file("no-delete", "")
