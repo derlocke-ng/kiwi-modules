@@ -2,7 +2,7 @@
 # Drill: a night of the offsite copy that is cut off in the middle of a pack, with the real rclone against its own SFTP and WebDAV
 # servers, with and without encrypted names. As root on a lab machine that has the images and no internet need.
 #   tests/live/offsite-half.sh [WORKDIR] [OLD-SCRIPT.j2]   (from the checkout; podman, python3 with PyYAML and Jinja2, ssh-keyscan; 1 GB free)
-# Checked for each place: a cut in the first night, and the loss after it: nothing to bring back, and a new store goes on; a pack that came
+# Checked for each place: a night before the first backup; a cut in the first night, and the loss after it: nothing to bring back, and a new store goes on; a pack that came
 # during a night waits for the next, which is cut off in the middle of it; what the cut left there; the whole repository comes back by hand (restore) and by itself (first); a young half
 # file stays, one a day old goes after a night that ended well, and nothing else does. OLD-SCRIPT: what that one does instead, only said.
 # To WebDAV rclone writes under the real name at once: what is cut off there stays out by the record of that night, at the edge of one of
@@ -67,6 +67,7 @@ for kind in sftp webdav; do for names in standard plain; do
     for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/22026) 2>/dev/null && break; sleep 0.3; done
     url=http://127.0.0.1:22026/store; [[ $kind != sftp ]] || url=sftp://127.0.0.1:22026/store
     python3 "$D/render.py" "$src" "$D/d" "$url" $names -; [[ -f $D/d/kiwi/backup-offsite.sh ]] || { echo "does not render"; exit 1; }
+    mkdir -p "${R%/*}"; night; r=$?; [[ $r == 0 && ! -e $D/d/kn-backup-server/offsite-state && -z $(ls -A "$D/place/store") ]]; ok $? "the first night of a new server without a backup (exit $r: $(tail -n 1 "$D/said"))"
     mkdir -p "$R"; head -c 155 /dev/urandom > "$R/config"; put keys 400 >/dev/null; for i in 1 2 3 4; do put data/0$i 300000; put snapshots 300; done >/dev/null; put index 3000 >/dev/null
     first=$(put data/08 30000000); : > "$D/first"; repo=; cut_night; x=$(there | wc -l); [[ $x -gt 0 ]]; ok $? "the first night is cut off in the middle of a pack; $x files are there"
     rm -f "$first"; mv "$R" "$D/lost"; forget_all; night first; r=$?; [[ $r == 0 && ! -e $R ]] && grep -aq 'no backup of it had been completed' "$D/said"; ok $? "lost after it: nothing to bring back (exit $r: $(grep -a '^a.home' "$D/said" | tail -n 1))"

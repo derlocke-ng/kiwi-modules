@@ -858,6 +858,14 @@ whole_list() { # The snapshots first, then the indexes, then the rest: a backup 
         sort "$1.raw" > "$1" && rm -f "$1.raw"
 }
 whole_list "$run/all" || { echo "this store could not be listed whole (its disk?): nothing goes there tonight"; exit 1; }
+# The first night of a new server, before its first backup, is no failure. Only when no night was here before and nothing of a copy is there, also
+# nothing that this key does not open: a store that is empty although it had backups, or such a place, is a loss that somebody has to hear of
+if [[ ! -s $run/all && ! -e $dir/offsite-last && ! -e $dir/offsite-listed && $network != missing ]] && n=$(rclone lsf kiwi:) && [[ -z $n ]] &&
+        n=$(rclone lsf "$base") && ! grep -qvE '^(network/|[.].*)$' <<< "${n:-.}"; then
+    result=skip
+    echo "no backup is here yet: nothing to copy"
+    exit 0
+fi
 grep -E '^[^/]+/(index|snapshots)/' "$run/all" > "$run/listed"; (( $? <= 1 )) || exit 1
 changed=()
 moved() { # the repositories that lost an index or a snapshot of the run's beginning: kept out of what comes

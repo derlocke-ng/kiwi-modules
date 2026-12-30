@@ -1670,6 +1670,62 @@ elif cmd == "lsf":'''))
     def of_the_first_night(self, new, what):
         return next(n for n in self.tree(self.data) if "sh3.home/%s/" % what in n and n not in new.values() and len(n) > 70)
 
+    def a_network_backup(self):
+        with open(os.path.join(self.nets, "20261230T010000Z.age"), "w") as f:
+            f.write(AGE + "a network backup")
+
+    def test_the_first_night_before_the_first_backup_is_no_failure(self):
+        """A new server's timer comes before its first backup: that night ended as failed (a lab, 30 Dec 2026)."""
+        self.a_network_backup()
+        for night in range(2):
+            self.assertEqual(self.copy(), 0, self.said)
+            self.assertIn("no backup is here yet: nothing to copy", self.said)
+            self.assertFalse([n for n in os.listdir(self.dir) if n in ("offsite-state", "offsite-last", "offsite-listed", "offsite-sending")])
+            self.assertEqual(os.listdir(self.there), ["network"])           # (the network's own backup goes there all the same)
+        self.store("sh3.home", ["a"])
+        self.assertEqual((self.copy(), self.state()["result"], self.good()), (0, "done", True), self.said)
+
+    def test_an_empty_store_is_a_failure_when_anything_was_there(self):
+        def fails(result="failed"):
+            self.assertEqual(self.copy(), 1, self.said)
+            self.assertNotIn("no backup is here yet", self.said)
+            self.assertEqual((self.state()["result"], self.state()["complete"]), (result, ""), self.said)
+            self.lost()
+            shutil.rmtree(self.there)
+            os.makedirs(self.there)
+        with self.subTest("the store could not be listed whole"):
+            self.command("find", '[[ " $* " != *"/snapshots/"* ]] || exit 1\nexec /usr/bin/find "$@"')
+            fails()
+            os.remove(self.fake + "/find")
+        with self.subTest("it holds a file"):
+            self.store("sh3.home", ["a"])
+            self.assertEqual(self.copy(), 0, self.said)
+            self.assertNotIn("no backup is here yet", self.said)
+            self.lost()
+            shutil.rmtree(self.there)
+            os.makedirs(self.there)
+        for there in (".gone/2026-12-01/sh3.home/config", ".gone/sending/00000001", "m1.home/config"):
+            with self.subTest("at the other place: " + there):
+                self.left_unfinished(there)
+                fails()
+        for how, broken in (("what is there cannot be listed", 'words[0] == "kiwi:" and "--dirs-only" not in a and "-R" not in a: sys.exit(1)'),
+                            ("nor what is there under names", 'words[0] == "dav:kiwi" and "-R" not in a: sys.exit(1)'),
+                            ("another key wrote what is there", 'words[0] == "dav:kiwi" and "-R" not in a: print("8h2kd0a1/")')):
+            with self.subTest(how):
+                self.fake_file("rt", RCLONE.replace('elif cmd == "lsf":', 'elif cmd == "lsf" and %s\nelif cmd == "lsf":' % broken))
+                fails()
+                self.fake_file("rt", RCLONE)
+        for mark in ("offsite-last", "offsite-listed"):
+            with self.subTest("a night was here before: " + mark):
+                with open(os.path.join(self.dir, mark), "w") as f:
+                    f.write("# checked\n")
+                fails()
+        with self.subTest("the newest network backup did not get there"):
+            self.a_network_backup()
+            self.fake_file("no-copyto", "")
+            fails()
+            os.remove(self.fake + "/no-copyto")
+
     def test_what_goes_there_again_has_to_come(self):
         """On SFTP a file has another name until it is whole. One that was damaged there is in .gone by then, and nothing has its name: with
         the store lost in that moment every restore had come back without it, and none said so (a review, 30 Dec 2026)."""

@@ -21,6 +21,8 @@
   night still said that all was done.
 - **A loss after a first copy that was cut off:** no backup had been completed at the other place yet. The new store says so, puts what
   is there aside into `.gone` for 30 days, and does not take packs without a backup for its repository.
+- **The first night of a new backup server that has no backup yet** no longer counts as a failed copy. A store that is empty although a copy ran
+  before, or although something lies at the other place, still does.
 - **A night sends what the store held when it began.** A backup made meanwhile goes the next night.
 - **What a night sends is on the store's list before it goes.** After a power cut in the middle of a copy, files that had gone there were
   in no list, and when this store lost them later the next copy said "up to date". Now it counts as failed and says so.
