@@ -19,7 +19,8 @@ class TestModuleDocs(unittest.TestCase):
         cls.ms = modules.discover()
         cls.renderer = modules.Renderer(cls.ms)
         with open(os.path.join(ROOT, "docs", "modules.md")) as f:
-            table = f.read().split("## Modules\n", 1)[1].split("\n###", 1)[0]
+            cls.guide = f.read()
+        table = cls.guide.split("## Modules\n", 1)[1].split("\n###", 1)[0]
         cls.rows = {name: (set(roles.split(", ")), description)
                     for name, roles, description in re.findall(r"^\| `([\w-]+)` \| (.*?) \| (.*?) \|$", table, re.M)}
 
@@ -37,6 +38,14 @@ class TestModuleDocs(unittest.TestCase):
         self.assertEqual(set(self.rows), set(self.ms.names()))
         for name, (roles, _) in self.rows.items():
             self.assertEqual(roles, set(self.ms.get(name).node_types), name)
+
+    def test_nextcloud_sharing_address_uses_the_account_id(self):
+        section = self.guide.split("## Nextcloud and the accounts\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("Federated Cloud ID", section)
+        self.assertIn("Personal settings", section)
+        self.assertIn("Sharing", section)
+        self.assertRegex(section, r"`[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}@cloud\.example\.org`")
+        self.assertNotIn("name@cloud", section.lower())
 
     def test_onion_connection(self):
         def onion(settings, home=False, client=False):

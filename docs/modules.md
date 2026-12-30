@@ -262,18 +262,20 @@ the stack and writes only those that differ. Known gaps:
 
 ## Nextcloud and the accounts
 
-With the `accounts` app, Nextcloud knows a person by the id of their account, not by its name.
-The id never changes. After a rename the files, shares and sync clients stay as they are, and
-a new account with an old name starts empty. People see display names. The id shows in these
-places:
+With the `accounts` app, Nextcloud uses the account's permanent 36-character ID (UUID)
+as its user name. People see display names, and the list of users shows the ID as the
+account name. After a rename the files, shares and sync clients stay as they are.
+A new account with an old name starts empty.
 
-- in the list of users, as the account name;
-- in the address and the user name for WebDAV by hand:
-  `https://cloud.<hostname>/remote.php/dav/files/<id>/`. Nextcloud takes no other user name
-  there. Everyone finds their address in Files, under *Files settings*, *WebDAV*.
-  The password is an app password, made in *Personal settings*, *Security*.
+To let someone on another Nextcloud share files with you, open *Personal settings*,
+choose *Sharing* and copy your **Federated Cloud ID**. Give them the whole address,
+for example `c8a9b915-3c45-4fd0-b512-99da30dcb23b@cloud.example.org`. The part
+before `@` is your account ID. Your sign-in name will not work there.
 
-The Nextcloud apps for desktops and phones sign in on the web page and need no id.
+When you set up WebDAV by hand, use the ID as the user name and in the address
+`https://cloud.<hostname>/remote.php/dav/files/<id>/`. Copy the address from *Files*,
+under *Files settings*, *WebDAV*. Make an app password in *Personal settings*, *Security*.
+The Nextcloud apps for desktops and phones sign in on the web page and need no ID.
 
 ## When a person leaves
 
