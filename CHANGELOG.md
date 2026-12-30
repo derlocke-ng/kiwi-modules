@@ -28,6 +28,20 @@
   in no list, and when this store lost them later the next copy said "up to date". Now it counts as failed and says so.
 - A copy that an earlier version made has no record yet: until the next night a file cut off under its real name stops a restore, as before.
 
+- **Accounts (accounts 1.10.6, accounts-public 1.0.7):** a removed app's or machine's sign-in client is deleted at the accounts too.
+  `accounts.sh login NAME` says whether a second factor is required and there, and `factors` also who still has a password alone
+  (kiwi-server 2.452.0 asks for it at the next login).
+- **VPN groups: "everything" includes what linked networks share,** with and without the Internet, also inside the network's own range.
+  What a group blocks stays blocked.
+- **A second master with Docker** starts its Pi-hole at the first try: Docker's own resolver is no longer turned to the DNS that waits for it.
+- **Every login says whose it is:** a person's own, the admins' shared one or a program's (`kind`, `used_by`, `sso` of the `logins` in
+  module.yaml). Where people sign in with the network's accounts, a shared login is marked as the one for emergencies.
+- **Paperless:** the network's admins are superusers with their own accounts, looked at with every login. Someone who was made a superuser
+  inside Paperless and is no admin of the network is a normal user after the next login with single sign-on.
+- **XMPP:** nobody can register the name of an admin.
+- **Two masters (vpn-server 1.22.1):** a lone keepalive no longer counts as a device in use, so the two agree sooner where a quiet phone is.
+- **Forgejo runs as the owner of its data folder** (git 1.4.0). A folder that belongs to another number than 1000 works without a setting.
+
 ## 0.250.0 — Linked networks change without a VPN restart
 
 - **Linked networks: a change of what they may reach no longer restarts the VPN (vpn-server 1.22.0).** The master takes the new
