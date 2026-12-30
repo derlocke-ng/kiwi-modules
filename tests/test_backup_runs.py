@@ -53,9 +53,11 @@ def state(name, new=None):
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 if me == "systemctl":
     verb, units = a[0], [x for x in a[1:] if not x.startswith("-")]
-    if verb == "show" and "LoadState" in a:
+    if verb == "list-unit-files":
         if fails("no-state"): sys.exit("Failed to connect to bus")
-        print("masked" if os.path.exists(F + "/masked-" + units[-1][:-8]) else "not-found"); sys.exit(0)
+        for f in sorted(os.listdir(F)):
+            if f.startswith("masked-"): print(f[7:] + ".service masked-runtime disabled")
+        sys.exit(0)
     if verb == "show": print(fails("where", units[-1]).partition(" ")[2].partition(" ")[2]); sys.exit(0)
     if verb == "is-active":
         s = state(units[0][:-8]); print("active" if s != "stopped" else "inactive"); sys.exit(s == "stopped")
@@ -191,6 +193,11 @@ if cmd == "ls":
         if fails("late-old-dump"):
             new = path[len("/source"):] + "/new.sql"
             open(new, "w").write("new copy"); os.utime(new, (when, when))
+        if fails("late-left"):
+            import glob
+            new = glob.glob(os.path.dirname(path[len("/source"):]) + "/.deleting.gone.*")[0] + "/new.sql"
+            open(new, "w").write("new copy"); os.utime(new, (when, when))
+        if fails("late-apply"): os.utime(os.path.dirname(os.path.dirname(os.path.dirname(path[len("/source"):]))) + "/backup.sh", (1, 1))
         sys.exit(1 if fails("failed-tree") else 0)
     s = next(s for s in snaps if s["short_id"] == r[1]); print(r[2])
     print("\n".join(f for f in s["files"] if f.startswith(r[2] + "/"))); sys.exit(0)
@@ -321,7 +328,7 @@ class BackupRuns(unittest.TestCase):
             f.write("".join(x + "\n" for x in lines))
         p = os.path.join(self.fake, "bin", "mountpoint")
         with open(p, "w") as f:
-            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]]\n" % " ".join(mounted))
+            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]] || exit 32\n" % " ".join(mounted))
         os.chmod(p, 0o755)
 
     def service(self):
@@ -608,10 +615,7 @@ class BackupRuns(unittest.TestCase):
                 p.touch()
             else:
                 p.mkdir()
-        masks = {"paused": "kn-paused", "cloud": "nextcloud-aio-database", "firefox-sync": "kn-ffsync-db", "dns": "kn-pihole"}
-        for unit in masks.values():
-            Path(self.fake, "masked-" + unit).touch()
-        kept = {app: self.old_dump(app) for app in [*marks, *masks, "vault", "young", "future"]}
+        kept = {app: self.old_dump(app) for app in [*marks, "vault", "young", "future"]}
         for app, stamp in (("young", self.old + 86400), ("future", int(time.time()) + 86400)):
             newer = kept[app] / "sub" / ".new"
             newer.parent.mkdir()
@@ -627,6 +631,56 @@ class BackupRuns(unittest.TestCase):
         self.assertFalse(gone.exists())
         for app in ("held", "importing", "incoming", "moving"):
             self.assertTrue((self.base / marks[app]).exists())
+
+    def test_removed_dumps_stay_while_a_unit_of_the_stack_is_masked(self):
+        """What is gone names no units any more: one that is still held down may be the app's own, whatever it is called."""
+        self.dump_machine()
+        folder = self.old_dump("btcpay")
+        for unit in ("kn-btcpay-nbxplorer", "nextcloud-aio-database"):
+            mask = Path(self.fake, "masked-" + unit)
+            mask.touch()
+            self.assertEqual(self.run_it("backup"), 0, self.said)
+            self.assertTrue(folder.exists(), unit)
+            mask.unlink()
+        Path(self.fake, "masked-bluetooth").touch()         # (not the stack's)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
+
+    def test_removed_dumps_stay_when_an_apply_came_or_a_mount_is_not_known(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        self.wrong("late-apply")                # (another script: its list of apps may have this one)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        self.wrong()
+        mount = Path(self.fake, "bin", "mountpoint")
+        before = mount.read_text() if mount.exists() else None
+        mount.write_text("#!/bin/sh\nexit 1\n")            # (it could not look: 32 is "no mount")
+        mount.chmod(0o755)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        mount.unlink() if before is None else mount.write_text(before)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
+
+    def test_removed_dumps_an_interrupted_deletion_asks_everything_again(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        left = folder.parent / (".deleting.gone.%s.%d" % (time.strftime("%F", time.gmtime(self.old)), folder.stat().st_ino))
+        folder.rename(left)
+        held = self.base / "holds/gone"
+        held.mkdir(parents=True)                # the app came back meanwhile, and is held
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((left / "dump.sql").read_text(), "last copy")
+        held.rmdir()
+        self.wrong("late-left")                 # a file that no server has comes to it while one is asked
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((left / "new.sql").read_text(), "new copy")
+        self.assertTrue((left / "dump.sql").exists())
+        (left / "new.sql").unlink()
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(left.exists(), self.said)
 
     def test_removed_dumps_need_a_file_in_a_completed_backup_of_this_machine(self):
         self.dump_machine()

@@ -49,8 +49,23 @@ class VpnReturn(unittest.TestCase):
     def test_docker_has_no_rule(self):
         """docker-proxy takes packets on the machine itself: a rule there cut every peer off (lab, 30 Dec 2026, "iptables": false)."""
         unit = self.unit(runtime="docker")
-        self.assertNotIn("nft ", unit)
+        self.assertEqual(re.findall(r"nft [^;]*", unit), ["nft delete table inet kiwi_vpn_server 2>/dev/null"])      # (Podman's, after a change)
         self.assertIn("nf_conntrack_udp_timeout=3'", unit)
+
+    def test_docker_takes_away_what_podman_left(self):
+        """The rule stays while the stack is stopped, so also over a change of the runtime without a restart."""
+        start = re.search(r"^ExecStart=/bin/sh -c '(.*)'$", self.unit(runtime="docker"), re.M).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            for name, does in (("nft", 'echo "nft $*"; exit 1'), ("modprobe", "exit 0"), ("sysctl", 'echo "sysctl $*"')):
+                with open(os.path.join(d, name), "w") as fh:
+                    fh.write("#!/bin/sh\n%s\n" % does)
+                os.chmod(fh.name, 0o755)
+            for gone in (False, True):          # (no nft at all is no failure either)
+                if gone:
+                    os.unlink(os.path.join(d, "nft"))
+                got = subprocess.run(["/bin/sh", "-c", start.replace("PATH=/usr/sbin:/sbin:$PATH", "PATH=" + d)], capture_output=True, text=True, timeout=20)
+                self.assertEqual((got.returncode, got.stderr), (0, ""))
+                self.assertEqual(got.stdout.splitlines(), ([] if gone else ["nft delete table inet kiwi_vpn_server"]) + ["sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3"])
 
     def test_nothing_fails_without_nft_or_when_it_says_no(self):
         self.assertEqual(self.rule(nft=None), "")

@@ -10,7 +10,8 @@ Before={{ container_prefix }}-vpn-server.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; modprobe nf_conntrack 2>/dev/null; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3'
+# (the table: Podman's unit of this name made it, on a machine that changed to Docker without a restart)
+ExecStart=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; nft delete table inet kiwi_vpn_server 2>/dev/null; modprobe nf_conntrack 2>/dev/null; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=3'
 ExecStop=/bin/sh -c 'PATH=/usr/sbin:/sbin:$PATH; sysctl -qw net.netfilter.nf_conntrack_udp_timeout=30 || true'
 
 [Install]
