@@ -7,6 +7,8 @@
 # file stays, one a day old goes after a night that ended well, and nothing else does. OLD-SCRIPT: what that one does instead, only said.
 # To WebDAV rclone writes under the real name at once: what is cut off there stays out by the record of that night, at the edge of one of
 # rclone's blocks (it is decrypted then, and short) and in the middle of one; and a pack of the first night that is cut short stops both.
+# Then a pack that was whole there is damaged, and its sending again is cut off: no restore comes back without it, and each names it.
+# Last, backups that are written while the store is listed: of each one the place has the index only with its pack, the snapshot only with both.
 set -u
 src=$PWD; W=${1:-/var/tmp}; old=${2:-}; D=$(mktemp -d "$W/half-XXXXXX"); n=kiwi-half-$$; bad=0; img=docker.io/rclone/rclone:1.76.1
 end() { podman rm -f -i -t 0 $n >/dev/null 2>&1; rm -rf "$D"; }
@@ -27,6 +29,26 @@ for rel, (text, mode) in b.files.items():
         if names == "plain": text = text.replace("FILENAME_ENCRYPTION=standard", "FILENAME_ENCRYPTION=off").replace("DIRECTORY_NAME_ENCRYPTION=true", "DIRECTORY_NAME_ENCRYPTION=false")
         p = os.path.join(d, rel); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").write(re.sub(r"^nets=.*$", "nets=/nowhere", text, flags=re.M)); os.chmod(p, mode)
 P
+cat > "$D/writer.py" <<'P'
+import glob, hashlib, os, sys
+top, log = sys.argv[1:3]
+def put(what, body):
+    name = hashlib.sha256(body).hexdigest()
+    name = "%s/%s" % (what if what != "data" else "data/" + name[:2], name)
+    os.makedirs(os.path.dirname(top + "/" + name), exist_ok=True)
+    with open(top + "/" + name, "wb") as f: f.write(body)
+    return name
+if log == "fill":
+    for i in range(1024): put("data", os.urandom(300))
+    sys.exit()
+runs = []
+while not runs: runs = glob.glob("/run/kiwi-offsite.*")
+lists = runs[0] + "/all.raw"        # (the list of a night, as it is made)
+while not os.path.exists(lists): pass
+n = 0
+while os.path.exists(lists) and n < 3000:
+    n += 1; open(log, "a").write(" ".join(put(what, os.urandom(200)) for what in ("data", "index", "snapshots")) + "\n")
+P
 put() { head -c "$2" /dev/urandom > "$D/new"; local s; s=$(sha256sum < "$D/new" | cut -d' ' -f1); mkdir -p "$R/$1"; mv "$D/new" "$R/$1/$s"; echo "$R/$1/$s"; }     # FOLDER BYTES
 night() { bash "$D/d/kiwi/backup-offsite.sh" "$@" > "$D/said" 2>&1; }
 forget_all() { rm -f "$D"/d/kn-backup-server/{offsite-{first,last,listed,pending,state,sending,cut,shrunk,away},offsite-pruned.*,.pruning.*}; }        # (a new machine)
@@ -34,7 +56,7 @@ coming() { # BYTES: until that much of a file that was not there is there
     local x; for _ in $(seq 600); do x=$(comm -13 "$D/first" <(there) | while read -r f; do [[ $(stat -c %s "$D/place/$f" 2>/dev/null || echo 0) -gt $1 ]] && echo "$f" && break; done); [[ -z $x ]] || return 0; sleep 0.2; done; }
 cut_night() { # a night, killed when more than 3 MB of a file that was not there are there
     local p; night & p=$!; coming 3000000
-    kill -9 $p; podman ps --format '{{.ID}} {{.Names}}' --filter ancestor=$img | grep -v " $n\$" | cut -d' ' -f1 | xargs -r podman kill -s KILL >/dev/null; wait $p 2>/dev/null; sleep 2; }
+    kill -9 $p; podman ps --format '{{.ID}} {{.Names}}' --filter ancestor=$img | grep -v " $n\$" | cut -d' ' -f1 | xargs -r podman kill -s KILL >/dev/null; wait $p 2>/dev/null; sleep 2; rm -rf /run/kiwi-offsite.*; }
 there() { (cd "$D/place" && if [[ -n $repo ]]; then find "store/$repo" -type f; else find store -type f -size +1k ! -name '*.age*'; fi | sort); }    # (without .gone, where the record of the night is)
 all_of() { [[ $(sums "$1") == "$(cat "$D/here")" ]]; }          # the first night's files as they were, and nothing else
 sums() { (cd "$1" && find . -type f | xargs sha256sum | sort); }
@@ -78,5 +100,17 @@ for kind in sftp webdav; do for names in standard plain; do
     fi
     night; ok $? "a day later ($(tail -n 1 "$D/said"))"
     y=$(comm -3 "$D/first" <(there)); [[ -z $y ]]; ok $? "the half file is gone, and nothing else (${y:-as before the cut})"
+    y=$(there | while read -r f; do stat -c "%s $f" "$D/place/$f"; done | sort -n | tail -n 1); y=${y#* }; there | grep -vxF "$y" > "$D/first"; truncate -s 1000 "$D/place/$y"
+    cut_night; x=$(stat -c %s "$D/place/$y" 2>/dev/null); [[ ${x:-0} -lt 9000000 ]]; ok $? "the largest pack was damaged there, and its sending again is cut off: ${x:-nothing} of it under its name"
+    night restore a.home "$D/back"; r=$?; [[ $r != 0 ]] && grep -aq '^  data/09/' "$D/said"; ok $? "restore by hand names it (exit $r: $(tail -n 1 "$D/said" | cut -c1-60))"; rm -rf "$D/back"
+    cp -a "$D/d/kn-backup-server" "$D/kept"; rm -rf "$R"; forget_all; night first; r=$?; [[ $r != 0 && ! -e $R ]] && grep -aq '^  data/09/' "$D/said"; ok $? "lost now, the new store does not come back without it, and names it (exit $r)"
+    rm -rf "$D/d/kn-backup-server"; mv "$D/kept" "$D/d/kn-backup-server"; night; ok $? "the store is here: the next night sends it ($(tail -n 1 "$D/said"))"
+    night restore a.home "$D/back"; r=$?; [[ $r == 0 ]] && all_of "$D/back"; ok $? "and restore by hand brings all of it (exit $r)"; rm -rf "$D/back"
+    python3 "$D/writer.py" "$R" fill; night; ok $? "1024 small packs more ($(tail -n 1 "$D/said"))"
+    for x in 1 2 3; do
+        rm -f "$D/log"; python3 "$D/writer.py" "$R" "$D/log" & p=$!; night; r=$?; kill $p 2>/dev/null; wait $p; night restore a.home "$D/back"
+        got=$(while read -r a b c; do for f in $a $b $c; do [[ -e $D/back/$f ]] && printf 1 || printf 0; done; echo; done < "$D/log" | sort | uniq -c | awk '{ print $2 " " $1 }' | paste -sd ' ')
+        [[ $r == 0 && -n $got && ! " $got" =~ \ (001|010|011|101)\  ]]; ok $? "$(wc -l < "$D/log") backups while it was listed (exit $r); pack, index, snapshot there: $got"; rm -rf "$D/back"
+    done
 done; done
 exit $bad
