@@ -2,13 +2,16 @@
 
 ## Unreleased
 
-- **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** rclone keeps a file it has
-  not sent whole under a temporary name (`NAME.5fa13189.partial`). When the line or the power went in the middle of a file, that half
-  file stayed at the other place. A restore of that machine's backups fetched it too, could not decrypt it and ended with an error, although every
-  backup was back. A backup server that was lost then did not get its backups back by itself. This concerns SFTP; to WebDAV rclone
-  writes under the real name.
-- Half files are left out of every restore and every comparison now. One that is older than a day is deleted at the end of a night's
-  copy that went well.
+- **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** When the line or the power
+  went in the middle of a file, its first half stayed at the other place. A restore of that machine's backups could not decrypt it and
+  ended with an error, although every backup was there. A backup server that was lost then did not get its backups back by itself.
+- **SFTP:** rclone keeps an unfinished file under a temporary name (`NAME.5fa13189.partial`). These files are left out of every restore
+  and every comparison now. One that is older than a day is deleted at the end of a night's copy that went well.
+- **WebDAV:** rclone writes under the real name at once. The copy now writes down at the other place, before its first file, what it is
+  about to send. A restore leaves out an unreadable file only when that record shows that no backup needs it, and names it.
+- **A restore checks every file against its name**, the SHA-256 of what it holds. A damaged file that a backup may need stops the
+  automatic return, and the message names the file. `backup-offsite.sh restore NAME DIR` still fetches all the others.
+- The first restore from a copy made by an earlier version works as before: a file cut off under its real name stops it.
 
 ## 0.250.0 — Linked networks change without a VPN restart
 

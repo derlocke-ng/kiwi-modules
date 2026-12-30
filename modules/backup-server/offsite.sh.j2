@@ -328,6 +328,51 @@ came() { # NAME
         sort -u "$run/came" > "$new" && sync "$new" && mv -fT "$new" "$list" && sync "$dir" ||
         { rm -f "$new"; echo "$1: the list of what came back could not be kept"; return 1; }
 }
+# A server where rclone has no temporary name (WebDAV: it writes under the real name at once) keeps the start of a file whose sending was cut
+# off, and a restore of it failed for good. Which of these files no backup needs is known by the order of a night: the data, then
+# the indexes, then the snapshots, each only when all before it is there. So before the first file goes, this record goes there: the
+# indexes and snapshots that are there (there NAME), and what goes for the first time (new NAME). A new pack may stay out as long as no index
+# came after the record, for an index there names only packs that were whole; a new index, as long as no snapshot came; a new snapshot always.
+# Without such a record (a copy by an earlier version), or for any other file, nothing comes back by itself: with a pack missing that an
+# index names restic takes its data for saved, and new backups would lack it without a word
+record=kiwi:.gone/sending
+may_stay_out() { # RECORD PLACE FILES: those of FILES; PLACE: all that is there now
+    awk 'FILENAME == ARGV[1] { if ($1 == "new") new[$2]; else if ($1 == "there") there[$2]; next }
+        { split($0, p, "/") }
+        FILENAME == ARGV[2] { if (!($0 in there)) came[p[1] "/" p[2]]; next }
+        $0 in new && (p[2] == "snapshots" || p[2] == "index" && !((p[1] "/snapshots") in came) || p[2] == "data" && !((p[1] "/index") in came))' "$@"
+}
+few() { head -n 5 "$1" | paste -sd ' '; (( $(wc -l < "$1") <= 5 )) || echo "and $(( $(wc -l < "$1") - 5 )) more"; }       # FILE: its lines, to be read
+download() { # NAME DIR [ARGUMENT...]: the copy's NAME into DIR
+    local n=$1 rc f
+    : > "$run/out" || return 1                  # what stayed out
+    { "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$2:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$n" /back --transfers 4 \
+        "${no_unfinished[@]}" "${@:3}" "${ca[@]}" 2>&1 1>&3 3>&- | tee "$run/said" >&2 3>&-; rc=${PIPESTATUS[0]}; } 3>&1
+    (( rc != 3 )) || return 3
+    # restic names a file by the SHA-256 of what it holds: one cut off at the edge of rclone's blocks is decrypted, and short
+    # (20 names at a time: sha256sum writes them in one piece, and four of them do not mix)
+    (cd "$2" && find data index snapshots -type f -regextype posix-extended -regex '.*/[0-9a-f]{64}' -print0 2>/dev/null | xargs -0 -r -n 20 -P 4 sha256sum) |
+        awk '{ f = $2; sub(/.*\//, "", f); if (f != $1) print $2 }' > "$run/short" || return 1
+    (( rc != 0 )) || [[ -s $run/short ]] || return 0
+    sed -nE 's/^.*ERROR : (.*): Failed to copy: (failed to open source object: )?(failed to authenticate decrypted block|file is too short to be encrypted|file has truncated block header|not an encrypted file).*$/\1/p' \
+        "$run/said" | sort -u - "$run/short" > "$run/unread" && find "$2" -type f -printf '%P\n' > "$run/here" &&
+        rclone lsf -R --files-only "kiwi:$n" "${no_unfinished[@]}" > "$run/theirs" || return 1
+    { cat "$run/short" && awk 'FILENAME == ARGV[1] { here[$0]; next } !($0 in here)' "$run/here" "$run/theirs"; } > "$run/not" || return 1
+    [[ -s $run/not ]] || return "$rc"           # (all of it came: another error)
+    rclone cat "$record" > "$run/record" 2>/dev/null || : > "$run/record"
+    sed "s#^#$n/#" "$run/theirs" > "$run/place" && sed "s#^#$n/#" "$run/unread" > "$run/unread.all" &&
+        may_stay_out "$run/record" "$run/place" "$run/unread.all" | sed "s#^$n/##" > "$run/may" &&
+        awk 'FILENAME == ARGV[1] { may[$0]; next } !($0 in may)' "$run/may" "$run/not" > "$run/needed" || return 1
+    if [[ -s $run/needed ]]; then
+        echo "$n: not whole. Its files that did not come as they were: $(few "$run/needed"). A backup may need them:" \
+             "backup-offsite.sh restore NAME DIR fetches all the others, and restic check says which backups that concerns"
+        (( rc != 0 )) || rc=1
+        return "$rc"
+    fi
+    while IFS= read -r f; do rm -f "$2/$f" || return 1; done < "$run/short"
+    mv "$run/not" "$run/out" || return 1
+    echo "$n: left out, for its sending was cut off and no index or snapshot there needs it: $(few "$run/out")"
+}
 bring_back() { # NAME...
     # a repository this store has already is left as it is: the copy never replaces newer snapshots.
     # It comes into a hidden folder and takes its name when whole: one cut off half way is not taken for
@@ -346,13 +391,14 @@ bring_back() { # NAME...
         echo "$n: from the copy"
         # A client may itself be named .NAME.incoming. A plus cannot occur in a repository name.
         rm -rf "$data/.$n.incoming+" || { echo "$n: could not clear its temporary folder"; rc=1; continue; }
-        if mkdir -p "$data/.$n.incoming+" && "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$data/.$n.incoming+:/back:z" -v "$run:/kiwi:ro,z" "$image" \
-                copy "kiwi:$n" /back --transfers 4 "${no_unfinished[@]}" "${ca[@]}" && configured "$data/.$n.incoming+" && sync -f "$data/.$n.incoming+"; then
+        if mkdir -p "$data/.$n.incoming+" && download "$n" "$data/.$n.incoming+" && configured "$data/.$n.incoming+" && sync -f "$data/.$n.incoming+"; then
             rmdir "$data/$n" 2>/dev/null       # (an empty folder a try before left)
             if [[ -e $data/$n ]]; then
                 echo "$n: it is here meanwhile, left as it is (the copy's is in $data/.$n.incoming+)"; rc=1
             else
-                { came "$n" && mv -T "$data/.$n.incoming+" "$data/$n" && sync "$data"; } || { echo "$n: did not come back"; rc=1; }
+                { came "$n" && mv -T "$data/.$n.incoming+" "$data/$n" && sync "$data"; } || { echo "$n: did not come back"; rc=1; continue; }
+                [[ ! -s $run/out ]] || { sed "s#^#$n/#" "$run/out" > "$run/aside" && rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/aside --stats 0; } ||
+                    echo "$n: what was left out could not be put aside there: $(few "$run/out")"
             fi
         else
             echo "$n: did not come back"; rc=1
@@ -371,7 +417,7 @@ case "${1:-}" in
              fi
              mkdir -p "$3" || exit 1
              for n in "${from[@]}"; do
-                 "$rt" run --rm --log-driver none --network host --env-file "$run/env" -v "$3:/back:z" -v "$run:/kiwi:ro,z" "$image" copy "kiwi:$n" /back --transfers 4 "${no_unfinished[@]}" "${more[@]}" "${ca[@]}"; rc=$?
+                 download "$n" "$3" "${more[@]}"; rc=$?
                  (( rc == 0 || (rc == 3 && ${#from[@]} > 1) )) || exit "$rc"        # (3: all of it is in the other one)
                  (( rc != 0 )) || { got=0; more=(--ignore-existing); }
              done
@@ -758,6 +804,28 @@ lacking() { # into $run/lacks: what this store had when the run began and has st
     ps=("${PIPESTATUS[@]}")
     (( ps[0] == 0 && ps[1] == 0 ))
 }
+on_the_way() { # the record of this night (see `download`), there before its first file. Kept here too, until all it names is there
+    local kept=$dir/offsite-sending listed=$dir/offsite-listed old=/dev/null
+    [[ -s $listed ]] || listed=/dev/null
+    [[ ! -s $kept ]] || old=$kept               # (the night before did not come to its end)
+    rclone lsf -R --files-only kiwi: --exclude "/.gone/**" > "$run/place" &&
+        sed -n 's/^new //p' "$old" > "$run/new.then" && may_stay_out "$old" "$run/place" "$run/new.then" > "$run/new.still" || return 1
+    # what that night began to send, and is not here any more: nothing writes it again, and a later index would keep it in every restore's
+    # way (not a snapshot: it can be one that is whole there and was lost here)
+    if [[ -z ${allowed[*]} ]]; then
+        awk 'FILENAME == ARGV[1] { all[$0]; next } FILENAME == ARGV[2] { there[$0]; next } $0 in there && !($0 in all) && !/^[^\/]+\/snapshots\//' "$run/all" "$run/place" "$run/new.still" > "$run/aside" || return 1
+        [[ ! -s $run/aside ]] || rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/aside --stats 0 ||
+            echo "what a night before began to send could not be put aside there: $(few "$run/aside")"
+    fi
+    # new: not there, and by this store's list never was (an index there may name a pack that was lost there)
+    { grep -E '^[^/]+/(index|snapshots)/' "$run/place" | sed 's/^/there /'
+      awk 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { was[$0]; next } FILENAME == ARGV[3] { print "new " $0; still[$0]; next }
+          /^[^\/]+\/(data|index|snapshots)\// && !($0 in was) && !($0 in still) { print "new " $0 }' "$run/place" "$listed" "$run/new.still" "$run/all"
+    } > "$run/sending" && cp "$run/sending" "$kept.new" && sync "$kept.new" && mv -fT "$kept.new" "$kept" && sync "$dir" || return 1
+    # (a place that lets nobody write a file again keeps an old record, and that one allows nothing once an index came after it)
+    rclone copyto /kiwi/sending "$record" --stats 0 2>/dev/null
+    return 0
+}
 unfinished_gone() { # the half files `lacking` saw in the repositories of this store, a day old at least: another copy may still write one
     [[ -s $run/unfinished ]] || return 0
     { sed 's|^|+ /|' "$run/unfinished" && echo "- **"; } > "$run/rules" && rclone delete kiwi: --filter-from /kiwi/rules --min-age 1d --stats 0 2>/dev/null ||
@@ -852,6 +920,7 @@ purge_gone() { # what was deleted here more than $keep days ago, at the place
 }
 # Done is what a look at the place shows, not what rclone said: it goes on by itself after a connection that broke, often without a word,
 # and a power cut at the other place had cut short what it had sent before (a lab, 30 Dec 2026). Three rounds at most, each in the window
+on_the_way || { echo "what the copy at the other place holds could not be read: it is tried again tomorrow"; exit 1; }
 for round in 1 2 3; do
     copy_to copy --exclude "/*/snapshots/**" --exclude "/*/index/**"
     rc=$?
@@ -867,6 +936,7 @@ for round in 1 2 3; do
     if (( round == 3 )); then echo "$n files are not at the other place as they are here, after three rounds: the copy there is not complete"; rc=1; break; fi
     echo "$n files were not at the other place as they are here after the copy (was its power or the connection away?): sent again"
 done
+(( rc != 0 )) || rm -f "$dir/offsite-sending"
 if (( rc == 0 )) && [[ -n "${shrunk[*]}${unread[*]}${changed_since[*]}" ]]; then
     for n in "${changed_since[@]}"; do again "$n"; done
     [[ -z "${unread[*]}" ]] || echo "${unread[*]}: what the copy has of it could not be read: nothing is deleted there tonight"
