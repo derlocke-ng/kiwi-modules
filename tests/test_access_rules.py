@@ -454,10 +454,11 @@ class AccessRules(unittest.TestCase):
             (path / "wg0.conf").write_text("[Interface]\n")
             (path / "groups.rules").write_text("# groups:\n*filter\nCOMMIT\n")
             (path / "start.sh").write_text("echo start.sh $* >> calls\n")
+            (path / "run").mkdir()
 
             def run(script):
                 (path / "calls").write_text("")
-                script = script.replace("/etc/wireguard/", "./").replace("/run/", "./").replace("/proc/1/fd/1", "./log")
+                script = script.replace("/etc/wireguard/", "./").replace("/run/", "./run/").replace("/proc/1/fd/1", "./log")
                 subprocess.run(["/bin/bash", "-c", script], cwd=d, env={"PATH": d}, timeout=5)
                 return (path / "calls").read_text().splitlines()
 

@@ -5428,7 +5428,8 @@ machine_answers master 22
         it answers the join (backlog 543: the masters took a new key 10 to 15 s after the answer)."""
         d = tempfile.mkdtemp(dir=self.tmp)
         text = read(ROOT, "modules/vpn-server/run.sh.j2")
-        for a, b in (("/etc/wireguard", d), ("/dev/shm/kiwi-wg0", d + "/shm"), ("/run/kiwi-wg0.loaded", d + "/loaded"), ("/run/kiwi-next", d + "/next")):
+        for a, b in (("/etc/wireguard", d), ("/dev/shm/kiwi-wg0", d + "/shm"), ("/run/kiwi-wg0.loaded", d + "/loaded"), ("/run/kiwi-next", d + "/next"),
+                     ("/run/kiwi-", d + "/run-")):
             text = text.replace(a, b)
         with open(os.path.join(d, "run.sh"), "w") as f:
             f.write(text)
@@ -5463,6 +5464,35 @@ machine_answers master 22
             self.assertEqual(loaded(), sha())
             self.assertLess(time.time() - began, 1.5)
         self.assertEqual(open(os.path.join(d, "log")).read(), "loaded\nloaded\n")
+
+    def test_what_an_earlier_start_left_in_run_is_gone_before_anything_reads_it(self):
+        """Docker starts the same container again and its /run stays: the number in kiwi-worker belonged to another process by then, start.sh
+        took the link to the other master for running, and it stayed away for as long as the container ran (the lab, 30 Dec 2026)."""
+        d = tempfile.mkdtemp(dir=self.tmp)
+        os.makedirs(os.path.join(d, "bin"))
+        os.makedirs(os.path.join(d, "run"))
+        text = read(ROOT, "modules/vpn-server/run.sh.j2").replace("/etc/wireguard", d).replace("/dev/shm/", d + "/shm-").replace("/run/", d + "/run/")
+        with open(os.path.join(d, "run.sh"), "w") as f:
+            f.write(text)
+        with open(os.path.join(d, "start.sh"), "w") as f:       # the first that reads there: what it finds
+            f.write('for f in "$D"/run/*; do [ ! -e "$f" ] || echo "${f##*/}"; done > "$D/found"\nexit 1\n')
+        with open(os.path.join(d, "wg0.conf"), "w") as f:
+            f.write("[Interface]\nPrivateKey = P=\n\n# pc (11-aa)\n[Peer]\nPublicKey = PC=\nAllowedIPs = 10.8.5.2/32\n")
+        with open(os.path.join(d, "cut-keys"), "w") as f:
+            f.write("11-aa PC=\n")
+        left = ["kiwi-fed", "kiwi-firewall", "kiwi-masters", "kiwi-next", "kiwi-start", "kiwi-start.lock", "kiwi-wg0.loaded", "kiwi-worker", "other"]
+        for name in left:
+            with open(os.path.join(d, "run", name), "w") as f:
+                f.write("%d\n" % os.getpid())
+
+        def run(*args):
+            return subprocess.run(["bash", os.path.join(d, "run.sh"), *args], env=dict(os.environ, D=d, PATH=d + "/bin:" + os.environ["PATH"]),
+                                  capture_output=True, text=True, timeout=20)
+        # what start.sh asks of the VPN server that runs takes nothing away
+        self.assertEqual(run("cut-addresses").stdout.split(), ["10.8.5.2/32"])
+        self.assertEqual(sorted(os.listdir(os.path.join(d, "run"))), left)
+        self.assertEqual(run().returncode, 1)
+        self.assertEqual(read(d, "found").split(), ["other"])
 
     def test_a_peer_that_was_cut_off_is_never_loaded(self):
         """cut-keys beside wg0.conf (kiwi-server device cut): run.sh loads wg0.conf without the peers it names; the same key

@@ -15,6 +15,7 @@ import tarfile
 import time
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -52,6 +53,11 @@ def state(name, new=None):
 me, a = os.path.basename(sys.argv[0]), sys.argv[1:]
 if me == "systemctl":
     verb, units = a[0], [x for x in a[1:] if not x.startswith("-")]
+    if verb == "list-unit-files":
+        if fails("no-state"): sys.exit("Failed to connect to bus")
+        for f in sorted(os.listdir(F)):
+            if f.startswith("masked-"): print(f[7:] + ".service masked-runtime disabled")
+        sys.exit(0)
     if verb == "show": print(fails("where", units[-1]).partition(" ")[2].partition(" ")[2]); sys.exit(0)
     if verb == "is-active":
         s = state(units[0][:-8]); print("active" if s != "stopped" else "inactive"); sys.exit(s == "stopped")
@@ -131,6 +137,7 @@ def real(path):       # where the machine keeps what is mounted there
         if path == dst or path.startswith(dst + "/"):
             return (src if src[0] == "/" else F + "/volumes/" + src) + path[len(dst):]
 cmd = r[0] if r[0] != "--json" else r[1]
+if fails("real-restic") and cmd in ("snapshots", "ls"): os.execvp("restic", ["restic", *r])
 if cmd == "cat": sys.exit(1 if fails("probe", server) else 0 if os.path.isdir(d) else 10)
 if cmd == "init": os.makedirs(d, exist_ok=True); sys.exit(0)
 if cmd == "unlock": sys.exit(0)
@@ -142,14 +149,16 @@ if cmd == "backup":
     for x in r[1:]:
         if skip or x.startswith("--"): skip = not skip and x in ("--host", "--tag", "--time", "--exclude"); continue
         paths.append(x)
-    files = {}
+    files, stats = {}, {}
     for p in paths:
         for top, _d, names in os.walk(real(p)):
-            for n in names: files[p + (top + "/" + n)[len(real(p)):]] = open(top + "/" + n, encoding="latin-1", newline="").read()
+            for n in names:
+                files[p + (top + "/" + n)[len(real(p)):]] = open(top + "/" + n, encoding="latin-1", newline="").read()
+                stats[p + (top + "/" + n)[len(real(p)):]] = [os.stat(top + "/" + n).st_size, int(os.stat(top + "/" + n).st_mtime)]
     t = opt("--time")
     stamp = t.replace(" ", "T") + "Z" if t else time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + ".%09dZ" % (time.time_ns() % 10**9)
     n = len(snaps) + 1; sid = "%s%06x" % (tags[1][:2].replace("fr", "fa").replace("bu", "bb"), n)
-    json.dump({"time": stamp, "tags": tags, "hostname": opt("--host"), "paths": paths, "id": sid * 8, "short_id": sid, "files": files, "n": n}, open("%s/%s" % (d, sid), "w"))
+    json.dump({"time": stamp, "tags": tags, "hostname": opt("--host"), "paths": paths, "id": sid * 8, "short_id": sid, "files": files, "stats": stats, "n": n}, open("%s/%s" % (d, sid), "w"))
     log("stored", tags[0] + "," + tags[1], sid)
     print("snapshot %s saved" % sid)
     why = fails("partial", tags[0] + "," + tags[1])
@@ -165,6 +174,31 @@ if cmd == "rewrite":
     sys.exit(0)
 if cmd == "ls":
     if fails("ls"): sys.exit("restic: no answer")
+    if "--long" in r:
+        sid, path = r[-2:]
+        s = next(s for s in snaps if s["short_id"] == sid)
+        log("tree", server, path)
+        print("snapshot %s of [%s] at 2020-01-01 00:00:00 +0000 UTC by root@x filtered by [%s]:" % (sid, " ".join(s["paths"]), path))
+        if path in s["paths"]: print("drwx------     0     0      0 2020-01-01 00:00:00 " + path)
+        for f in s["files"]:
+            size, when = s["stats"].get(f) or (0, 0)
+            if f.startswith(path + "/"): print("%s     0     0 %6d %s %s" % (
+                "Lrwxrwxrwx" if f.endswith("/link") else "drwx------" if f.endswith("/empty") else "-rw-------",
+                size, time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(when)), f))
+        if fails("late-hold"):
+            base = os.path.dirname(os.path.dirname(path[len("/source"):]))
+            os.makedirs(base + "/holds/" + s["tags"][0], exist_ok=True)
+        if fails("late-dump"):
+            open(path[len("/source"):] + "/new.sql", "w").close()
+        if fails("late-old-dump"):
+            new = path[len("/source"):] + "/new.sql"
+            open(new, "w").write("new copy"); os.utime(new, (when, when))
+        if fails("late-left"):
+            import glob
+            new = glob.glob(os.path.dirname(path[len("/source"):]) + "/.deleting.gone.*")[0] + "/new.sql"
+            open(new, "w").write("new copy"); os.utime(new, (when, when))
+        if fails("late-apply"): os.utime(os.path.dirname(os.path.dirname(os.path.dirname(path[len("/source"):]))) + "/backup.sh", (1, 1))
+        sys.exit(1 if fails("failed-tree") else 0)
     s = next(s for s in snaps if s["short_id"] == r[1]); print(r[2])
     print("\n".join(f for f in s["files"] if f.startswith(r[2] + "/"))); sys.exit(0)
 if cmd == "snapshots":
@@ -179,7 +213,7 @@ if cmd == "snapshots":
         open(F + "/looks", "a").write("x")
         if os.path.getsize(F + "/looks") > int(fails("looks").split()[1]): sys.exit("restic: no answer")
     got = [s for s in snaps if (not tags or any(t <= set(s["tags"]) for t in tags)) and (not host or s["hostname"] in host) and (not ids or s["short_id"] in ids)]
-    print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
+    print(json.dumps([{k: v for k, v in s.items() if k not in ("files", "stats", "n")} for s in got], separators=(",", ":"))); sys.exit(0)
 if cmd == "restore":
     s = next(s for s in snaps if s["short_id"] == r[1])
     kill = fails("kill", ",".join(s["tags"][:2]))
@@ -294,7 +328,7 @@ class BackupRuns(unittest.TestCase):
             f.write("".join(x + "\n" for x in lines))
         p = os.path.join(self.fake, "bin", "mountpoint")
         with open(p, "w") as f:
-            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]]\n" % " ".join(mounted))
+            f.write("#!/bin/bash\n[[ \" %s \" == *\" $2 \"* ]] || exit 32\n" % " ".join(mounted))
         os.chmod(p, 0o755)
 
     def service(self):
@@ -487,6 +521,355 @@ class BackupRuns(unittest.TestCase):
     def back(self, server="one.home"):
         shutil.rmtree(os.path.join(self.fake, "servers", server), ignore_errors=True)
         os.rename(os.path.join(self.tmp, server), os.path.join(self.fake, "servers", server))
+
+    # ---- the last local dumps of a removed app --------------------------------------------------
+    def dump_machine(self, **settings):
+        self.machine(modules=("vault",), **settings).put("today")
+        self.base = Path(self.docker, "kiwi", "backup")
+        (self.base / "own-history").touch()
+        self.old = int(time.time()) - 90 * 86400
+
+    def old_dump(self, app, server="one.home", host="sh3.home", files=None, size=0, older=0):
+        """An old local copy and, unless server is empty, one frozen snapshot in the stand-in's repository: of `files` (dump.sql), each
+        `size` bytes larger and `older` seconds older than here."""
+        folder = self.base / "dumps" / app
+        folder.mkdir(parents=True, exist_ok=True)
+        copy = folder / "dump.sql"
+        copy.write_text("last copy")
+        os.utime(copy, (self.old, self.old))
+        if server:
+            repo = Path(self.fake, "servers", server, "sh3.home")
+            repo.mkdir(parents=True, exist_ok=True)
+            n = len(list(repo.iterdir())) + 1
+            sid = "ab%06x" % n
+            path = "/source" + str(folder)
+            files = ("dump.sql",) if files is None else files
+            snap = dict(time="2020-01-01T00:00:00Z", tags=[app, "frozen"], hostname=host, paths=[path],
+                        id=sid * 8, short_id=sid, n=n, files={path + "/" + f: "last copy" for f in files},
+                        stats={path + "/" + f: [len("last copy") + size, self.old - older] for f in files})
+            (repo / sid).write_text(json.dumps(snap))
+        return folder
+
+    def test_removed_dumps_at_ninety_days_and_the_next_night(self):
+        self.dump_machine()
+        old = self.old_dump("old-app", files=("dump.sql", "sub/dump.sql"))
+        self.old_dump("old-app", files=())       # a later snapshot has the folder alone
+        (old / "sub").mkdir()
+        (old / "sub" / "dump.sql").write_text("last copy")
+        os.utime(old / "sub" / "dump.sql", (self.old, self.old))
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertFalse(old.exists(), self.said)
+        lines = [line for line in self.said.splitlines() if "old-app" in line]
+        self.assertEqual(len(lines), 1, self.said)
+        self.assertIn(time.strftime("%F", time.gmtime(self.old)), lines[0])
+        self.assertLess(self.said.index("stored at"), self.said.index(lines[0]))
+        os.utime(self.base / "last-success", (1, 1))
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertNotRegex(self.said, r"old-app|not here or empty|gone or empty|missing")
+        self.assertFalse(old.exists())
+
+    def test_removed_dumps_after_paperless_leaves_the_machine(self):
+        self.machine().put("today")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.machine(modules=("vault",))
+        base = Path(self.docker, "kiwi", "backup")
+        folder = base / "dumps/paperless"
+        for f in folder.iterdir():
+            os.utime(f, (1, 1))
+        for f in Path(self.fake, "servers").glob("*/*/*"):      # (stored that long ago, too)
+            s = json.loads(f.read_text())
+            f.write_text(json.dumps(dict(s, stats={k: [v[0], 1] for k, v in s["stats"].items()})))
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue((folder / "pg_dumpall.sql").exists())
+        (base / "holds/paperless").rename(base / "saved-hold")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertNotRegex(self.said, r"paperless|not here or empty|gone or empty|missing")
+
+    def test_removed_dumps_recheck_after_the_server_answers(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        self.wrong("late-dump")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue((folder / "new.sql").exists())
+        (folder / "new.sql").unlink()
+        self.wrong("late-old-dump")             # (one with an old time, as a copy keeps it)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((folder / "new.sql").read_text(), "new copy")
+        self.assertFalse(list(folder.parent.glob(".deleting.*")))
+        (folder / "new.sql").unlink()
+        self.wrong("late-hold")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue((self.base / "holds/gone").exists())
+        self.assertTrue(folder.exists())
+
+    def test_removed_dumps_stay_while_in_use_or_new(self):
+        self.dump_machine()
+        marks = {"held": "holds/held", "importing": "to-import/importing", "incoming": "to-import/.incoming",
+                 "moving": "not-back/.moving.from", "stopped": "not-back/stopped", "unmask": "not-back/.unmask.unmask"}
+        for app, mark in marks.items():
+            p = self.base / mark
+            p.parent.mkdir(parents=True, exist_ok=True)
+            if mark.startswith("not-back/"):
+                p.touch()
+            else:
+                p.mkdir()
+        kept = {app: self.old_dump(app) for app in [*marks, "vault", "young", "future"]}
+        for app, stamp in (("young", self.old + 86400), ("future", int(time.time()) + 86400)):
+            newer = kept[app] / "sub" / ".new"
+            newer.parent.mkdir()
+            newer.touch()
+            os.utime(newer, (stamp, stamp))
+            os.utime(kept[app], (1, 1))
+        gone = self.old_dump("gone")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        for app, folder in kept.items():
+            with self.subTest(app=app):
+                self.assertEqual((folder / "dump.sql").read_text(), "last copy")
+                self.assertFalse(any(line.endswith("/dumps/" + app) for line in self.log()))
+        self.assertFalse(gone.exists())
+        for app in ("held", "importing", "incoming", "moving"):
+            self.assertTrue((self.base / marks[app]).exists())
+
+    def test_removed_dumps_stay_while_a_unit_of_the_stack_is_masked(self):
+        """What is gone names no units any more: one that is still held down may be the app's own, whatever it is called."""
+        self.dump_machine()
+        folder = self.old_dump("btcpay")
+        for unit in ("kn-btcpay-nbxplorer", "nextcloud-aio-database"):
+            mask = Path(self.fake, "masked-" + unit)
+            mask.touch()
+            self.assertEqual(self.run_it("backup"), 0, self.said)
+            self.assertTrue(folder.exists(), unit)
+            mask.unlink()
+        Path(self.fake, "masked-bluetooth").touch()         # (not the stack's)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
+
+    def test_removed_dumps_stay_when_an_apply_came_or_a_mount_is_not_known(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        self.wrong("late-apply")                # (another script: its list of apps may have this one)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        self.wrong()
+        mount = Path(self.fake, "bin", "mountpoint")
+        before = mount.read_text() if mount.exists() else None
+        mount.write_text("#!/bin/sh\nexit 1\n")            # (it could not look: 32 is "no mount")
+        mount.chmod(0o755)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        mount.unlink() if before is None else mount.write_text(before)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
+
+    def test_removed_dumps_an_interrupted_deletion_asks_everything_again(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        left = folder.parent / (".deleting.gone.%s.%d" % (time.strftime("%F", time.gmtime(self.old)), folder.stat().st_ino))
+        folder.rename(left)
+        held = self.base / "holds/gone"
+        held.mkdir(parents=True)                # the app came back meanwhile, and is held
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((left / "dump.sql").read_text(), "last copy")
+        held.rmdir()
+        self.wrong("late-left")                 # a file that no server has comes to it while one is asked
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((left / "new.sql").read_text(), "new copy")
+        self.assertTrue((left / "dump.sql").exists())
+        (left / "new.sql").unlink()
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(left.exists(), self.said)
+
+    def test_removed_dumps_need_a_file_in_a_completed_backup_of_this_machine(self):
+        self.dump_machine()
+        kept = [self.old_dump("none", server=""), self.old_dump("empty", files=("empty", "link")),
+                self.old_dump("other", host="else.home"), self.old_dump("partial", host="sh3.home.pending")]
+        gone = self.old_dump("gone")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(gone.exists())
+        for folder in kept:
+            self.assertTrue(folder.is_dir(), folder)
+            self.assertNotIn(folder.name, self.said)
+
+    def test_removed_dumps_stay_on_an_error_or_an_unreadable_listing(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        for failure in ("down one.home", "ls", "failed-tree"):
+            with self.subTest(failure=failure):
+                self.wrong(failure)
+                self.assertEqual(self.run_it("backup"), int(failure.startswith("down")), self.said)
+                self.assertTrue(folder.exists())
+                self.assertNotIn("gone", self.said)
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists())
+
+    def test_removed_dumps_stay_when_the_server_has_another_copy(self):
+        """The last night's backup did not reach a server, then the app went: what is stored is an older copy."""
+        self.dump_machine()
+        kept = [self.old_dump("older", older=86400), self.old_dump("larger", size=1), self.old_dump("part")]
+        more = kept[2] / "globals.sql"          # one file of two
+        more.write_text("roles")
+        os.utime(more, (self.old, self.old))
+        gone = self.old_dump("gone")            # (the same but for that)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        for folder in kept:
+            self.assertTrue((folder / "dump.sql").exists(), folder.name)
+        self.assertFalse(gone.exists())
+        self.assertEqual(self.said.count("was deleted"), 1)
+
+    def test_removed_dumps_stay_when_a_program_gives_no_answer(self):
+        self.dump_machine()
+        folder = self.old_dump("part")
+        more = folder / "globals.sql"
+        more.write_text("roles")
+        os.utime(more, (self.old, self.old))
+        comm = Path(self.fake, "bin", "comm")       # (nothing said is no "nothing is missing")
+        comm.write_text("#!/bin/sh\nexit 2\n")
+        comm.chmod(0o755)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        comm.unlink()
+        gone = self.old_dump("gone")
+        self.wrong("no-state")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(gone.exists())
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual((folder.exists(), gone.exists()), (True, False))
+
+    def test_removed_dumps_of_an_app_kept_ready_here_stay(self):
+        self.dump_machine()
+        folder, gone = self.old_dump("paperless"), self.old_dump("old-app")
+        script = Path(self.script)
+        text = script.read_text()
+        self.assertEqual(text.count('" != *" $m "* ]] || return 1      # (also what'), 1)
+        script.write_text(text.replace('" != *" $m "* ]] || return 1      # (also what', 'paperless " != *" $m "* ]] || return 1      # (also what'))
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        self.assertFalse(gone.exists())
+
+    def test_removed_dumps_one_of_two_servers_is_enough(self):
+        self.dump_machine(servers=["https://two.home"])
+        folder = self.old_dump("gone", server="two.home")
+        self.wrong("down one.home")
+        self.assertEqual(self.run_it("backup"), 1, self.said)   # still report the failed backup
+        self.assertFalse(folder.exists(), self.said)
+        self.assertEqual(self.said.count("gone"), 1)
+
+    def test_removed_dumps_only_after_the_nightly_backup(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        for args in (("backup", "vault"), ("restore", "vault"), ("backup", "--new")):
+            self.assertEqual(self.run_it(*args), 0, self.said)
+            self.assertTrue(folder.exists(), args)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists())
+
+    def test_removed_dumps_stay_during_the_automatic_restore(self):
+        self.dump_machine()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.rebuilt()
+        folder = self.old_dump("gone")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertIn("restoring every module", self.said)
+        self.assertTrue(folder.exists())
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists())
+
+    def test_removed_dumps_leave_links_and_unrelated_names_alone(self):
+        self.dump_machine()
+        root = self.base / "dumps"
+        linked = self.old_dump("linked")
+        outside = Path(self.tmp, "outside")
+        linked.rename(outside)
+        linked.symlink_to(outside)
+        inside = self.old_dump("inside")
+        (inside / "link").symlink_to(outside)
+        empty = self.old_dump("empty")
+        (empty / "dump.sql").unlink()
+        mounted = self.old_dump("mounted")
+        self.fstab(mounted=("mounted",))
+        strange = [self.old_dump(app) for app in ("bad.name", "-bad", "bad name", ".gone", "bad[1]")]
+        gone = self.old_dump("valid")
+        elsewhere = Path(self.tmp, "elsewhere")
+        root.rename(elsewhere)
+        root.symlink_to(elsewhere)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(gone.exists())
+        root.unlink()
+        elsewhere.rename(root)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(linked.is_symlink())
+        self.assertTrue((inside / "link").is_symlink())
+        self.assertTrue(empty.is_dir())
+        self.assertTrue(mounted.is_dir())
+        self.assertEqual((outside / "dump.sql").read_text(), "last copy")
+        self.assertTrue(all(f.is_dir() for f in strange))
+        self.assertFalse(gone.exists())
+
+    def test_removed_dumps_reject_an_empty_name_or_a_slash(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        source = Path(self.script).read_text().split('exec 9>"$DIR/lock"')[0]
+        source += '\nunused_dump() { echo "An invalid name reached the folder check." >&2; return 1; }\n'
+        for app in ("", "gone/", "../backup", "gone/.."):
+            result = subprocess.run(["bash", "-c", source + '\nexpire_dump "$1"\n', "_", app], capture_output=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (1, b"", b""), app)
+            self.assertTrue(folder.is_dir())
+
+    def test_removed_dumps_finish_an_interrupted_deletion(self):
+        self.dump_machine()
+        folder = self.old_dump("gone")
+        decoy = folder.parent / ".deleting.other.2020-01-01.0"
+        decoy.mkdir()
+        remove = Path(self.fake, "bin", "rm")
+        remove.write_text('#!/bin/bash\ncase "$*" in *gone*) kill -9 "$PPID"; exit 1 ;; esac\nexec /bin/rm "$@"\n')
+        remove.chmod(0o755)
+        self.run_it("backup")
+        self.assertFalse(folder.exists())
+        self.assertEqual(len(list(folder.parent.rglob("dump.sql"))), 1)
+        remove.unlink()
+        self.wrong("ls")                        # what is left goes only while a server is seen to have it
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual(len(list(folder.parent.rglob("dump.sql"))), 1)
+        self.wrong()
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(list(folder.parent.rglob("dump.sql")))
+        self.assertTrue(decoy.is_dir())
+        self.assertEqual(self.said.count("gone"), 1)
+
+    @unittest.skipUnless(shutil.which("restic"), "The real restic is not installed.")
+    def test_removed_dumps_with_real_restic(self):
+        self.dump_machine()
+        folder = self.old_dump("gone", server="")
+        self.env.update(RESTIC_REPOSITORY=self.tmp + "/repo", RESTIC_PASSWORD="test", RESTIC_CACHE_DIR=self.tmp + "/cache")
+
+        def restic(*args):
+            subprocess.run(["restic", *args], env=dict(os.environ, **self.env), cwd=self.tmp, check=True, stdout=subprocess.PIPE)
+
+        restic("init")
+        # A relative source gives the tree the same /source prefix the container mounts.
+        source = "source" + str(folder)
+        tree = Path(self.tmp, source)
+        tree.mkdir(parents=True)
+        (tree / "empty").mkdir()
+        (tree / "link").symlink_to(folder / "dump.sql")
+        args = ("backup", "--host", "sh3.home", "--tag", "gone,frozen", source)
+        restic(*args)
+        self.wrong("real-restic")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        (tree / "dump.sql").write_text("last copy")
+        restic(*args)           # (another time than here: not this copy)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertTrue(folder.exists())
+        os.utime(tree / "dump.sql", (self.old, self.old))
+        restic(*args)
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertFalse(folder.exists(), self.said)
 
     def test_one_app_alone_before_its_new_version(self):
         """kiwi-stack asks for it before an apply brings an app another image (Immich 3 to 4: its data goes one way)."""
