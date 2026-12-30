@@ -1711,12 +1711,19 @@ move_to 1
         for app in ("git", "opencloud"):
             with self.assertRaisesRegex(KiwiError, "above zero"):
                 self.stack_of(dict(SH3, node={"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": TLS, app: {"user_id": 0}}))
-        for uid in (None, 1001):
+        for uid in (None, 1000, 1001):
             settings = {"user_id": uid} if uid else {}
             out = self.backup_node("owner%s" % uid, modules=("git", "opencloud"), git=settings, opencloud=dict(settings, insecure=False))
             services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
-            for name in ("kn-opencloud", "kn-git"):
-                self.assertEqual(services[name]["user"], "1001:1001" if uid else "1000:1000")
+            self.assertEqual(services["kn-opencloud"]["user"], "1001:1001" if uid == 1001 else "1000:1000")
+            git = services["kn-git"]
+            if uid:
+                self.assertEqual(git["user"], "%d:%d" % (uid, uid))
+                self.assertEqual(git["command"], ["/kiwi-start.sh"])
+                self.assertNotIn("as-owner", read(out, "kn-git/start.sh"))
+            else:
+                self.assertEqual(git["command"], ["/kiwi-start.sh", "as-owner"])
+            self.assertIn("User=" + git["user"] + "\n", read(out, "quadlets/kn-git.container"))
             self.assertIn("SSL_CERT_DIR=/etc/ssl/certs:/kiwi-ca", services["kn-opencloud"]["environment"])
             self.assertIn("/home/user/docker/kiwi/ca:/kiwi-ca:ro,z", services["kn-opencloud"]["volumes"])
 
@@ -10625,7 +10632,7 @@ class TestPeople(unittest.TestCase):
         sh = read(self.scripts(), "kiwi/people/git.sh")
         box = os.path.join(self.tmp, "forge")
         os.makedirs(box)
-        for name, body in (("podman", 'case "$1" in container) echo true ;; exec) shift 3; exec "$@" ;; esac'), ("curl", CURL), ("forgejo", FORGEJO_DUMP)):
+        for name, body in (("podman", 'case "$1" in container) echo true ;; exec) [[ "$2 $3" == "--user git" ]] || exit 1; shift 5; exec "$@" ;; esac'), ("curl", CURL), ("forgejo", FORGEJO_DUMP)):
             with open(os.path.join(box, name), "w") as f:
                 f.write("#!%s\n%s\n" % ("/bin/bash" if name == "podman" else sys.executable, body))
             os.chmod(os.path.join(box, name), 0o755)
@@ -10846,12 +10853,52 @@ class TestGit(unittest.TestCase):
         self.assertEqual([start("three-secret"), start("three-secret")], [True, False])
         self.assertEqual(read(box, "updates").count("update"), 5)
 
+    def test_forgejo_follows_the_data_owner_before_running_any_admin_command(self):
+        for runtime in ("podman", "docker"):
+            machine = self.node()
+            machine["node"].update(runtime=runtime, service_user="stack")
+            out = self.render("owner-" + runtime, machine)
+            self.assertIn("KS_STACK_USER='stack'", read(out, "stack.sh"))
+            service = self.services(out)["kn-git"]
+            self.assertEqual(service["command"], ["/kiwi-start.sh", "as-owner"])
+            self.assertEqual(service["healthcheck"]["test"][1:7], ["/bin/su", "-p", "-s", "/bin/sh", "git", "-c"])
+            if runtime == "podman":
+                self.assertIn("Exec=/kiwi-start.sh as-owner\n", read(out, "quadlets/kn-git.container"))
+            # Only the image's passwd and group files may change. The data can belong to a different
+            # user and group on each machine that starts the very same bundle.
+            box = os.path.join(self.tmp, runtime)
+            os.makedirs(box)
+            script = read(out, "kn-git/start.sh").replace("/etc/passwd", box + "/passwd").replace("/etc/group", box + "/group")
+            script = script.replace("/bin/su ", box + "/su ")
+            with open(box + "/su", "w") as f:
+                f.write('#!/bin/sh\necho "$@"\n')
+            os.chmod(box + "/su", 0o755)
+            self.assertNotIn("chown", script)
+            for name, text in (("passwd", "git:x:1000:1000::/var/lib/gitea/git:/bin/sh"), ("group", "git:x:1000:")):
+                with open(box + "/" + name, "w") as f:
+                    f.write(text + "\n")
+            for uid, gid in ((1000, 1000), (1001, 1201), (1001, 1201), (2312, 2313), (0, 0)):
+                mock = """stat() { [ "$*" = '-c %%u:%%g /var/lib/gitea' ] || exit 1; echo %d:%d; }
+id() { case "$1" in -u) cut -d: -f3 %s/passwd ;; -g) cut -d: -f4 %s/passwd ;; esac; }
+""" % (uid, gid, box, box)
+                result = subprocess.run(["sh", "-c", mock + script, "start", "as-owner"], text=True, capture_output=True, timeout=5)
+                if uid == 0:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "-p -s /bin/sh git /kiwi-start.sh")
+                self.assertIn("git:x:%s:%s:" % (uid, gid), read(box, "passwd"))
+                self.assertEqual(read(box, "group"), "git:x:%s:\n" % gid)
+
     def test_forgejo_runs_behind_the_proxy_with_ssh_on_its_own_port(self):
         out = self.render("git1", self.node())
         svc = self.services(out)["kn-git"]
         self.assertEqual(svc["image"], "codeberg.org/forgejo/forgejo:17-rootless")
-        self.assertEqual(svc["user"], "1000:1000")
-        self.assertEqual((svc["entrypoint"], svc["command"]), (["/bin/sh"], ["/kiwi-start.sh"]))
+        self.assertEqual(svc["user"], "0:0")
+        self.assertEqual(svc["cap_drop"], ["ALL"])
+        self.assertEqual(svc["cap_add"], ["SETUID", "SETGID"])
+        self.assertEqual((svc["entrypoint"], svc["command"]), (["/bin/sh"], ["/kiwi-start.sh", "as-owner"]))
         self.assertEqual(svc["volumes"], ["/home/user/docker/kn-git/start.sh:/kiwi-start.sh:ro,z",
                                           "/home/user/docker/kn-git/data:/var/lib/gitea:z"])
         env = dict(e.split("=", 1) for e in svc["environment"])

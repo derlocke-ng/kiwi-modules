@@ -114,6 +114,71 @@ class VpnStart(unittest.TestCase):
 
     TRANSLATED = {"away": dict(PARTNER, mesh=access.MESH, seen_as=dict(mesh="10.208.0.0/16", link="10.8.255.254"))}
 
+    def master_routes(self, samples):
+        """Read the real WireGuard counters in hear() and record each route change in decide()."""
+        loop = self.render("vpn-server/masters.sh", masters_port=51823, has_vpn_client=False, phones_subnet="")
+        script = (loop[loop.index("SESSION="):loop.index("umask")] +
+                  loop[loop.index("key_re="):loop.index("tell()")] +
+                  loop[loop.index("declare -A told="):loop.index("up=0 missed=")] + function(loop, "decide"))
+        script += r"""
+set -u
+me=10.8.0.1 name=b link=wg-masters
+wg() {
+    case $3 in
+        transfer) echo peer "$bytes" 252 ;;
+        latest-handshakes) echo peer "$handshake" ;;
+        allowed-ips) echo peer 10.8.5.4/32 ;;
+    esac
+}
+ip() { echo "$sec $2 $3"; }
+say() { :; }
+while read -r sec bytes shake_time remote; do
+    if [ "$shake_time" != - ]; then handshake=$((EPOCHSECONDS - shake_time)); fi
+    hear "$sec"
+    # A duplicate report skips decide(), but hear() has already sampled wg0.
+    if [ "$remote" = - ]; then continue; fi
+    told[10.8.5.4]=$remote
+    decide "$sec"
+done
+"""
+        data = "".join("%s %s %s %s\n" % row for row in samples)
+        result = subprocess.run(["bash", "-c", script], input=data, capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.splitlines()
+
+    def test_idle_phone_after_link_restart(self):
+        # A counted 1044, 1256 (a new handshake), 1288 and 1320 bytes from the drill's phone pf.
+        # Replay those counters with B's keepalives two seconds later. Two repeated lists
+        # leave ages of 2/0, 6/2, 8/4, 10/6, ... at each cycle.
+        rows = [(0, 1044, 106, 22)]
+        rows.extend((s, 1044, "-", s - 2) for s in range(2, 26, 2))
+        for start, count in [(26, 1256), (52, 1288), (78, 1320)]:
+            for age in range(0, 26, 2):
+                remote = "-" if age in (0, 4) else max(0, age - 4)
+                rows.append((start + age, count, 0 if start + age == 26 else "-", remote))
+        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "36 del 10.8.5.4/32"])
+
+    def test_phone_keeps_its_direct_route_while_using_the_other_master(self):
+        # In the kernel drill with pf pinging B, A saw only a keepalive, a rekey and a keepalive.
+        # Once the phone really disappears here it still has to go over the link.
+        rows = [(0, 372, 90, 0)]
+        for s in range(2, 126, 2):
+            count = 372 if s < 10 else 404 if s < 36 else 616 if s < 62 else 648
+            rows.append((s, count, 0 if s == 36 else "-", 0))
+        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "124 replace 10.8.5.4/32"])
+
+    def test_machine_needs_three_looks_to_return(self):
+        # A machine sends every second. One brief return must not interrupt its link.
+        rows = [(s, 180 + 256 * min(s // 2, 3), 0 if s == 0 else "-", 0) for s in range(0, 18, 2)]
+        rows += [(s, 1204, "-", 0) for s in range(18, 30, 2)]
+        rows += [(s, 1204 + 128 * (s - 28), "-", 0) for s in range(30, 40, 2)]
+        self.assertEqual(self.master_routes(rows), ["12 replace 10.8.5.4/32", "34 del 10.8.5.4/32"])
+
+    def test_one_old_packet_does_not_take_a_route_from_the_other_master(self):
+        rows = [(0, 128, 100, 0), (2, 256, "-", 0)]
+        rows += [(s, 256, "-", max(0, s - 18)) for s in range(4, 34, 2)]
+        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32"])
+
     def test_translation_requires_both_routes_and_marks(self):
         for fail in ("wg set wg-fed private-key", "ip addr add .* dev wg-fed", "ip route replace default dev wg-fed table 301",
                      "ip rule add pref 90", "ip rule add pref 100"):

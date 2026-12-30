@@ -221,7 +221,11 @@ is "$(word x 10.8.0.7 8000)" same "and to z, which the first master hears only"
 is "$(tail -n 1 "$W/z/seen.8000")" 10.8.0.5 "z sees x's own address"
 is "$(word pa 10.9.0.7 8000)" same "z through the second master, at its place in the range for phones"
 is "$(said a)" "10.8.0.2 10.8.0.5 10.8.2.9 " "over the link from the first master: the other one, x and q"
-is "$(said b | sed 's/10.8.3.7 //')" "10.8.0.1 10.8.0.60 10.8.0.7 " "from the second: the other one, the phone and z (and the other phone, once it asked nothing here for a minute)"
+# This check ran 9.0 seconds after step 1 began. B finished its third look and removed the extra routes at 10.1 seconds.
+second_routes() { said b | sed 's/10.8.3.7 //'; }
+expected_b="10.8.0.1 10.8.0.60 10.8.0.7 "
+for _ in 1 2 3; do [ "$(second_routes)" = "$expected_b" ] && break; sleep 2; done
+is "$(second_routes)" "$expected_b" "from the second: the other one, the phone and z (and the other phone, once it asked nothing here for a minute)"
 echo "== 3 the access rules, over the link too"
 is "$(word pg 10.8.0.5 8000)" same "guests reach x's port 8000"
 is "$(word pg 10.8.0.5 8001)" refused "not its port 8001"
@@ -294,7 +298,7 @@ for i in 1 2 3 4 5; do back_on y a 2>/dev/null; cut_off y b; sleep 4; back_on y 
 n=$(grep -c '10.8.0.6 .*wg-masters' "$W/changes")
 under "$n" 6 "a machine whose line changes from one master to the other every 4 s, 9 times: changes of its route there"
 kill $watch 2>/dev/null; sleep 9
-is "$(said a)$(said b | sed 's/10.8.3.7 //')" "10.8.0.2 10.8.0.5 10.8.2.9 10.8.0.1 10.8.0.60 10.8.0.7 " "and then both masters have the routes from before"
+is "$(said a)$(second_routes)" "10.8.0.2 10.8.0.5 10.8.2.9 $expected_b" "and then both masters have the routes from before"
 is "$(word pa 10.8.0.6 8000)$(word pa 10.9.0.6 8000)" samesame "it is reached through both"
 echo "== 6 the second master goes away and comes back"
 at hb ip link set inet down
