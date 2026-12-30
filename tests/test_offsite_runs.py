@@ -180,6 +180,8 @@ elif cmd in ("copy", "sync"):
             if not os.path.exists(src + rel):
                 if backup: os.makedirs(os.path.dirname(where(backup) + rel), exist_ok=True); shutil.move(dst + rel, where(backup) + rel)
                 else: os.remove(dst + rel)
+    if words[0].startswith("kiwi:") and os.path.exists(F + "/while-back"):         # (what a night sends there meanwhile)
+        hook = open(F + "/while-back").read(); os.remove(F + "/while-back"); os.system(hook)
     sys.exit(bad)
 else: sys.exit("fake rclone: " + " ".join(a))
 '''
@@ -1344,7 +1346,7 @@ elif cmd == "lsf":'''))
             pack = next(n for n in self.tree(self.data) if "/data/01/" in n and n != new["data/01"])
             os.remove(os.path.join(self.there, pack))
             self.fake_file("cut-off", pack + " half")
-            self.assertEqual(self.copy(), 1, self.said)
+            self.assertNotEqual(self.copy(), 0, self.said)              # (which of the two it comes to first is the disk's order)
             os.remove(self.fake + "/cut-off")
             return pack
 
@@ -1499,6 +1501,24 @@ elif cmd == "lsf":'''))
             self.fake_file("no-answer", "")
             self.refused(new["data/01"])
             os.remove(self.fake + "/no-answer")
+
+    def test_a_backup_that_goes_there_during_a_restore_is_not_missed(self):
+        """By hand, while a night runs. What is there only since rclone looked is no file that did not come."""
+        for record in (True, False):
+            with self.subTest(record=record):
+                new, whole = self.two_nights("data/01")
+                os.remove(os.path.join(self.there, new["data/01"]))
+                if not record:
+                    shutil.rmtree(self.there + "/.gone/sending")
+                stage = tempfile.mkdtemp(dir=self.tmp)
+                there, self.data = self.data, stage
+                late = self.more("a backup meanwhile")
+                self.data = there
+                self.fake_file("while-back", "cp -r '%s'/. '%s'" % (stage, self.there))
+                by_hand = tempfile.mkdtemp(dir=self.tmp)
+                self.assertEqual(self.copy("restore", "sh3.home", by_hand), 0, self.said)
+                self.assertEqual({"sh3.home/" + n: x for n, x in self.tree(by_hand).items()}, whole)
+                self.assertEqual(self.at_place(*late.values()), list(late.values()))
 
     def test_a_check_that_could_not_be_made_is_no_restore(self):
         for name, body in (("sha256sum", '[[ $# == 0 ]] && exec /usr/bin/sha256sum\n/usr/bin/sha256sum "$@" | tail -n +2'), ("sha256sum", "[[ $# == 0 ]] && exec /usr/bin/sha256sum\nexit 1"),

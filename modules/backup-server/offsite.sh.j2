@@ -409,7 +409,7 @@ download() { # NAME DIR [ARGUMENT...]: a repository of the copy into DIR, and a 
     if (( ${#from[@]} > 1 )); then :; elif [[ -s $run/record ]]; then awk -v p="$n/" 'index($2, p) == 1 && /^(new|again) / { print $2 }' "$run/record"
     else sed -nE "s#/$unfinished\$#/\\1#p" "$run/theirs"; fi > "$run/goes" &&
         awk 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { no[$0]; next } !($0 in no)' "$run/whole" "$run/theirs" "$run/goes" > "$run/absent" && cat "$run/unread" "$run/absent" > "$run/not" &&
-        may_stay_out "$run/record" "$run/whole" "$run/not" > "$run/may" && but_unfinished "$run/theirs" >> "$run/not" &&
+        may_stay_out "$run/record" "$run/whole" "$run/not" > "$run/may" && { (( rc == 0 )) || but_unfinished "$run/theirs" >> "$run/not"; } &&
         awk 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { no[$0]; next } !($0 in no) && !seen[$0]++' "$run/may" "$run/whole" "$run/not" > "$run/needed" || return 1
     if [[ -s $run/needed ]]; then
         echo "$n: not whole. backup-offsite.sh restore NAME DIR fetches all the others, and restic check says which backups that concerns." \
