@@ -3,11 +3,12 @@
 ## Unreleased
 
 - **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
-  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds. Off by default.
+  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds. A key that
+  a person opened goes 20 seconds after it was first asked for. Off by default.
 - **Tang: one that is switched off (`stopped`) is started by an apply like every other.** It answers no machine by itself, because
   kiwi-server empties its list, and Unlock disk works there. It was left out of what an apply starts.
 - **VPN server 1.23.0: a master passes a public port on to it (`unlock_public`).** Every address gets through, with a limit for each address
-  by itself. A port that leaves the file `public.ports` closes within 5 seconds. The gate of the machines' Tang servers stays as it was.
+  by itself. A port that leaves the file `public.ports` closes within 5 seconds (`unlock_public_closed` keeps one out of it). The gate of the machines' Tang servers stays as it was.
 - **VPN server 1.22.2: after a master restarts, its devices are back at once.** With Podman some took up to two minutes (127 to 133 seconds
   in six runs, 0 to 6 seconds now): what they sent while the VPN server was still starting kept them on a dead path. That traffic is now
   dropped until the VPN server runs. Nothing else on the machine changes; until now a kernel setting for all UDP traffic was shortened.

@@ -3496,6 +3496,9 @@ nc_scan cloud
     def test_a_master_publishes_the_port_of_a_public_tang_server(self):
         out = self.relay_master("relayp", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"})
         self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
+        shut = self.relay_master("relays", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"}, unlock_public_closed=["7700"])
+        self.assertEqual(read(shut, "km-vpn-server/public.ports").strip(), "")                   # closed, and nothing else changes: no restart
+        self.assertEqual([read(shut, f) for f in ("docker-compose.yml", "km-vpn-server/start.sh")], [read(out, f) for f in ("docker-compose.yml", "km-vpn-server/start.sh")])
         ports = " ".join(yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]["ports"])
         self.assertIn("7600:7600/tcp", ports)
         self.assertIn("7700:7700/tcp", ports)
@@ -3517,8 +3520,51 @@ nc_scan cloud
         cut = "<unknown> POST /rec/%sCannot load JSON file (/db/.%s.jwk); skipping" % (mine, mine)
         lines = [asked % mine, asked % other, cut, "<unknown> GET /adv => 200 (../src/tangd.c:101)", "GET /" + "x" * 5000, asked % "../../etc/passwd", asked % "", "nc: bind: Address in use"]
         body = function(script, "said").replace("/db/", db + "/")
-        r = subprocess.run(["bash", "-c", "set -eu\n" + body + "\nsaid"], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=20)
+        r = subprocess.run(["bash", "-c", "set -eu\nonce() { :; }\n" + body + "\nsaid"], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=20)
         self.assertEqual((r.returncode, r.stderr, r.stdout.splitlines()), (0, "", [lines[0], cut, lines[-1]]))
+
+    def test_a_key_that_a_person_opened_goes_after_its_first_answer(self):
+        """Unlock disk away from home: 20 s (here 1 s) after the laptop's first question its key is out again. Automatic stays."""
+        script = read(self.tang_node("tango", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")
+        self.assertIn("\nONCE=20\n", script)
+        d = tempfile.mkdtemp(dir=self.tmp)
+        db, ram = os.path.join(d, "db"), os.path.join(d, "ram")
+        os.makedirs(db)
+        os.makedirs(ram)
+        thp = {n: (c * 43) for n, c in (("quince", "q"), ("fig", "f"), ("lime", "l"), ("lime.old", "o"))}
+        for n, t in thp.items():
+            os.symlink("/dev/shm/kiwi/%s.jwk" % n, os.path.join(db, "." + t + ".jwk"))
+        body = "\n".join(function(script, f) for f in ("once", "said")).replace("/db/", db + "/").replace("/dev/shm/kiwi", ram)
+
+        def there():
+            return sorted(x for x in os.listdir(ram) if not x.startswith("."))
+
+        def asked(*names, then=""):
+            line = "".join("<unknown> POST /rec/" + thp[n] for n in names) + " => 200 (../src/tangd.c:185)"        # (two at once: one line)
+            r = subprocess.run(["bash", "-c", "set -eu\nONCE=1\n%s\nsaid <<< %s\n%s\nwait" % (body, shlex.quote(line), then)], capture_output=True, text=True, timeout=30)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+
+        def put(**files):
+            for n, text in files.items():
+                with open(os.path.join(ram, n.replace("__", ".")), "w") as f:
+                    f.write(text)
+        put(quince__jwk="k", quince__min="500\n", fig__jwk="k", may="fig\n")
+        asked("fig", then="ls %s > %s/seen" % (ram, d))
+        self.assertEqual(there(), ["fig.jwk", "may", "quince.jwk", "quince.min"])               # Automatic: as it was
+        asked("quince", then="ls %s > %s/seen" % (ram, d))
+        with open(os.path.join(d, "seen")) as f:
+            self.assertIn("quince.jwk", f.read())                                                # it is there while Clevis asks again
+        self.assertEqual(there(), ["fig.jwk", "may"])
+        put(quince__jwk="k", quince__min="800\n")
+        asked("quince", then="echo 900 > %s/quince.min" % ram)                                   # Unlock disk pressed again meanwhile
+        self.assertEqual(there(), ["fig.jwk", "may", "quince.asked", "quince.jwk", "quince.min"])
+        asked("quince")
+        self.assertEqual(there(), ["fig.jwk", "may"])
+        put(lime__jwk="k", lime__min="500\n", lime__old__jwk="k", lime__old__min="500\n")
+        asked("fig", "lime.old")                                                                 # the key before a new one: both go
+        self.assertEqual(there(), ["fig.jwk", "may"])
+        asked("quince")                                                                          # On demand, nobody opened it: nothing to count
+        self.assertEqual(there(), ["fig.jwk", "may"])
 
     def relay_master(self, name, **vpn):
         data = json.loads(json.dumps(MACHINES["gate"]))

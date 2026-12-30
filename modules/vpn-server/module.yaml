@@ -201,6 +201,13 @@ settings:
     default: {}
     key_pattern: '[0-9]+'
     pattern: '[0-9]+(\.[0-9]+){3}:[0-9]+'
+  - key: unlock_public_closed
+    type: list
+    group: Advanced
+    label: Closed public Tang ports
+    help: "Public ports of unlock_public that stay closed for now, without a restart of the VPN server: a laptop was removed, and its Tang server at home does not answer yet. kiwi-server fills it in."
+    default: []
+    pattern: '[0-9]+'
   - key: local_rings
     type: map
     group: Advanced

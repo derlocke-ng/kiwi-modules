@@ -7,8 +7,22 @@
 #   ones and keep a laptop out. Here each connection has a tangd of its own, for 5 s at most.
 # - Its log has the questions for one of those keys and nothing else: that is how the control node sees which laptop waits. What
 #   strangers send would push them out of it, and other logs out of the machine's journal.
+# - A key that a person opened (Unlock disk) goes 20 s after it was first asked for. Clevis asks twice, through two masters, within
+#   seconds; whoever has a copy of the disk's header gets no more time than that. Its minutes stay the longest.
 set -eu
 umask 077
+ONCE=20
+once() {        # NAME: asked for now
+    n=${1%.old} f=/dev/shm/kiwi/$1
+    [ -e "$f.jwk" ] && [ -e "$f.min" ] && ! grep -qsxF "$n" /dev/shm/kiwi/may || return 0
+    end=$(cat "$f.min" 2>/dev/null || true)
+    [ "$end" != "$(cat "/dev/shm/kiwi/$n.asked" 2>/dev/null || true)" ] || return 0     # (counted already)
+    echo "$end" > "/dev/shm/kiwi/$n.asked"
+    (   sleep $ONCE; exec 9> /dev/shm/kiwi/.lock; timeout 60 flock 9 || exit 0         # (as kiwi-server's script for the keys takes it)
+        # another Unlock disk since then has another end, and Automatic its list
+        [ "$(cat "$f.min" 2>/dev/null || true)" = "$end" ] && ! grep -qsxF "$n" /dev/shm/kiwi/may || exit 0
+        for x in "$n" "$n.old"; do rm -f "/dev/shm/kiwi/$x.jwk" "/dev/shm/kiwi/$x.min"; done; rm -f "/dev/shm/kiwi/$n.asked" ) &
+}
 said() {
     while read -r line; do
         case $line in
@@ -16,9 +30,16 @@ said() {
             *"POST /rec/"*) ;;
             *) continue ;;
         esac
-        key=${line#*POST /rec/}         # (a thumbprint has 43 characters. What follows can be another request's line)
-        # shellcheck disable=SC3057 # the image's shell is BusyBox's
-        [ ! -L "/db/.${key:0:43}.jwk" ] || echo "$line"
+        rest=$line known=
+        while :; do case $rest in *"POST /rec/"*) ;; *) break ;; esac      # (two requests at once can share a line)
+            rest=${rest#*POST /rec/}
+            # shellcheck disable=SC3057 # the image's shell is BusyBox's; a thumbprint has 43 characters
+            key=${rest:0:43}
+            case $key in ""|*[!A-Za-z0-9_-]*) continue ;; esac
+            to=$(readlink "/db/.$key.jwk") || continue
+            known=1; to=${to##*/}; once "${to%.jwk}"
+        done
+        [ -z "$known" ] || echo "$line"
     done
 }
 # Two processes a connection, and room for 180 connections. With all of them taken `timeout` cannot start, so the next connection ends at
