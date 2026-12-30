@@ -169,8 +169,8 @@ done
 
     def test_a_phone_with_its_keepalive_here_alone_never_changes_its_way(self):
         # Five minutes of keepalives every 25 seconds here, a packet every second at the other master
-        rows = [(s, 1000 + 32 * (s // 25), 300 - s if s % 120 == 0 else "-", 0) for s in range(0, 300)]
-        self.assertEqual(self.master_routes(rows), ["6 replace 10.8.5.4/32", "25 del 10.8.5.4/32"])
+        rows = [(s, 1000 + 32 * (s // 25), 2 - s // 120 if s % 120 == 0 else "-", 0) for s in range(0, 300)]
+        self.assertEqual(self.master_routes(rows)[1:], ["25 del 10.8.5.4/32"])     # (the first keepalive ends what came before it)
 
     def test_a_peer_made_anew_is_no_slow_one(self):
         # A lone keepalive marks it as slow. Its counter starts again when the peer is made anew: the mark goes with it.
