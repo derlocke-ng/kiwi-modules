@@ -168,6 +168,16 @@ class TestRender(unittest.TestCase):
                     "website_hostname", "website_cdn_hostname"):
             self.assertTrue(any(key in w for w in m.warnings), (key, m.warnings))
 
+    def test_public_accounts_only_list_the_sign_up_page_when_enabled(self):
+        accounts = {"accounts_hostname": "id.example.org"}
+        node = {"modules": ["vpn-client", "reverse-proxy", "accounts-public"],
+                "reverse-proxy": dict(TLS, public=True, via="10.8.0.1"), "accounts-public": accounts}
+        for signup in (True, False):
+            with self.subTest(signup=signup):
+                accounts["signup"] = signup
+                _, bundle = self.stack_of(dict(SH3, node=node))
+                self.assertEqual("https://id.example.org/join" in " ".join(bundle.urls), signup)
+
     def test_downloader_lists_only_the_pages_it_runs(self):
         data = json.loads(json.dumps(MACHINES["m1"]))
         settings = data["node"]["downloader"]
@@ -5792,11 +5802,15 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         unit, _env = quadlet.container_unit("s", {"image": "x"}, {}, {"s": {}})
         self.assertNotIn("TimeoutStopSec", unit)
 
-    def test_a_node_cannot_carry_a_hub(self):
-        for modules in (["vpn-client", "reverse-proxy", "hub"], ["vpn-client", "reverse-proxy", "nostr-relay"]):
-            node = {"name": "n1", "domain": "home", "role": "node", "seed": "secrets/seed",
-                    "node": {"modules": modules, "reverse-proxy": dict(TLS)}}
-            self.assertNotEqual(cli.main(["render", self.write("n1", node), "-o", os.path.join(self.tmp, "n1.bundle")]), 0)
+    def test_a_node_can_run_a_hub_or_a_relay_separately(self):
+        for app in ("hub", "nostr-relay"):
+            with self.subTest(app=app):
+                node = {"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": dict(TLS)}
+                if app == "hub":
+                    node["hub"] = {"relays": ["wss://relay.home"]}
+                out = self.render("sh3-" + app, dict(SH3, node=node))
+                services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+                self.assertIn("kn-" + app, services)
 
     def test_errors_are_messages_not_tracebacks(self):
         out = os.path.join(self.tmp, "x.bundle")
@@ -5915,8 +5929,14 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         self.assertEqual(machine.seed_id(SEED), "956141ccd4bc")
 
     def test_lists(self):
-        self.assertEqual(cli.main(["modules", "-v"]), 0)
-        self.assertEqual(cli.main(["profiles"]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            self.assertEqual(cli.main(["modules", "-v"]), 0)
+        self.assertRegex(listing.getvalue(), r"(?m)^hub\s+master/node\b")
+        self.assertRegex(listing.getvalue(), r"(?m)^ +hub_domain\s+string\b")
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            self.assertEqual(cli.main(["profiles"]), 0)
+        self.assertRegex(listing.getvalue(), r"(?m)^node\s")
+        self.assertRegex(listing.getvalue(), r"(?m)^ +preset cloud\s")
 
 
 class TestTheSiteAndTheVpnClient(unittest.TestCase):
@@ -8076,9 +8096,9 @@ esac
         self.assertIn("/home/user/docker/kiwi/cloud-accounts.env", sh)
         r = subprocess.run(["bash", "-n", os.path.join(out, "kiwi", "cloud-accounts.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        with open(os.path.join(self.render("cloud-plain", SH3), "docker-compose.yml")) as f:
-            pass
-        self.assertFalse(os.path.isfile(os.path.join(self.render("cloud-plain2", SH3), "kiwi", "cloud-accounts.sh")))
+        plain = self.render("cloud-plain", SH3)
+        for path in ("kiwi/cloud-accounts.sh", "kiwi/cloud-accounts.env", "host-units/kn-cloud-accounts.service"):
+            self.assertFalse(os.path.exists(os.path.join(plain, path)), path)
 
     def test_paperless_signs_people_in_with_the_networks_accounts(self):
         n = json.loads(json.dumps(SH3))
@@ -11356,10 +11376,6 @@ class TestWriteThroughLinks(unittest.TestCase):
             self.assertEqual(util.read_text(os.path.join(ram, "fleet.yaml")), "new\n")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestLanGroups(unittest.TestCase):
     setUp, tearDown, render, write = TestRender.setUp, TestRender.tearDown, TestRender.render, TestRender.write
 
@@ -12951,3 +12967,7 @@ PY
                 f.write(cuts)
             r = subprocess.run(["bash", "-uc", 'conf=wg0.conf cut=cut-keys; wg() { echo "$*"; }\n' + fns + "drop"], cwd=self.tmp, capture_output=True, text=True)
             self.assertEqual(r.stdout.splitlines(), ["set wg0 peer %s remove" % k for k in want], r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

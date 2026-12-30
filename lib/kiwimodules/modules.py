@@ -1741,7 +1741,7 @@ class Renderer:
 
     # ---- nginx aggregation ---------------------------------------------------------
     def nginx_blocks(self, spec, ordered, base):
-        upstreams, servers = [], []
+        servers = []
         for name in ordered:
             mod = self.ms.get(name)
             if not mod.nginx or (isinstance(mod.nginx, dict) and mod.nginx.get("aggregator")):
@@ -1757,7 +1757,6 @@ class Renderer:
                 if not isinstance(u, dict) or not u.get("name") or not u.get("server"):
                     raise KiwiError("%s: upstream needs name: and server:" % what)
                 uname, userver = self.expand(u["name"], ctx, what), self.expand(u["server"], ctx, what)
-                upstreams.append({"name": uname, "server": userver})
                 alias[uname] = userver
             entries = list(nx.get("servers") or [])
             if nx.get("server_name"):
@@ -1831,7 +1830,7 @@ class Renderer:
         public = bool((spec.module_config.get("reverse-proxy") or {}).get("public"))
         for s in servers:
             s["public"] = public and not (s["server_name"] + ".").endswith(".%s." % spec.domain)
-        return upstreams, servers
+        return servers
 
     @staticmethod
     def check_names(spec, s):
@@ -1868,7 +1867,7 @@ class Renderer:
         records must carry for this host. Cheap: no compose rendering."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers] + [s["alias"] for s in servers if s["alias"] and s["alias"] != s["server_name"]]
 
     def admin_names(self, spec):
@@ -1877,7 +1876,7 @@ class Renderer:
         the cache. Who on the VPN may open them is decided apart from the apps."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers if s.get("admin")]
 
     def mesh_only_names(self, spec):
@@ -1886,7 +1885,7 @@ class Renderer:
         machine's address at home."""
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
-        _upstreams, servers = self.nginx_blocks(spec, ordered, base)
+        servers = self.nginx_blocks(spec, ordered, base)
         return [s["server_name"] for s in servers if s.get("mesh_only")]
 
     # ---- logins ----------------------------------------------------------------------
@@ -1898,7 +1897,7 @@ class Renderer:
         ordered = self.ms.resolve(spec.modules, spec.node_type, spec.without)
         base = self.base_context(spec, ordered)
         # a site is served by the reverse proxy: without one, nothing answers at its name
-        servers = self.nginx_blocks(spec, ordered, base)[1] if "reverse-proxy" in ordered else []
+        servers = self.nginx_blocks(spec, ordered, base) if "reverse-proxy" in ordered else []
         out = []
         for name in ordered:
             mod = self.ms.get(name)
@@ -1998,7 +1997,7 @@ class Renderer:
         base = self.base_context(spec, ordered)
         names = []
         if (spec.module_config.get("reverse-proxy") or {}).get("public"):      # web sites: only with a public proxy
-            _up, servers = self.nginx_blocks(spec, ordered, base)
+            servers = self.nginx_blocks(spec, ordered, base)
             names = [s["server_name"] for s in servers if s["public"]]
         ports = []
         for name in ordered:
@@ -2084,21 +2083,20 @@ class Renderer:
         prefix = base["container_prefix"]
 
         # cross-module facts first: the compose fragments read them too
-        upstreams, servers = self.nginx_blocks(spec, own, base)
-        base["upstreams"], base["servers"] = upstreams, servers
+        servers = self.nginx_blocks(spec, own, base)
+        base["servers"] = servers
         for s in servers:
             self.check_names(spec, s)
             self.stays_inside(spec, s)
         base["public_names"] = [s["server_name"] for s in servers if s["public"]]
         # the proxy as it is once the parts kept ready run here: a switch puts it in place
         # (kiwi-stack ready start) and their names answer here in seconds, before the apply
-        ready_proxy = None
+        ready_servers = None
         if ready:
-            r_up, r_servers = self.nginx_blocks(spec, ordered, base)
-            for s in r_servers:
+            ready_servers = self.nginx_blocks(spec, ordered, base)
+            for s in ready_servers:
                 self.check_names(spec, s)
                 self.stays_inside(spec, s)
-            ready_proxy = {"upstreams": r_up, "servers": r_servers}
         rp = spec.module_config.get("reverse-proxy") or {}
         base["exposed"] = rp.get("exposed") or {}
         base["f2b_jails"] = self.login_jails(spec, own, base)
@@ -2165,8 +2163,8 @@ class Renderer:
                 bundle.add_file(rel, text, int(out.get("mode", 0o644)), name)
                 if out.get("live"):     # dnsmasq's hostsdir: read again by the running part (module.yaml `live`)
                     bundle.live.add(rel.strip("/"))
-                if name == "reverse-proxy" and key == "nginx" and ready_proxy:
-                    text = self.render_text(mod.template(key), dict(fctx, **ready_proxy),
+                if name == "reverse-proxy" and key == "nginx" and ready_servers is not None:
+                    text = self.render_text(mod.template(key), dict(fctx, servers=ready_servers),
                                             "modules/%s/%s" % (name, fname))
                     bundle.add_file(re.sub(r"\.conf$", "", rel) + "-ready.conf", text, int(out.get("mode", 0o644)), name)
             # embedded files (file-type settings): where the module says they go

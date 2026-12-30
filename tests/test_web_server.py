@@ -57,7 +57,7 @@ class Names(unittest.TestCase):
 
     def conf(self, servers=(), **kw):
         args = dict(servers=[dict(dict(alias="", comment="x", proxy_pass="http://x", extra_directives=[], extra_locations=[], public=False,
-                                       websocket=False, hsts=None, same_as=""), **s) for s in servers], upstreams=[], machine_registry="https://status.box.home/api/registry?machine=gate",
+                                       websocket=False, hsts=None, same_as=""), **s) for s in servers], machine_registry="https://status.box.home/api/registry?machine=gate",
                     machine_page="https://status.box.home/?machine=gate", rate_limit=20, public_names=[], tls_profile="standard", hsts=True)
         args.update(kw)
         return self.render("reverse-proxy/nginx.conf", **args)
