@@ -1822,17 +1822,23 @@ test_yield() {
 # Has one snapshot of this machine that went through every file of this folder, with the size and the time it has here? An older copy of it is
 # none: the newest one may never have reached a server. A listing that broke off is no answer. By restic's words and not by its JSON: a
 # machine with CoreOS has no Python
-dump_saved() { # MODULE
-    local TARGET all id list want path=/source$DIR/dumps/$1
-    want=$(TZ=UTC find -P "$1" -xdev -type f -printf "%s %TY-%Tm-%Td %TT $path/%P\n" | sed -E 's/^([0-9]+ [0-9-]+ [0-9:]{8})[.][0-9]+ /\1 /' | sort) || return 1
+dump_files() { # FOLDER MODULE: its files, as dump_saved() reads them from a server
+    TZ=UTC find -P "$1" -xdev -type f -printf "%s %TY-%Tm-%Td %TT /source$DIR/dumps/$2/%P\n" | sed -E 's/^([0-9]+ [0-9-]+ [0-9:]{8})[.][0-9]+ /\1 /' | sort
+}
+
+dump_saved() { # FOLDER MODULE
+    local TARGET all id list want lost path=/source$DIR/dumps/$2
+    want=$(dump_files "$1" "$2") || return 1
     [[ -n $want ]] || return 1
     for TARGET in "${TARGETS[@]}"; do
-        all=$(listed "$1" frozen) || continue
+        (( SECONDS < EXPIRE_UNTIL )) || return 1        # (the next backup or restore waits behind this: the rest is for another night)
+        all=$(listed "$2" frozen) || continue
         while read -r _ id; do
             [[ $id =~ ^[0-9a-f]{8,64}$ ]] || continue
+            (( SECONDS < EXPIRE_UNTIL )) || return 1
             list=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls --long --recursive "$id" "$path") || break
             list=$(sed -nE 's/^-[^ ]{9} +[0-9]+ +[0-9]+ +([0-9]+ [0-9-]{10} [0-9:]{8} )/\1/p' <<<"$list" | sort) || break
-            [[ -n $(comm -23 <(echo "$want") <(echo "$list")) ]] || return 0
+            lost=$(comm -23 <(echo "$want") <(echo "$list")) && [[ -z $lost ]] && return 0
         done < <(sort -rn <<<"$all")
     done
     return 1
@@ -1850,11 +1856,14 @@ dump_date() { # FOLDER
     date -u -d "@${times##*$'\n'}" +%F
 }
 
-finish_dump() { # A rename on the same disk committed the deletion. Only finish that very directory.
-    local path=$1 app day inode
+finish_dump() { # RENAMED [FILES]: out of its app's way by a rename. It goes when its files are still those a server was found to have
+    # (FILES); one that a power cut left here is looked for on the servers once more, as far as it is still there
+    local path=$1 was=${2:-} now app day inode
     [[ $path =~ ^\.deleting\.([a-z0-9-]+)\.([0-9]{4}-[0-9]{2}-[0-9]{2})\.([0-9]+)$ ]] || return 1
     app=${BASH_REMATCH[1]} day=${BASH_REMATCH[2]} inode=${BASH_REMATCH[3]}
     [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $path && -d $path && $(stat -c %i "$path") == "$inode" ]] || return 1
+    now=$(dump_files "$path" "$app") || return 1
+    if (( $# > 1 )); then [[ $now == "$was" ]] || return 1; else [[ -z $now ]] || dump_saved "$path" "$app" || return 1; fi
     dump_date "$path" >/dev/null && sync . && rm -rf --one-file-system -- "${path:?}" || return 1
     echo "backup: The local database copy of $app dated $day UTC was deleted."
 }
@@ -1880,24 +1889,30 @@ unused_dump() { # MODULE
         dns)          units+=({{ container_prefix }}-pihole) ;;
         firefox-sync) units+=({{ container_prefix }}-ffsync {{ container_prefix }}-ffsync-db) ;;
     esac
-    for unit in "${units[@]}"; do masked "$unit" && return 1; done
+    # (no answer is no "not masked")
+    for unit in "${units[@]}"; do
+        mark=$(systemctl show -p LoadState --value "$unit.service" 2>/dev/null) && [[ -n $mark && $mark != masked ]] || return 1
+    done
 {% endif %}
     dump_date "$m"
 }
 
 expire_dump() { # MODULE
-    local m=${1:-} day inode dest
+    local m=${1:-} day inode dest was
     [[ $m =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 1
     day=$(unused_dump "$m") && [[ -n $day ]] || return 1
-    inode=$(stat -c %i "$m") && dump_saved "$m" || return 1
+    inode=$(stat -c %i "$m") && was=$(dump_files "$m" "$m") && dump_saved "$m" "$m" || return 1
     # A server can take minutes to answer. Check again before the rename.
     dest=.deleting.$m.$day.$inode
     [[ $(unused_dump "$m") == "$day" && $(stat -c %i "$m") == "$inode" ]] || return 1
-    [[ ! -L $dest && ! -e $dest ]] && mv -T -- "$m" "$dest" && finish_dump "$dest"
+    [[ ! -L $dest && ! -e $dest ]] && mv -T -- "$m" "$dest" || return 1
+    finish_dump "$dest" "$was" && return 0
+    [[ -e $m || -L $m || ! -d $dest ]] || mv -T -- "$dest" "$m"         # something came to it meanwhile
+    return 1
 }
 
 expire_dumps() (
-    local f
+    local f EXPIRE_UNTIL=$(( SECONDS + 600 ))
     export LC_ALL=C
     [[ $DIR == /* && ! -L $DIR && ! -L $DIR/dumps ]] && cd -P -- "$DIR/dumps" || exit 0
     command -v mountpoint >/dev/null || exit 0

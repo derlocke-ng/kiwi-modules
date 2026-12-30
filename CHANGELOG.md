@@ -4,7 +4,8 @@
 
 - **VPN server 1.22.2: after a master restarts, its devices are back at once.** With Podman some took up to two minutes (127 to 133 seconds
   in six runs, 0 to 6 seconds now): what they sent while the VPN server was still starting kept them on a dead path. That traffic is now
-  dropped until the VPN server runs. Nothing else on the machine changes; until now a kernel setting for all UDP traffic was shortened.
+  dropped until the VPN server runs. The kernel setting for all UDP traffic, which was shortened for this, stays as the system has it.
+  On Docker, where devices are back after 5 to 6 seconds, nothing changes.
 - **VPN server 1.22.2: on a master with Docker the link to the other master comes back after a restart.** It stayed away until the next
   apply, so a device that only one master heard could not be reached from the other one.
 - **Backup 1.8.3** deletes a removed app's local database dumps once the newest file is 90 days old.

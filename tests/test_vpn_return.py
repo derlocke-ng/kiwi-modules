@@ -18,25 +18,18 @@ class VpnReturn(unittest.TestCase):
         rules.setUpClass()
         return rules.render("vpn-server/kn-wg-conntrack.service", **dict(dict(wg_port=51820, masters_port=51823, public_ip="", other_master="", network_name="kiwi"), **changes))
 
-    def rule(self, docker=None, nft=True, **changes):
-        """What the unit gives nft to load, after "accept;". `docker`: this machine's daemon.json."""
+    def rule(self, nft="while read -r x; do echo \"$x\"; done", **changes):
+        """What the unit gives nft to load, after "accept;". `nft`: what the program does here; None: there is none."""
         start = re.search(r'^ExecStart=/bin/bash -c "(.*)"$', self.unit(**changes), re.M).group(1)
         with tempfile.TemporaryDirectory() as d:
-            for name in ("tr", "grep"):
-                os.symlink(shutil.which(name), os.path.join(d, name))
             if nft:
                 with open(os.path.join(d, "nft"), "w") as fh:
-                    fh.write("#!/bin/sh\nwhile read -r x; do echo \"$x\"; done\n")
+                    fh.write("#!/bin/sh\n%s\n" % nft)
                 os.chmod(fh.name, 0o755)
-            if docker is not None:
-                with open(os.path.join(d, "daemon.json"), "w") as fh:
-                    fh.write(docker)
-            for was, new in (("PATH=/usr/sbin:/sbin:$PATH", "PATH=" + d), ("/etc/docker/daemon.json", d + "/daemon.json"), (" /etc/default/docker", ""),
-                             (" /etc/systemd/system/docker.service* /usr/lib/systemd/system/docker.service", " " + d + "/none")):
-                self.assertEqual(start.count(was), 1 if "docker" not in was or changes.get("runtime") == "docker" else 0, was)
-                start = start.replace(was, new)
-            got = subprocess.run(["/bin/bash", "-c", start], capture_output=True, text=True, timeout=20)
+            self.assertEqual(start.count("PATH=/usr/sbin:/sbin:$PATH"), 1)
+            got = subprocess.run(["/bin/bash", "-c", start.replace("PATH=/usr/sbin:/sbin:$PATH", "PATH=" + d)], capture_output=True, text=True, timeout=20)
         self.assertEqual((got.returncode, got.stderr), (0, ""))
+        self.said = got.stdout
         return got.stdout.partition("policy accept; ")[2].partition("}; }")[0].strip()
 
     def test_the_ports_it_is_for(self):
@@ -46,18 +39,28 @@ class VpnReturn(unittest.TestCase):
         # published on one address: another address's port is somebody else's
         self.assertEqual(self.rule(public_ip="203.0.113.7"), "iifname != { lo, kiwi } ip daddr 203.0.113.7 udp dport { 51820 } drop;")
 
-    def test_what_docker_takes_there_through_its_own_program_is_never_dropped(self):
-        self.assertIn(" drop;", self.rule(runtime="docker"))
-        self.assertIn(" drop;", self.rule(runtime="docker", docker='{\n  "iptables": true, "icc": false, "ip6tables": false }'))
-        self.assertEqual(self.rule(runtime="docker", docker='{\n  "log-driver": "journald",\n  "iptables" : false\n}\n'), "")
+    def test_a_listen_address(self):
+        self.assertEqual(self.rule(listen="192.0.2.5"), "iifname != { lo, kiwi } ip daddr 192.0.2.5 udp dport { 51820 } drop;")
+        self.assertEqual(self.rule(listen="192.0.2.5", public_ip="203.0.113.7"), "iifname != { lo, kiwi } ip daddr 203.0.113.7 udp dport { 51820 } drop;")
+        for every in ("", "0.0.0.0"):       # (as Podman reads it: every IPv4 address)
+            self.assertEqual(self.rule(public_ip=every), "iifname != { lo, kiwi } meta nfproto ipv4 udp dport { 51820 } drop;", every)
         self.assertEqual(self.rule(public_ip="[2001:db8::7]"), "")          # (IPv6: the container has none)
 
-    def test_a_machine_without_nft(self):
-        self.assertEqual(self.rule(nft=False), "")
+    def test_docker_has_no_rule(self):
+        """docker-proxy takes packets on the machine itself: a rule there cut every peer off (lab, 30 Dec 2026, "iptables": false)."""
+        unit = self.unit(runtime="docker")
+        self.assertNotIn("nft ", unit)
+        self.assertIn("nf_conntrack_udp_timeout=3'", unit)
+
+    def test_nothing_fails_without_nft_or_when_it_says_no(self):
+        self.assertEqual(self.rule(nft=None), "")
+        self.assertEqual(self.said, "")
+        self.rule(nft="exit 1")             # (rule() asks for exit 0)
+        self.assertIn("nft did not take the rule", self.said)
 
     def test_it_is_there_before_the_first_packet_and_stays_while_the_stack_is_stopped(self):
         unit = self.unit()
-        self.assertIn("\nBefore=network-pre.target kiwi-stack.service\n", unit)
+        self.assertRegex(unit, r"\nBefore=network-pre.target [a-z]*-vpn-server.service\n")
         self.assertIn("\nDefaultDependencies=no\n", unit)
         self.assertIn("\nAfter=nftables.service\n", unit)       # (Debian's empties every table as it starts)
         self.assertNotIn("ExecStop", unit)
