@@ -8,10 +8,16 @@
 - **SFTP:** rclone keeps an unfinished file under a temporary name (`NAME.5fa13189.partial`). These files are left out of every restore
   and every comparison now. One that is older than a day is deleted at the end of a night's copy that went well.
 - **WebDAV:** rclone writes under the real name at once. Before its first file, each night now writes a record at the other place: what it
-  sends for the first time. A night that ended well closes it. A restore leaves out an unreadable file only when an open record shows that
-  no backup needs it, and names it. When the record cannot be written, nothing goes there that night, and the copy counts as failed.
-- **A restore checks every file against its name**, the SHA-256 of what it holds. A damaged file that a backup may need stops the
-  automatic return, and the message names the file. `backup-offsite.sh restore NAME DIR` still fetches all the others. `DIR` may be relative.
+  sends for the first time, and what it sends again because it is damaged or gone there. A night that ended well closes the record. A restore
+  leaves out an unreadable file only when an open record shows that no backup needs it, and names it. When the record cannot be written,
+  nothing goes there that night, and the copy counts as failed.
+- **A restore says when a file is missing.** It checks every file against its name, the SHA-256 of what it holds, and looks for the files that
+  the record has on their way. Without this check, a pack that was damaged at the other place and whose second sending was cut off was
+  missing after a restore without a word. Now the automatic return stops, `backup-offsite.sh restore NAME DIR` ends with an error, and both
+  name every missing or damaged file, one per line. All the others are in `DIR`. A repository without its `config` counts as not whole.
+- `backup-offsite.sh restore NAME/snapshots DIR` still fetches a part of a repository, without this check. `DIR` may be relative.
+- **A backup that ends while a night makes its list** goes there whole or not at all. Before, its index could go without its pack, and the
+  night still said that all was done.
 - **A loss after a first copy that was cut off:** no backup had been completed at the other place yet. The new store says so, puts what
   is there aside into `.gone` for 30 days, and does not take packs without a backup for its repository.
 - **A night sends what the store held when it began.** A backup made meanwhile goes the next night.
