@@ -1819,16 +1819,20 @@ test_yield() {
     return 1
 }
 
-# Has a snapshot of this machine that went through a regular file in this folder? Its folders alone, or a link, are no copy. A listing that
-# broke off is no answer. By restic's words and not by its JSON: a machine with CoreOS has no Python
+# Has one snapshot of this machine that went through every file of this folder, with the size and the time it has here? An older copy of it is
+# none: the newest one may never have reached a server. A listing that broke off is no answer. By restic's words and not by its JSON: a
+# machine with CoreOS has no Python
 dump_saved() { # MODULE
-    local TARGET all id list path=/source$DIR/dumps/$1
+    local TARGET all id list want path=/source$DIR/dumps/$1
+    want=$(TZ=UTC find -P "$1" -xdev -type f -printf "%s %TY-%Tm-%Td %TT $path/%P\n" | sed -E 's/^([0-9]+ [0-9-]+ [0-9:]{8})[.][0-9]+ /\1 /' | sort) || return 1
+    [[ -n $want ]] || return 1
     for TARGET in "${TARGETS[@]}"; do
         all=$(listed "$1" frozen) || continue
         while read -r _ id; do
-            [[ -n $id ]] || continue
+            [[ $id =~ ^[0-9a-f]{8,64}$ ]] || continue
             list=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls --long --recursive "$id" "$path") || break
-            grep -E '^-[^ ]{9} ' <<<"$list" | grep -qF -- " $path/" && return 0
+            list=$(sed -nE 's/^-[^ ]{9} +[0-9]+ +[0-9]+ +([0-9]+ [0-9-]{10} [0-9:]{8} )/\1/p' <<<"$list" | sort) || break
+            [[ -n $(comm -23 <(echo "$want") <(echo "$list")) ]] || return 0
         done < <(sort -rn <<<"$all")
     done
     return 1
@@ -1858,13 +1862,13 @@ finish_dump() { # A rename on the same disk committed the deletion. Only finish 
 unused_dump() { # MODULE
     local m=$1 mark d
     [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $m && -d $m ]] || return 1
-    [[ ! -v "FROZEN[$m]" && ! -v "BULK[$m]" && " ${MODULES[*]} " != *" $m "* ]] || return 1
+    [[ ! -v "FROZEN[$m]" && ! -v "BULK[$m]" && " {{ modules | join(' ') }} " != *" $m "* ]] || return 1      # (also what is only kept ready here)
     for mark in "${restore_marks[@]}"; do
         [[ $mark != "$DIR/not-back/$m" && $mark != "$DIR/not-back/.$m.unmask" ]] || return 1
     done
     for d in "$DIR"/{holds,to-import,not-back}; do
         [[ ! -L $d ]] || return 1
-        for mark in "$d/$m" "$d/.$m" "$d/.$m".* "$d/$m.old"; do
+        for mark in "$d/$m" "$d/$m".* "$d/.$m" "$d/.$m".*; do
             [[ ! -L $mark && ! -e $mark ]] || return 1
         done
     done
@@ -1921,7 +1925,7 @@ case "${1:-}" in
                 for m in "${MODULES[@]}"; do [[ -z ${ASIDE[$m]} ]] || take_in "$m" || true; done ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
-                nightly=''
+                nightly='' restore_marks=()
                 if (( $# == 1 )); then
                     nightly=yes
                     # unmask_left and gone_apps can clear these marks before the backup.

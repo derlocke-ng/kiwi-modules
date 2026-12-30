@@ -96,10 +96,11 @@ part of the app that is frozen during the backup.
 
 After you remove the app, the nightly backup keeps that local folder until its newest
 file is at least 90 days old. It deletes the folder only if a backup server still lists
-at least one file in that folder in a completed snapshot of this machine. If no server
-can confirm that, the local copy stays. The check runs again the next night.
+every file of it, with the same size and time, in one completed snapshot of this machine.
+If no server can confirm that, the local copy stays. The check runs again the next night.
 
-The copy also stays while the app has a hold, a pending import or a mark from a restore
+The copy also stays while the app is kept ready here for another machine, or has a folder in
+`kiwi/backup/holds`, a pending import or a mark from a restore
 or move. A restore and a backup of one app leave these copies alone. When the nightly
 run deletes a copy, it logs the app's name and the date of the newest file in UTC.
 
