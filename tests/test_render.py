@@ -10861,7 +10861,7 @@ class TestGit(unittest.TestCase):
             self.assertIn("KS_STACK_USER='stack'", read(out, "stack.sh"))
             service = self.services(out)["kn-git"]
             self.assertEqual(service["command"], ["/kiwi-start.sh", "as-owner"])
-            self.assertEqual(service["healthcheck"]["test"][1:7], ["/bin/su", "-p", "-s", "/bin/sh", "git", "-c"])
+            self.assertEqual(service["healthcheck"]["test"][1:6], ["/bin/su", "-p", "-s", "/bin/sh", "-c"])
             if runtime == "podman":
                 self.assertIn("Exec=/kiwi-start.sh as-owner\n", read(out, "quadlets/kn-git.container"))
             # Only the image's passwd and group files may change. The data can belong to a different
@@ -10877,15 +10877,13 @@ class TestGit(unittest.TestCase):
             for name, text in (("passwd", "git:x:1000:1000::/var/lib/gitea/git:/bin/sh"), ("group", "git:x:1000:")):
                 with open(box + "/" + name, "w") as f:
                     f.write(text + "\n")
-            for uid, gid in ((1000, 1000), (1001, 1201), (1001, 1201), (2312, 2313), (0, 0)):
+            for uid, gid in ((1000, 1000), (0, 0), (1001, 1201), (1001, 1201), (2312, 2313)):
                 mock = """stat() { [ "$*" = '-c %%u:%%g /var/lib/gitea' ] || exit 1; echo %d:%d; }
 id() { case "$1" in -u) cut -d: -f3 %s/passwd ;; -g) cut -d: -f4 %s/passwd ;; esac; }
 """ % (uid, gid, box, box)
                 result = subprocess.run(["sh", "-c", mock + script, "start", "as-owner"], text=True, capture_output=True, timeout=5)
-                if uid == 0:
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(result.stdout, "")
-                    continue
+                if uid == 0:        # (a folder of root's stays as it was: Forgejo keeps the image's number)
+                    uid = gid = 1000
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), "-p -s /bin/sh git /kiwi-start.sh")
                 self.assertIn("git:x:%s:%s:" % (uid, gid), read(box, "passwd"))
