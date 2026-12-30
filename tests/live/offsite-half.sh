@@ -2,7 +2,8 @@
 # Drill: a night of the offsite copy that is cut off in the middle of a pack, with the real rclone against its own SFTP and WebDAV
 # servers, with and without encrypted names. As root on a lab machine that has the images and no internet need.
 #   tests/live/offsite-half.sh [WORKDIR] [OLD-SCRIPT.j2]   (from the checkout; podman, python3 with PyYAML and Jinja2, ssh-keyscan; 1 GB free)
-# Checked for each place: what the cut left there; the whole repository comes back by hand (restore) and by itself (first); a young half
+# Checked for each place: a cut in the first night, and the loss after it: nothing to bring back, and a new store goes on; a pack that came
+# during a night waits for the next, which is cut off in the middle of it; what the cut left there; the whole repository comes back by hand (restore) and by itself (first); a young half
 # file stays, one a day old goes after a night that ended well, and nothing else does. OLD-SCRIPT: what that one does instead, only said.
 # To WebDAV rclone writes under the real name at once: what is cut off there stays out by the record of that night, at the edge of one of
 # rclone's blocks (it is decrypted then, and short) and in the middle of one; and a pack of the first night that is cut short stops both.
@@ -28,7 +29,13 @@ for rel, (text, mode) in b.files.items():
 P
 put() { head -c "$2" /dev/urandom > "$D/new"; local s; s=$(sha256sum < "$D/new" | cut -d' ' -f1); mkdir -p "$R/$1"; mv "$D/new" "$R/$1/$s"; echo "$R/$1/$s"; }     # FOLDER BYTES
 night() { bash "$D/d/kiwi/backup-offsite.sh" "$@" > "$D/said" 2>&1; }
-there() { (cd "$D/place" && find "store/$repo" -type f | sort); }     # (without .gone, where the record of the night is)
+forget_all() { rm -f "$D"/d/kn-backup-server/{offsite-{first,last,listed,pending,state,sending,cut,shrunk,away},offsite-pruned.*,.pruning.*}; }        # (a new machine)
+coming() { # BYTES: until that much of a file that was not there is there
+    local x; for _ in $(seq 600); do x=$(comm -13 "$D/first" <(there) | while read -r f; do [[ $(stat -c %s "$D/place/$f" 2>/dev/null || echo 0) -gt $1 ]] && echo "$f" && break; done); [[ -z $x ]] || return 0; sleep 0.2; done; }
+cut_night() { # a night, killed when more than 3 MB of a file that was not there are there
+    local p; night & p=$!; coming 3000000
+    kill -9 $p; podman ps --format '{{.ID}} {{.Names}}' --filter ancestor=$img | grep -v " $n\$" | cut -d' ' -f1 | xargs -r podman kill -s KILL >/dev/null; wait $p 2>/dev/null; sleep 2; }
+there() { (cd "$D/place" && if [[ -n $repo ]]; then find "store/$repo" -type f; else find store -type f -size +1k ! -name '*.age*'; fi | sort); }    # (without .gone, where the record of the night is)
 all_of() { [[ $(sums "$1") == "$(cat "$D/here")" ]]; }          # the first night's files as they were, and nothing else
 sums() { (cd "$1" && find . -type f | xargs sha256sum | sort); }
 for kind in sftp webdav; do for names in standard plain; do
@@ -39,12 +46,15 @@ for kind in sftp webdav; do for names in standard plain; do
     url=http://127.0.0.1:22026/store; [[ $kind != sftp ]] || url=sftp://127.0.0.1:22026/store
     python3 "$D/render.py" "$src" "$D/d" "$url" $names -; [[ -f $D/d/kiwi/backup-offsite.sh ]] || { echo "does not render"; exit 1; }
     mkdir -p "$R"; head -c 155 /dev/urandom > "$R/config"; put keys 400 >/dev/null; for i in 1 2 3 4; do put data/0$i 300000; put snapshots 300; done >/dev/null; put index 3000 >/dev/null
-    night; ok $? "a night ($(tail -n 1 "$D/said"))"
-    repo=$(cd "$D/place/store" && find . -type f | cut -d/ -f2 | sort | uniq -c | sort -n | awk 'END { print $2 }'); there > "$D/first"; sums "$R" > "$D/here"
-    pack=$(put data/07 30000000)
-    night & p=$!; for _ in $(seq 600); do x=$(comm -13 "$D/first" <(there) | head -n 1); [[ -n $x && $(stat -c %s "$D/place/$x") -gt 3000000 ]] && break; sleep 0.2; done
-    kill -9 $p; podman ps --format '{{.ID}} {{.Names}}' --filter ancestor=$img | grep -v " $n\$" | cut -d' ' -f1 | xargs -r podman kill -s KILL >/dev/null; wait $p 2>/dev/null; sleep 2
-    x=$(comm -13 "$D/first" <(there)); [[ -n $x ]]; ok $? "cut off in the middle of a pack of 30000000 bytes; it left $(for f in $x; do echo "${f: -30} $(stat -c %s "$D/place/$f")"; done | tr '\n' ' ')"
+    first=$(put data/08 30000000); : > "$D/first"; repo=; cut_night; x=$(there | wc -l); [[ $x -gt 0 ]]; ok $? "the first night is cut off in the middle of a pack; $x files are there"
+    rm -f "$first"; mv "$R" "$D/lost"; forget_all; night first; r=$?; [[ $r == 0 && ! -e $R ]] && grep -aq 'no backup of it had been completed' "$D/said"; ok $? "lost after it: nothing to bring back (exit $r: $(grep -a '^a.home' "$D/said" | tail -n 1))"
+    rm -rf "$R"; mv "$D/lost" "$R"; forget_all; : > "$D/d/kn-backup-server/offsite-first"
+    night; ok $? "a new store's night ($(tail -n 1 "$D/said"))"
+    there > "$D/first"; put data/09 9000000 >/dev/null; night & p=$!; coming 1000000; pack=$(put data/07 30000000); wait $p; ok $? "a night while a pack of 30000000 bytes is made here ($(tail -n 1 "$D/said"))"
+    repo=$(cd "$D/place/store" && find . -type f | cut -d/ -f2 | sort | uniq -c | sort -n | awk 'END { print $2 }'); there > "$D/first"; mv "$pack" "$D/pack"; sums "$R" > "$D/here"; mv "$D/pack" "$pack"
+    [[ $(wc -l < "$D/first") == "$(wc -l < "$D/here")" ]]; ok $? "that pack waits for the next night"
+    cut_night
+    x=$(comm -13 "$D/first" <(there)); [[ -n $x ]]; ok $? "cut off in the middle of it; it left $(for f in $x; do echo "${f: -30} $(stat -c %s "$D/place/$f")"; done | tr '\n' ' ')"
     # the pack is taken away by a clean-up, and the machine is lost with its store
     night pruning a.home; rm -f "$pack"; night forgot a.home; night pruned a.home; ok $? "a clean-up took that pack away here"
     if [[ -n $old ]]; then
@@ -58,7 +68,7 @@ for kind in sftp webdav; do for names in standard plain; do
         y=$(head -n 400 "$D/first" | xargs -I {} stat -c '%s {}' "$D/place/{}" | sort -n | tail -n 1); y=$D/place/${y#* }; cp -p "$y" "$D/whole"; truncate -s -100 "$y"
         night restore a.home "$D/back"; r=$?; [[ $r != 0 ]] && grep -aq 'a.home: not whole' "$D/said"; ok $? "a pack of the first night cut short stops it (exit $r: $(tail -n 1 "$D/said" | cut -c1-120))"; rm -rf "$D/back"; cp -p "$D/whole" "$y"
     fi
-    mv "$R" "$D/lost"; rm -f "$D"/d/kn-backup-server/offsite-{first,last,listed,pending,state}
+    mv "$R" "$D/lost"; forget_all
     night first; r=$?; [[ $r == 0 ]] && all_of "$R"; ok $? "the new store gets all of it by itself (exit $r: $(grep -av NOTICE "$D/said" | tail -n 1 | cut -c1-150))"
     [[ -d $R ]] || mv "$D/lost" "$R"; rm -rf "$D/lost"
     night; ok $? "the next night ($(tail -n 1 "$D/said"))"

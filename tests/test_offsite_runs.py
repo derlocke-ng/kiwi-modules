@@ -39,7 +39,7 @@ def where(p):
     if p.startswith("dav:kiwi"): return F + "/there" + p[8:]           # (the folder the crypt layer is in, as the place sees it)
     if p.startswith("dav:"): return F + "/home/" + p[4:]              # (an SFTP account's home: an address without a folder)
     top = "/" + p.split("/")[1]; return vols[top] + p[len(top):]
-skip, backup, words, only, i, rules = [], "", [], None, 1, []
+skip, backup, words, only, i, rules, old = [], "", [], None, 1, [], None
 glob = lambda g: re.compile("(^|.*/)" + g[2:-2] + "$") if g.startswith("{{") else re.compile("^" + re.escape(g).replace(r"\*\*", ".*").replace(r"\*", "[^/]*") + "$")
 cut = {"--max-duration": None, "--max-transfer": None}
 while i < len(a):
@@ -89,10 +89,15 @@ elif cmd == "deletefile": os.remove(where(words[0]))
 elif cmd == "delete":
     if os.path.exists(F + "/no-delete"): sys.stderr.write("ERROR : Couldn't delete: permission denied\n"); sys.exit(1)
     for rel in list(files(where(words[0]))):
-        if os.path.getmtime(where(words[0]) + rel) < old: os.remove(where(words[0]) + rel)
+        if old is None or os.path.getmtime(where(words[0]) + rel) < old: os.remove(where(words[0]) + rel)
+elif cmd == "cat" and os.path.exists(F + "/no-answer") and words[0].startswith("kiwi:.gone/sending/"):
+    sys.stderr.write("ERROR : connection lost\n"); sys.exit(1)
+elif cmd == "cat" and open(where(words[0]), "rb").read() == b"half":
+    sys.stderr.write("ERROR : x: Failed to cat: failed to authenticate decrypted block - bad password?\n"); sys.exit(1)
 elif cmd == "cat":
     s = open(where(words[0]), "rb").read(); sys.stdout.buffer.write(s); sys.stdout.flush(); sys.exit(0 if s else 1)
 elif cmd == "purge": shutil.rmtree(where(words[0]))
+elif cmd == "rmdir": os.rmdir(where(words[0]))
 elif cmd == "check":                    # (--one-way --download --combined -: "= name" for one equal byte for byte)
     if os.path.exists(F + "/no-check"): sys.exit(2)
     src, dst = where(words[0]), where(words[1])
@@ -102,6 +107,8 @@ elif cmd == "check":                    # (--one-way --download --combined -: "=
 elif cmd == "copyto":
     if os.path.exists(F + "/no-copyto"): sys.exit(1)
     src, dst = where(words[0]), where(words[1])
+    if words[1].startswith("kiwi:.gone/sending/") and os.path.exists(F + "/record-cut"):       # (cut off, and rclone says so; or a server that says nothing)
+        os.makedirs(os.path.dirname(dst), exist_ok=True); open(dst, "w").write(open(src).read()[:-9]); sys.exit(int(open(F + "/record-cut").read()))
     os.makedirs(os.path.dirname(dst), exist_ok=True); shutil.copy(src, dst)
     if os.path.exists(F + "/hook-copyto") and os.path.basename(dst) == open(F + "/hook-copyto").read():
         open(dst, "w").write("age-encr"); sys.exit(1)               # (cut off half way)
@@ -391,10 +398,14 @@ elif cmd == "lsf":'''))
         # a look that fails is no look, and one that comes back short is a difference
         last = self.state()["complete"]
         for look in ("fails", "short"):
-            self.fake_file("look-" + look, "")
+            self.fake_file("each", 'touch "$FAKE/look-%s"' % look)       # (after the listing for the night's record)
             self.assertEqual(self.copy(), 1, self.said)
+            os.remove(self.fake + "/each")
             self.assertEqual((self.state()["result"], self.state()["complete"]), ("failed", last), self.said)
             self.assertIn("not done" if look == "fails" else "not complete", self.said)
+            if look == "fails":
+                self.assertEqual(self.copy(), 1, self.said)
+                self.assertIn("what the copy at the other place holds could not be read: it is tried again tomorrow", self.said)
             os.remove(self.fake + "/look-" + look)
         # the store's disk went as the last step began: nothing here is no sign that everything is there
         self.fake_file("each", 'echo x >> "$FAKE/steps"; [ "$(wc -l < "$FAKE/steps")" != 3 ] || mv "%s/sh3.home" "$FAKE/away"' % self.data)
@@ -412,7 +423,7 @@ elif cmd == "lsf":'''))
         self.assertTrue(glob.glob(self.there + "/.gone/*/sh3.home/data/ab/pack-a"), self.said)
         self.assertNotIn("sent again", self.said)
         # a prune while the packs go: that repository waits for the next night, and says so itself
-        self.store("sh3.home", list("bcd"))
+        self.store("sh3.home", list("abcd"))
         r = os.path.join(self.data, "sh3.home")
         self.fake_file("hook", "bash %s pruning sh3.home; rm %s/snapshots/b %s/data/ab/pack-b; bash %s forgot sh3.home; bash %s pruned sh3.home"
                        % (self.script, r, r, self.script, self.script))
@@ -1078,7 +1089,7 @@ elif cmd == "lsf":'''))
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
         done = [["sync", "offsite-last.new"], ["sync", "kn-backup-server"]]
         # (the folder once more: the list of what may go there, before the first of it goes)
-        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["sync", "offsite-sending.new"]] + written[1:] * 2 + [["copy", "/data"]] * 3 + done, log)
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["sync", "offsite-sending.new"]] + written[1:] * 2 + [["copy", "/data"]] * 3 + written[1:] + done, log)      # (the last but these: the record is closed)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))
@@ -1136,7 +1147,7 @@ elif cmd == "lsf":'''))
         out = {}
         for d, _s, names in os.walk(top):
             for n in names:
-                if (os.path.basename(d), n) == (".gone", "sending"):        # (the record of the last night: no part of a backup)
+                if d.endswith("/.gone/sending"):        # (the record of the last night: no part of a backup)
                     continue
                 with open(os.path.join(d, n), "rb") as f:
                     out[os.path.relpath(os.path.join(d, n), top)] = f.read()
@@ -1198,18 +1209,24 @@ elif cmd == "lsf":'''))
         old = self.left_unfinished(n % (HEX, "5fa13189"), "sh3.home/snapshots/%s.aZ09aZ09.partial" % HEX, "sh3.home/config.5fa13189.partial", days=1)
         new = self.left_unfinished(n % (HEX, "00000000"))               # (another copy may write it still)
         others = self.left_unfinished(n % ("pack-a", "5fa13189"), n % (HEX, "5fa1318"), n % (HEX[1:], "5fa13189"), "sh3.home/x%s.5fa13189.partial" % HEX,
-                                      "%s.5fa13189.partial" % HEX, "gone.home/data/ab/%s.5fa13189.partial" % HEX, days=9)     # no half file, or not in a repository of this store
+                                      "%s.5fa13189.partial" % HEX, n.replace("/ab/", "/*/") % (HEX, "5fa13189"), "sh3.home/x/%s.5fa13189.partial" % HEX, days=9)     # no half file, or where restic has none
         with self.subTest("a night that did not end well"):
             self.fake_file("look-fails", "")
             self.assertEqual(self.copy(), 1, self.said)
             os.remove(self.fake + "/look-fails")
-            self.assertEqual(len(self.at_place(*old, *new, *others)), 10)
+            self.assertEqual(len(self.at_place(*old, *new, *others)), 11)
         with self.subTest("a place that lets nobody delete"):
             self.fake_file("no-delete", "")
             self.assertEqual((self.copy(), self.good()), (0, True), self.said)
             self.assertIn("half files of nights that were cut off stay at the other place", self.said)
-            self.assertEqual(len(self.at_place(*old, *new, *others)), 10)
+            self.assertEqual(len(self.at_place(*old, *new, *others)), 11)
             os.remove(self.fake + "/no-delete")
+        with self.subTest("a night that deletes nothing there"):
+            gone = self.left_unfinished("gone.home/data/ab/%s.5fa13189.partial" % HEX, days=9)
+            self.copy()
+            self.assertIn("nothing is deleted there", self.said)
+            self.assertEqual(len(self.at_place(*old, *new, *others, *gone)), 12)
+            shutil.rmtree(self.there + "/gone.home")
         self.assertEqual((self.copy(), self.good()), (0, True), self.said)
         self.assertEqual(self.at_place(*old, *new, *others), [*new, *others], self.said)
         self.assertNotIn("half files", self.said)
@@ -1236,7 +1253,7 @@ elif cmd == "lsf":'''))
         shutil.rmtree(self.data)
         os.makedirs(self.data)
         for n in glob.glob(self.dir + "/offsite-*") + glob.glob(self.dir + "/.pruning.*"):
-            if re.search(r"/offsite-(first|last|listed|pending|state|shrunk|away|sending|pruned.*)$|/[.]pruning[.]", n):
+            if re.search(r"/offsite-(first|last|listed|pending|state|shrunk|away|sending|cut|pruned.*)$|/[.]pruning[.]", n):
                 os.remove(n)
 
     def more(self, text):
@@ -1321,21 +1338,20 @@ elif cmd == "lsf":'''))
             os.remove(self.fake + "/cut-off")
             return pack
 
-        def index_came(new):                    # (a server that lets nobody move or write a file again)
+        def index_came(new):                    # (a server that lets nobody move a file)
             self.pruned("sh3.home", None, *(n[len("sh3.home/"):] for n in new.values()))
-            self.more("the third night")
-            for n in ("no-move", "no-copyto"):
-                self.fake_file(n, "")
-            self.copy()
-            for n in ("no-move", "no-copyto"):
-                os.remove(os.path.join(self.fake, n))
+            last = self.more("the third night")
+            self.fake_file("no-move", "")
+            self.assertEqual(self.copy(), 1, self.said)
+            self.assertEqual(self.at_place(last["index"], new["data/01"]), [last["index"], new["data/01"]])
+            os.remove(self.fake + "/no-move")
             return new["data/01"]
 
         def first_nights(what):
             return lambda new: next(n for n in self.tree(self.data) if "/%s/" % what in n and n not in new.values() and len(n) > 70)
 
         def no_record(new):
-            os.remove(self.there + "/.gone/sending")
+            shutil.rmtree(self.there + "/.gone/sending")
             return new["data/01"]
         for why, step, which, text in (("no record of that night", "data/01", no_record, None), ("the connection breaks", "data/01", lambda new: new["data/01"], "half lost"),
                                        ("damaged there later: a pack", "data/01", first_nights("data/01"), "half"), ("an index", "index", first_nights("index"), "in"),
@@ -1356,6 +1372,253 @@ elif cmd == "lsf":'''))
                 self.assertIn("sh3.home: did not come back", self.said)
                 self.assertFalse(os.path.exists(self.data + "/sh3.home"))
                 self.assertEqual(self.tree(self.there), before)
+
+    def refused(self, *names):
+        """Neither by hand nor by itself, and the message names them."""
+        before = self.tree(self.there)
+        self.assertNotEqual(self.copy("restore", "sh3.home", tempfile.mkdtemp(dir=self.tmp)), 0, self.said)
+        for n in names:
+            self.assertIn(n[len("sh3.home/"):], self.said.split("sh3.home: not whole")[1])
+        self.lost()
+        self.assertEqual(self.copy("first"), 1, self.said)
+        self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+        self.assertEqual(self.tree(self.there), before)
+
+    def cut_sending(self, name, left="half"):
+        self.fake_file("cut-off", name + " " + left)
+        self.assertNotEqual(self.copy(), 0, self.said)
+        os.remove(self.fake + "/cut-off")
+
+    def record(self):
+        names = sorted(os.listdir(self.there + "/.gone/sending"))
+        with open(self.there + "/.gone/sending/" + names[-1]) as f:
+            return f.read().splitlines()
+
+    def test_new_is_only_what_never_was_whole_there(self):
+        """Without this store's list (an update, or the first night was cut off) an index there may name a pack that was lost there."""
+        first = self.two_nights("data/01")[0]
+        self.assertEqual(self.copy(), 0, self.said)
+        os.remove(os.path.join(self.dir, "offsite-listed"))
+        os.remove(os.path.join(self.there, first["data/01"]))
+        self.cut_sending(first["data/01"])
+        self.assertFalse([x for x in self.record() if x.startswith("new sh3.home/data/")])
+        self.refused(first["data/01"])
+        with self.subTest("nothing of it is there yet"):
+            shutil.rmtree(self.there)
+            os.makedirs(self.there)
+            self.lost()
+            self.store("sh3.home", [])
+            new = self.more("the first night")
+            self.cut_sending(new["data/01"])
+            self.assertIn("new " + new["data/01"], self.record())
+
+    def test_a_night_that_ended_well_closes_the_record(self):
+        for what, left in (("snapshots", "half"), ("snapshots", "sn"), ("index", "half")):
+            with self.subTest(what + ": " + left):
+                new = self.two_nights("data/01")[0]
+                self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+                self.assertFalse([x for x in self.record() if x.startswith("new ")])
+                self.assertFalse(os.path.exists(self.dir + "/offsite-sending"))
+                if what == "index":                     # (a night with an index and no snapshot: a clean-up)
+                    new = self.more("a clean-up")
+                    os.remove(os.path.join(self.data, new["snapshots"]))
+                    self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+                with open(os.path.join(self.there, new[what]), "w") as f:
+                    f.write(left)
+                self.refused(new[what])
+        with self.subTest("it cannot be closed"):
+            self.two_nights("data/01")
+            self.fake_file("each", 'if [ -e "$FAKE/there/.gone/sending" ]; then touch "$FAKE/no-copyto"; fi\n')
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("the record of this night could not be closed at the other place", self.said)
+            os.remove(self.fake + "/each")
+            os.remove(self.fake + "/no-copyto")
+            self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+            self.assertFalse([x for x in self.record() if x.startswith("new ")])
+
+    def test_nothing_goes_there_without_its_record(self):
+        for how, code in (("no-copyto", None), ("record-cut", "1"), ("record-cut", "0")):
+            with self.subTest(how, code=code):
+                new, whole = self.two_nights("data/01")
+                before = self.tree(self.there)
+                late = self.more("the third night")
+                self.fake_file(how, code or "")
+                os.remove(self.fake + "/log")
+                self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+                self.assertIn("the record of what this night sends could not be written at the other place: nothing goes there tonight", self.said)
+                with open(self.fake + "/log") as f:
+                    self.assertNotIn("copy /data", f.read())
+                self.assertEqual(self.tree(self.there), before)
+                os.remove(self.fake + "/" + how)
+                self.assertEqual(self.at_place(*late.values()), [])
+                self.comes_back(whole)                  # by the record of the night before, for nothing went there after it
+        with self.subTest("a place that lets nobody delete keeps them all"):
+            new, whole = self.two_nights("data/01")
+            self.fake_file("no-delete", "")
+            for night in range(3):
+                self.cut_sending(new["data/01"])
+            self.assertGreater(len(os.listdir(self.there + "/.gone/sending")), 3)
+            self.comes_back(whole)
+            with self.subTest("the newest one was cut off itself, and it is the one before that counts"):
+                last = sorted(os.listdir(self.there + "/.gone/sending"))[-1]
+                with open(self.there + "/.gone/sending/%08d" % (int(last) + 1), "w") as f:
+                    f.write("half")
+                self.comes_back(whole)
+            for day in ("2020-01-01", "2020-01-02"):    # (.gone's own clean-up by days takes none of them)
+                os.makedirs(self.there + "/.gone/" + day)
+            self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+            self.assertFalse([d for d in os.listdir(self.there + "/.gone") if d.startswith("2020")])
+            self.assertTrue(self.record())
+        with self.subTest("the newest one does not answer: an older one says nothing"):
+            new, whole = self.two_nights("data/01")
+            self.fake_file("no-answer", "")
+            self.refused(new["data/01"])
+            os.remove(self.fake + "/no-answer")
+
+    def test_a_check_that_could_not_be_made_is_no_restore(self):
+        for name, body in (("sha256sum", '[[ $# == 0 ]] && exec /usr/bin/sha256sum\n/usr/bin/sha256sum "$@" | tail -n +2'), ("sha256sum", "[[ $# == 0 ]] && exec /usr/bin/sha256sum\nexit 1"),
+                           ("find", '/usr/bin/find "$@"; [[ " $* " != *" posix-extended "* ]]'), ("xargs", "cat >/dev/null; exit 127")):
+            with self.subTest(name + " " + body[-20:]):
+                whole = self.two_nights("data/01")[1]
+                bin_ = tempfile.mkdtemp(dir=self.tmp)
+                with open(bin_ + "/" + name, "w") as f:
+                    f.write("#!/bin/bash\n" + body + "\n")
+                os.chmod(bin_ + "/" + name, 0o755)
+                with unittest.mock.patch.dict(os.environ, {"PATH": bin_ + ":" + os.environ["PATH"]}):
+                    self.assertEqual(self.copy("restore", "sh3.home", self.tmp + "/not-checked"), 1, self.said)
+                    self.assertIn("could not be read back whole here", self.said)
+                    self.lost()
+                    self.assertEqual(self.copy("first"), 1, self.said)
+                self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+                self.assertEqual(self.copy("first"), 0, self.said)
+                self.assertEqual(self.tree(self.data), whole)
+        with self.subTest("a key"):
+            key = "keys/" + hashlib.sha256(b"the key").hexdigest()
+            for left in ("half", "the"):
+                new = self.two_nights("data/01")[0]
+                os.makedirs(self.data + "/sh3.home/keys", exist_ok=True)
+                with open(self.data + "/sh3.home/" + key, "w") as f:
+                    f.write("the key")
+                self.cut_sending("sh3.home/" + key, left)
+                self.assertFalse([x for x in self.record() if "/keys/" in x])
+                self.refused("sh3.home/" + key)
+        with self.subTest("many"):
+            self.two_nights("data/01")
+            names = [n for n in self.tree(self.there) if len(n) > 70 and "/01/" not in n]
+            for i in range(7):
+                names.append("sh3.home/data/02/%064d" % i)
+                os.makedirs(self.there + "/sh3.home/data/02", exist_ok=True)
+                with open(os.path.join(self.there, names[-1]), "w") as f:
+                    f.write("no")
+            self.assertEqual(self.copy("restore", "sh3.home", self.tmp + "/many"), 1, self.said)
+            self.assertRegex(self.said, r"did not come as they were: (\S+ ){5}and [0-9]+ more[.] A backup may need them")
+
+    def test_what_a_backup_made_during_a_night_is_new_the_next_night(self):
+        def during(text):                       # a whole backup, made as the first step of a night begins
+            stage = tempfile.mkdtemp(dir=self.tmp)
+            data, self.data = self.data, stage
+            names = self.more(text)
+            self.data = data
+            self.fake_file("hook", "cp -r '%s'/. '%s'" % (stage, data))
+            return names
+        for step in ("data/01", "index", "snapshots"):
+            with self.subTest(step):
+                self.two_nights("data/01")
+                late = during("a backup during the night")
+                self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+                self.assertEqual(self.at_place(*late.values()), [])     # (a night sends what its list has, and only that)
+                self.cut_sending(late[step])
+                whole = self.tree(self.data)
+                for s in list(late)[list(late).index(step):]:
+                    del whole[late[s]]
+                self.comes_back(whole)
+        with self.subTest("a repository that stayed out of the night"):
+            self.two_nights("data/01")
+            self.assertEqual(self.copy(), 0, self.said)
+            with open(self.there + "/sh3.home/config", "w") as f:       # another one has the name there
+                f.write("another")
+            late = self.more("a backup that did not go")
+            self.assertEqual(self.copy(), 1, self.said)
+            self.assertIn("NOT in the copy: the backups of sh3.home", self.said)
+            self.assertFalse([x for x in self.record() if x.startswith("new ")])
+            with open(self.dir + "/offsite-listed") as f:
+                self.assertNotIn(late["data/01"], f.read())
+            shutil.copy(self.data + "/sh3.home/config", self.there + "/sh3.home/config")
+            self.cut_sending(late["data/01"])
+            whole = self.tree(self.data)
+            for n in late.values():
+                del whole[n]
+            self.comes_back(whole)
+
+    def test_a_half_file_that_cannot_be_put_aside_stops_no_later_restore(self):
+        new, whole = self.two_nights("data/01")
+        self.fake_file("no-move", "")
+        self.comes_back(whole)
+        self.assertIn("what a restore left out could not be put aside at the other place: " + new["data/01"], self.said)
+        self.more("the new store's first backup")
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.at_place(new["data/01"]), [new["data/01"]])
+        self.comes_back(self.tree(self.data))               # lost once more
+        os.remove(self.fake + "/no-move")
+        self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+        self.assertEqual(self.at_place(new["data/01"]), [])
+        self.assertFalse(os.path.exists(self.dir + "/offsite-cut"))
+        self.assertNotIn("left out", self.comes_back(self.tree(self.data)))
+
+    def test_a_loss_after_a_first_night_that_was_cut_off(self):
+        """No backup of it had been completed there: its packs, and perhaps no key. A store that took that for the repository could not be opened."""
+        def first_night(step):
+            for d in (self.there, self.data):
+                shutil.rmtree(d)
+                os.makedirs(d)
+            self.lost()
+            self.store("sh3.home", [])
+            new = self.more("the first night")
+            self.cut_sending(new[step])
+            self.lost()
+            return new
+        for step in ("data/01", "index"):
+            with self.subTest(step):
+                first_night(step)
+                there = self.tree(self.there + "/sh3.home")
+                self.assertEqual(self.copy("first"), 0, self.said)
+                self.assertIn("sh3.home: no backup of it had been completed at the other place yet, for its first copy was cut off: nothing to bring back", self.said)
+                self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+                self.assertFalse(os.path.exists(self.there + "/sh3.home"))
+                aside = glob.glob(self.there + "/.gone/*/sh3.home.*")
+                self.assertEqual([self.tree(d) for d in aside], [there])
+                self.assertEqual(self.copy("first"), 0, self.said)      # asked once
+                self.store("sh3.home", ["a"])
+                self.more("a new repository")
+                self.assertEqual((self.copy(), self.good()), (0, True), self.said)
+                self.comes_back(self.tree(self.data))
+        with self.subTest("a place that lets nobody move it"):
+            first_night("index")
+            self.fake_file("no-move", "")
+            self.assertEqual(self.copy("first"), 0, self.said)
+            self.assertIn("sh3.home: it could not be put into .gone there: it stays as it is", self.said)
+            os.remove(self.fake + "/no-move")
+        with self.subTest("a snapshot is there"):
+            first_night("snapshots")
+            self.assertEqual(self.copy("first"), 0, self.said)
+            self.assertTrue(os.path.exists(self.data + "/sh3.home/config"))
+            self.assertIn("sh3.home: there is no backup in it: none was at the other place", self.said)
+        with self.subTest("no record"):
+            first_night("index")
+            shutil.rmtree(self.there + "/.gone")
+            before = self.tree(self.there)
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertIn("sh3.home: not whole", self.said)
+            self.assertEqual(self.tree(self.there), before)
+
+    def test_restore_takes_a_relative_folder_and_names_only(self):
+        whole = self.two_nights("data/01")[1]
+        d = os.path.relpath(tempfile.mkdtemp(dir=self.tmp))
+        self.assertEqual(self.copy("restore", "sh3.home/", d), 0, self.said)
+        self.assertEqual({"sh3.home/" + n: x for n, x in self.tree(d).items()}, whole)
+        for name in ("sh3#home", "a/b", ".gone", "..", ".gone/2026-12-30", ".gone/2026-12-30/.."):
+            self.assertEqual(self.copy("restore", name, self.tmp + "/none"), 2, self.said)
+            self.assertIn("not a name of a repository", self.said)
 
     def test_a_store_that_came_back_in_part_moves_nothing_there(self):
         with self.subTest("the power went before a pack was here"):
