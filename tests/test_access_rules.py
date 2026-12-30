@@ -308,7 +308,8 @@ class AccessRules(unittest.TestCase):
         return self.renderer.render_text((ROOT / "modules" / (path + ".j2")).read_text(), context, path)
 
     def start(self, **kw):
-        return as_commands(self.render("vpn-server/start.sh", **kw))
+        shares = self.render("vpn-server/shares.rules", **kw) if kw.get("federation") else ""
+        return as_commands(self.render("vpn-server/start.sh", **kw), shares)
 
     def groups(self, **kw):
         return self.render("vpn-server/groups.rules", **kw)
@@ -518,7 +519,7 @@ class AccessRules(unittest.TestCase):
                    "from": [], "share": ["notes", "box:22"], "internet": True}
         start = self.start(federation={"away": partner})
         self.ordered(start, "-A FORWARD -i wg-fed -j KIWI_FED",
-                     "-A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+                     "-A KIWI_FED -m conntrack --ctstate ESTABLISHED,RELATED --ctdir REPLY -j ACCEPT",
                      *[f"-A KIWI_FED -s 10.10.0.0/16 -d {NODE} -p tcp --dport {p} -j ACCEPT" for p in (443, 22)],
                      "-A KIWI_FED_OUT -j ACCEPT", "-A KIWI_FED -s 10.10.0.0/16 -j KIWI_FED_OUT", "-A KIWI_FED -j DROP")
         self.ordered(start, "-A INPUT -i wg0 -p tcp --dport 51824 -j DROP",
