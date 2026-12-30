@@ -168,6 +168,16 @@ class TestRender(unittest.TestCase):
                     "website_hostname", "website_cdn_hostname"):
             self.assertTrue(any(key in w for w in m.warnings), (key, m.warnings))
 
+    def test_public_accounts_only_list_the_sign_up_page_when_enabled(self):
+        accounts = {"accounts_hostname": "id.example.org"}
+        node = {"modules": ["vpn-client", "reverse-proxy", "accounts-public"],
+                "reverse-proxy": dict(TLS, public=True, via="10.8.0.1"), "accounts-public": accounts}
+        for signup in (True, False):
+            with self.subTest(signup=signup):
+                accounts["signup"] = signup
+                _, bundle = self.stack_of(dict(SH3, node=node))
+                self.assertEqual("https://id.example.org/join" in " ".join(bundle.urls), signup)
+
     def test_downloader_lists_only_the_pages_it_runs(self):
         data = json.loads(json.dumps(MACHINES["m1"]))
         settings = data["node"]["downloader"]
@@ -5792,11 +5802,15 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         unit, _env = quadlet.container_unit("s", {"image": "x"}, {}, {"s": {}})
         self.assertNotIn("TimeoutStopSec", unit)
 
-    def test_a_node_cannot_carry_a_hub(self):
-        for modules in (["vpn-client", "reverse-proxy", "hub"], ["vpn-client", "reverse-proxy", "nostr-relay"]):
-            node = {"name": "n1", "domain": "home", "role": "node", "seed": "secrets/seed",
-                    "node": {"modules": modules, "reverse-proxy": dict(TLS)}}
-            self.assertNotEqual(cli.main(["render", self.write("n1", node), "-o", os.path.join(self.tmp, "n1.bundle")]), 0)
+    def test_a_node_can_run_a_hub_or_a_relay_separately(self):
+        for app in ("hub", "nostr-relay"):
+            with self.subTest(app=app):
+                node = {"modules": ["vpn-client", "reverse-proxy", app], "reverse-proxy": dict(TLS)}
+                if app == "hub":
+                    node["hub"] = {"relays": ["wss://relay.home"]}
+                out = self.render("sh3-" + app, dict(SH3, node=node))
+                services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+                self.assertIn("kn-" + app, services)
 
     def test_errors_are_messages_not_tracebacks(self):
         out = os.path.join(self.tmp, "x.bundle")
@@ -5915,8 +5929,14 @@ case $1 in ps) [[ ! -s $BOX/has ]] || echo c1 ;; inspect) if [[ $* == *.Name* ]]
         self.assertEqual(machine.seed_id(SEED), "956141ccd4bc")
 
     def test_lists(self):
-        self.assertEqual(cli.main(["modules", "-v"]), 0)
-        self.assertEqual(cli.main(["profiles"]), 0)
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            self.assertEqual(cli.main(["modules", "-v"]), 0)
+        self.assertRegex(listing.getvalue(), r"(?m)^hub\s+master/node\b")
+        self.assertRegex(listing.getvalue(), r"(?m)^ +hub_domain\s+string\b")
+        with contextlib.redirect_stdout(io.StringIO()) as listing:
+            self.assertEqual(cli.main(["profiles"]), 0)
+        self.assertRegex(listing.getvalue(), r"(?m)^node\s")
+        self.assertRegex(listing.getvalue(), r"(?m)^ +preset cloud\s")
 
 
 class TestTheSiteAndTheVpnClient(unittest.TestCase):
@@ -8076,9 +8096,9 @@ esac
         self.assertIn("/home/user/docker/kiwi/cloud-accounts.env", sh)
         r = subprocess.run(["bash", "-n", os.path.join(out, "kiwi", "cloud-accounts.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        with open(os.path.join(self.render("cloud-plain", SH3), "docker-compose.yml")) as f:
-            pass
-        self.assertFalse(os.path.isfile(os.path.join(self.render("cloud-plain2", SH3), "kiwi", "cloud-accounts.sh")))
+        plain = self.render("cloud-plain", SH3)
+        for path in ("kiwi/cloud-accounts.sh", "kiwi/cloud-accounts.env", "host-units/kn-cloud-accounts.service"):
+            self.assertFalse(os.path.exists(os.path.join(plain, path)), path)
 
     def test_paperless_signs_people_in_with_the_networks_accounts(self):
         n = json.loads(json.dumps(SH3))
@@ -8523,6 +8543,36 @@ esac
         with contextlib.redirect_stderr(err):
             self.assertEqual(cli.main(["render", self.write("both", m), "-o", os.path.join(self.tmp, "both")]), 1)
         self.assertIn("control and control-spare are not for one machine: both run kn-control", err.getvalue())
+
+    def test_controller_lans_lock_no_page_without_a_vpn(self):
+        """There the local network is the page's own way in, and from a controller's LAN the page takes a token only."""
+        for module in ("control", "control-spare"):
+            for apps in (["vpn-client"], ["mesh"]):
+                spec = modules.StackSpec("node", "sh3.home", apps + ["reverse-proxy", module], docker_dir="/d", domain="home", vpn_ip="10.8.0.5",
+                                         module_config={module: {"controller_lans": ["192.168.0.0/24", "192.168.2.0/24"]},
+                                                        "vpn-client": MACHINES["gate"]["master"]["vpn-client"]}, files={"mesh/config_a": b"[Interface]\nPrivateKey = x\n"})
+                with self.subTest(module=module, apps=apps):
+                    self.assertEqual(self.controller_lans(modules.Renderer().render(spec)), "192.168.0.0/24 192.168.2.0/24")
+            # vpn: false, alone and with a VPN provider's tunnel: a controller in another LAN keeps its way
+            for tunnel in ({}, {"vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key", "wireguard_addresses": "10.66.1.2/32"}}):
+                for lans, want in ((["192.168.1.0/24", "192.168.2.0/24"], "192.168.2.0/24"), (["192.168.1.0/24"], ""), (["192.168.0.0/23", "192.168.1.7/32"], "192.168.0.0/24"),
+                                   (["10.20.0.0/16"], "10.20.0.0/16")):
+                    solo = {"name": "solo", "domain": "home", "role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24"}, "seed": "secrets/seed",
+                            "dns_records": [["192.168.1.30", "solo.home"]],
+                            "node": dict({"vpn": False, "modules": list(tunnel) + ["reverse-proxy", module], "reverse-proxy": dict(TLS),
+                                          module: dict({"control_hostname": "control.home", "controller_lans": lans},
+                                                       **({"spare_hostname": "control-spare.home"} if module == "control-spare" else {}))}, **tunnel)}
+                    with self.subTest(module=module, tunnel=list(tunnel), lans=lans):
+                        self.assertEqual(self.controller_lans(TestRender.stack_of(self, solo)[1]), want)
+
+    def controller_lans(self, bundle):
+        """The networks that nginx lets in for a controller's token, which are the ones the control node knows."""
+        conf = next(t for p, (t, _m) in bundle.files.items() if p.endswith("nginx/nginx.conf"))
+        env = yaml.safe_load(bundle.files["docker-compose.yml"][0])["services"]["kn-control"]["environment"]
+        lans = next(e for e in env if e.startswith("KIWI_CONTROLLER_LANS=")).partition("=")[2]
+        for n in ("192.168.2.0/24", "192.168.0.0/24", "10.20.0.0/16"):
+            self.assertEqual("allow %s;" % n in conf, n in lans.split(), n)
+        return lans
 
     def test_the_control_page_is_served_at_its_former_names(self):
         """former_hostnames (kiwi-server fills it in): each a site of its own with the page's rules, in the lists the records, the
@@ -11326,10 +11376,6 @@ class TestWriteThroughLinks(unittest.TestCase):
             self.assertEqual(util.read_text(os.path.join(ram, "fleet.yaml")), "new\n")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestLanGroups(unittest.TestCase):
     setUp, tearDown, render, write = TestRender.setUp, TestRender.tearDown, TestRender.render, TestRender.write
 
@@ -12921,3 +12967,7 @@ PY
                 f.write(cuts)
             r = subprocess.run(["bash", "-uc", 'conf=wg0.conf cut=cut-keys; wg() { echo "$*"; }\n' + fns + "drop"], cwd=self.tmp, capture_output=True, text=True)
             self.assertEqual(r.stdout.splitlines(), ["set wg0 peer %s remove" % k for k in want], r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # kiwi-modules installer — the kiwi-updater contract:
-#   ./install.sh install|update|uninstall [--purge]
+#   ./install.sh install|update|uninstall
 # KIWI_SCOPE=user (default) installs under ~/.local; KIWI_PREFIX overrides the prefix.
 set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,5 +41,5 @@ do_uninstall() {
 case ${1:-} in
     install|update) do_install ;;
     uninstall) do_uninstall ;;
-    *) echo "usage: $0 install|update|uninstall [--purge]" >&2; exit 1 ;;
+    *) echo "usage: $0 install|update|uninstall" >&2; exit 1 ;;
 esac

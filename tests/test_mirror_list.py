@@ -6,6 +6,8 @@ import os
 import re
 import unittest
 
+import yaml
+
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
@@ -42,6 +44,12 @@ class MirrorListTest(unittest.TestCase):
     def test_the_list_is_one_image_with_a_tag_per_line(self):
         for line in mirrored():
             self.assertRegex(line, r"^[a-z0-9._-]+/[a-z0-9._/-]+:[A-Za-z0-9._-]+$")
+
+    def test_the_vpn_clients_image_is_one_version(self):
+        """Every machine's way into the VPN: another gluetun comes with a release, not with the next pull."""
+        with open(os.path.join(ROOT, "modules", "vpn-client", "module.yaml")) as fh:
+            image = next(s["default"] for s in yaml.safe_load(fh)["settings"] if s["key"] == "image")
+        self.assertRegex(image, r"^docker\.io/qmcgaw/gluetun:v\d+\.\d+\.\d+$")
 
 
 if __name__ == "__main__":

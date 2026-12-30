@@ -174,7 +174,8 @@ if has broken; then
     is "$(reach lim 10.8.0.5 8000) $(reach adm 10.8.0.5 9000) $(reach pl 10.8.0.5 9000)" "no yes yes" "a refused group: it, the admin, a client outside the groups"
     cp "$W/good/groups.rules" "$C/groups.rules"; sleep 7; is "$(word)" open "a refused group: 7 s after a good file"; full "a refused group, a good file"
     cp "$C/groups.spare" "$C/groups.rules"
-    count "refused while it runs" sleep 7; is "$(word)" "open groups=guests" "only the refused group closes"; minimum "refused while it runs"
+    count "refused while it runs" sleep 7
+    for _ in $(seq 20); do said=$(word); [ "$said" = starting ] || break; sleep 0.2; done; is "$said" "open groups=guests" "only the refused group closes"; minimum "refused while it runs"      # (a retry can be under way as we look)
     is "$(reach lim 10.8.0.5 8000)" no "the refused group stays closed"
     put_back; sleep 6; start       # (a new start: the one before took no rights from the refused file)
     is "$(rules | diff - "$W/reference" | wc -l)" 0 "lines that differ at the end"
@@ -239,14 +240,16 @@ if has kill; then
     }
     cold ''; steps=$(wc -l < "$W/said.n"); hots=0 stayed=0 n=0 left=0 missed=0 past=0       # (counted with what its watches did until run.sh ended: the last ones may come to no cut)
     for (( at = 1; at <= steps; at += 5 * ${EVERY:-1} )); do
-        n=$((n + 1)); cold $at; if [ -s "$W/said" ]; then missed=$((missed + past)) past=0; else past=$((past + 1)); fi
+        n=$((n + 1)); cold $at
+        # (cut off: the file is there, empty when two shells came to the command together. Fewer commands than that: it was over before)
+        if [ ! -e "$W/said" ]; then if [ "$(wc -l < "$W/said.n")" -lt $at ]; then past=$((past + 1)); else missed=$((missed + 1)); fi; fi
         ! in_m ip link show wg0 >/dev/null 2>&1 || { left=$((left + 1)); echo "      cut off before command $at ($(cat "$W/said")): wg0 is up"; }
         if [ $((n % 4)) = 1 ]; then hots=$((hots + 1)); hot || { stayed=$((stayed + 1)); echo "      command $at: the run.sh after it, without a clean container: $(word)"; }; fi
         now=$(passed) || exit 1; [ "$now" = "$from" ] || { echo "      command $at: $((now - from)) passed"; from=$now; }
     done
     is "$stayed" 0 "times of $hots that a run.sh after it, with what was left behind, did not open"
     echo "      cut off before each of $((n - past)) commands of a container's first start, $past more came after its end"
-    is "$missed $((past * 10 < n))" "0 1" "times that a command before the last one was missed, and nearly all of them cut off"
+    is "$missed $((past * 10 < n))" "0 1" "times that a start went on past its command, and nearly all of them cut off"
     is "$left" 0 "times that wg0 stayed without a whole start"; count "a new container after that" eval 'clean; up'; settle "a start after that"; full "a start after that"
 fi
 is "$(passed)" 0 "packets that should not pass, from the beginning"; [ "$(passed)" = 0 ] || passed 1
