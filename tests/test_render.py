@@ -11930,7 +11930,7 @@ GO_BACK = {
     "portainer": [],
     "reverse-proxy": ["kn-nginx"],
     "sftp": ["kn-sftp"],
-    "tang": ["kn-tang-*"],
+    "tang": ["kn-tang-*", "kn-tang-*-public"],
     "tor": ["kn-tor"],
     "turn": ["kn-turn"],
     "vault": [],
