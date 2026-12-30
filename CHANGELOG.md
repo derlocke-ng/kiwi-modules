@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.251.0 — The offsite copy after a night that was cut off, two masters and quiet devices
 
 - **A restore from the offsite copy no longer fails after a night that was cut off (backup-server 1.9.3).** When the line or the power
   went in the middle of a file, its first half stayed at the other place. A restore of that machine's backups could not decrypt it and
