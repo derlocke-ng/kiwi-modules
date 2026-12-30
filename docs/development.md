@@ -143,17 +143,20 @@ logins:
 | `password` | The key of the `secret` setting that holds the password. A list of keys means the first of these settings that is set. Leave it out when the network keeps no password, and say in `note` how a person gets in. |
 | `note` | One plain sentence for the person who reads the list. |
 | `when` | The name of a setting, of a `derived` value, or `has_<module>`. The login is listed only while that value is set. |
+| `kind` | Whose the login is: `own` (every person has their own), `shared` (the admins') or `program` (a device or a script uses it). Without it, a login with a `password` is shared and one without is each person's own. |
+| `used_by` | The device or program, with `kind: program`, for example `"{{ used_by }}"`. |
+| `sso` | The name of a setting or of a `derived` value. While that value is set, people sign in here with the network's accounts, and a shared login is listed as `emergency`. |
 
-`user`, `address` and `note` are Jinja templates over the module's settings,
+`user`, `address`, `note` and `used_by` are Jinja templates over the module's settings,
 like the module's other templates. The address of a site is
 `https://<site><path>`. A machine without the `reverse-proxy` module serves no
 sites, so a login that belongs to a site has no address there.
 
 A login is checked when the modules are read. An unknown key, a `password`
 that is not a secret setting of the module, a `site` that no nginx server of
-the module has, and a `when` that names nothing are errors.
+the module has, and a `when` or `sso` that names nothing are errors.
 
 `Renderer.logins(spec)` in `lib/kiwimodules/modules.py` gives the logins of one
 machine with its own values filled in: module, label, address, user name,
-password and note. The passwords are in that list, so it is for the person who
+password, note and whose it is. The passwords are in that list, so it is for the person who
 asked and never for a log.
