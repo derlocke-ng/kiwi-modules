@@ -1210,7 +1210,7 @@ elif cmd == "lsf":'''))
     def test_a_clean_up_that_took_most_of_the_data_is_no_loss(self):
         self.store("sh3.home", list("abcdefgh"))
         with open(self.data + "/sh3.home/data/ab/pack-a", "w") as f:
-            f.write("a" * 5000)
+            f.write("a" * 30000)                                # (much more than the folders count on ext4)
         self.assertEqual(self.copy(), 0, self.said)
         self.pruned("sh3.home", None, "snapshots/a", "data/ab/pack-a")
         self.assertEqual((self.copy(), self.held("sh3.home")), (0, list("bcdefgh")), self.said)
@@ -1234,6 +1234,124 @@ elif cmd == "lsf":'''))
                 self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
                 self.assertEqual(self.copy(), 0, self.said)
                 shutil.rmtree(self.there + "/.gone")
+
+    # ---- the review of 30 Dec 2026: what `fewer` may take there ------------------------------------
+    def said_fewer(self, *left):
+        """Eight backups there, `left` of them here, and a person said that it is on purpose."""
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        self.all_there = self.tree(self.there)
+        self.store("sh3.home", left)
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)
+
+    def stub(self, name, first):
+        """The command NAME, after `first` (bash; $real is the real one)."""
+        self.command(name, 'real=%s\n%s\nexec "$real" "$@"' % (shutil.which(name), first))
+
+    def test_a_list_cut_short_lets_nothing_go(self):
+        for name, first, says in (
+                ("find", '[[ " $* " != *" -mindepth 2 "* ]] || { "$real" "$@" | grep -v pack-h; exit 0; }', "files that were here when fewer was said are not here now"),
+                ("comm", "[[ $1 != -12 ]] || exit 2", "what was here when fewer was said could not be read"),
+                ("awk", "[[ $1 != -v || $2 != n=* ]] || exit 2", ""),
+                ("sort", '[[ $1 != */wanted.raw ]] || exit 2', ""),
+                ("sort", '[[ $1 != */gone.snapshots ]] || exit 2', ""),
+                ("sed", "[[ $1 != 's# [0-9]*$##' ]] || exit 2", "could not be read"),
+                ("tail", '[[ ${!#} != */offsite-fewer.sh3.home ]] || exit 2', "files that were here when fewer was said are not here now")):
+            with self.subTest(name, first=first):
+                self.said_fewer("h")
+                self.stub(name, first)
+                rc = self.copy()
+                os.remove(os.path.join(self.fake, name))
+                self.assertEqual((rc, self.good()), (1, False), self.said)
+                self.assertIn(says, self.said)
+                self.nothing_went(name)
+                self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)     # the word holds, and the next night does it
+                self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
+                shutil.rmtree(self.there + "/.gone")
+
+    def test_a_word_that_no_longer_fits_covers_nothing_without_a_backup_there_either(self):
+        """Packs and indexes went there, and the first backup did not: the word was not even looked at."""
+        for how in ("a file is lost since", "cut short"):
+            with self.subTest(how):
+                self.said_fewer(*"gh")
+                shutil.rmtree(self.there + "/sh3.home/snapshots")
+                self.all_there = self.tree(self.there)
+                os.remove(os.path.join(self.dir, "offsite-listed"))
+                word = os.path.join(self.dir, "offsite-fewer.sh3.home")
+                if how == "cut short":
+                    with open(word, "w") as f:
+                        f.write("manual sh3.home\n")
+                else:
+                    os.remove(self.data + "/sh3.home/data/ab/pack-g")
+                self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+                self.assertIn("files that were here when fewer was said are not here now", self.said)
+                self.nothing_went(how)
+
+    def test_fewer_does_not_cover_what_came_after_it(self):
+        """A night that did not end keeps the word. The backup that night sent, and this store lost since, is not what it was about."""
+        self.store("m1.home", list("xy"))
+        self.said_fewer("h")
+        shutil.move(self.data + "/m1.home", self.tmp + "/m1")   # nothing is deleted while one of the backups is missing here
+        self.store("sh3.home", list("hi"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertIn("i", self.held("sh3.home"))
+        self.good()
+        shutil.move(self.tmp + "/m1", self.data + "/m1.home")
+        self.store("sh3.home", ["h"])
+        self.all_there = self.tree(self.there)
+        for night in range(2):
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("sh3.home: files of these backups are missing here that no clean-up took away", self.said)
+            self.nothing_went(night)
+        self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)           # said once more: that one too
+        self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
+
+    def test_fewer_is_about_one_machines_backups(self):
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                self.store("m1.home", list("xyz"))
+                self.said_fewer("h")
+                os.remove(self.data + "/m1.home/data/ab/pack-x")
+                if not listed:
+                    os.remove(os.path.join(self.dir, "offsite-listed"))
+                self.assertEqual(self.copy(), 1 if listed else 0, self.said)
+                now = self.tree(self.there)
+                self.assertIn("m1.home/data/ab/pack-x", now)
+                self.assertEqual("sh3.home/data/ab/pack-a" in now, listed)      # (a loss anywhere: nothing goes at all)
+                self.store("m1.home", list("xyz"))
+                self.assertEqual((self.copy(), self.held("sh3.home"), self.held("m1.home")), (0, ["h"], list("xyz")), self.said)
+                shutil.rmtree(self.there + "/.gone")
+
+    def test_a_size_that_is_no_number_is_no_answer(self):
+        self.store("sh3.home", list("abcdefgh"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.good()
+        self.all_there = self.tree(self.there)
+        self.pruned("sh3.home", list("abcdefg"))
+        for size in ("-1", "?"):
+            self.fake_file("rt", RCLONE.replace('elif cmd == "lsf":', '''elif cmd == "lsf" and words[0].endswith("/data"):
+    print("%s ab/pack-a"); sys.exit(0)
+elif cmd == "lsf":''' % size))
+            self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+            self.assertIn("what the copy has of it could not be read", self.said)
+            self.nothing_went(size)
+
+    def test_without_its_list_nothing_takes_its_name(self):
+        """The list of what came back could not be written: the repository waits for the next try, which writes both."""
+        for step in ('[[ $1 != */offsite-listed.* ]] || exit 1', '[[ $1 != */kn-backup-server || ! -s $1/offsite-listed || -e $FAKE/once ]] || { : > "$FAKE/once"; exit 1; }'):
+            with self.subTest(step):
+                self.rebuilt(*"abcdefgh", back=False)
+                self.stub("sync", step)
+                self.assertEqual(self.copy("first"), 1, self.said)
+                os.remove(os.path.join(self.fake, "sync"))
+                self.assertIn("sh3.home: the list of what came back could not be kept", self.said)
+                self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+                self.assertTrue(os.path.getsize(os.path.join(self.dir, "offsite-pending")))
+                self.assertEqual(self.copy("first"), 0, self.said)
+                self.assertEqual(self.tree(self.data + "/sh3.home"), self.tree(self.there + "/sh3.home"))
+                self.pruned("sh3.home", ["h"])
+                self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
 
     # ---- the recovery review of 27 Dec 2026 ------------------------------------------------------
     def test_only_a_whole_permission_for_this_history_can_replace_the_copy(self):
