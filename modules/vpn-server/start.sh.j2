@@ -175,15 +175,15 @@ whole_file() {
 }
 # groups.known, beside the rules: the checksums of the groups whose entry must never be an older one, and what counts for their admins
 # without a file of rules. It is no part of this script because it changes with each machine that such a group names, and another
-# script restarts the VPN server. This script says what each group is about: an entry of the file about something else does not count
+# script restarts the VPN server. This script says what each group and this master are set to: an entry about something else does not count
 read_known() {
     known=$(cat /etc/wireguard/groups.known 2>/dev/null) || known=''
     sum=$(printf '%s\n' "$known" | awk 'NR > 1 { print last } { last = $0 }' | sha256sum) || return 1
     case $known in *"
 # sum 0 ${sum%% *}") ;; *) known='' ;; esac
     known=$(printf '%s\n' "$known" | awk 'BEGIN {
-{% for g in pinned.values() %}
-            about["{{ g.subnet }}"] = "{{ g | vpn_about }}"
+{% for net, word in known.about.items() %}
+            about["{{ net }}"] = "{{ word }}"
 {% endfor %}
         }
         $2 == "about" { if ($3 in about && about[$3] == $4) same[$3]; next }
@@ -261,19 +261,31 @@ read_groups() {
 -A KIWI_GROUPS_FWD -s $net -j DROP
 $groups" ;; esac
     done
+    # The rights: each source's own rules where they are right, else those of groups.minimum. "unsure" where neither is (minimum)
+    source='' missing='' order=$groups
     if [ -n "$bad" ]; then
         source=$(cat /etc/wireguard/groups.minimum 2>/dev/null) || source=''
         # A previous minimum can give back a right the new file took away.
         if [ -n "$groups" ] && [ "$(printf '%s\n' "$groups" | grep '^# minimum ')" != "$(printf '%s\n' "$source" | grep '^# minimum ')" ]; then source=''; fi
-        if ! printf '%s\n' "$source" | whole_file || ! missing=$(check_groups "$source" "${1:-minimum}") || [ -n "$missing" ]; then
-            keep "$1" || leave group:rights
-            return 0
-        fi
-    else source=$groups; fi
-    rights=$(printf '%s\n' "$source" | awk '
-        $2 == "KIWI_GROUPS_FWD" && $3 == "-s" && !/ -o | icmp / {
-            $2 = "KIWI_SHUT_MAY"; sub(/^RETURN$/, "ACCEPT", $NF); print "filter " $0
-        } END { print "filter -A KIWI_SHUT_MAY -j ACCEPT" }')
+        if ! printf '%s\n' "$source" | whole_file || ! missing=$(check_groups "$source" "${1:-minimum}"); then source=''; fi
+        if [ -z "$groups" ]; then order=$source bad=$missing; fi
+        if [ -z "$order" ]; then keep "$1" || leave group:rights; return 0; fi
+        for net in $bad; do     # (one that this file does not know: ahead of the range it is in, as above)
+            case $net:$order in all:*|answers:*|*" -s $net "*) ;; *) order="-A KIWI_GROUPS_FWD -s $net -j DROP
+$order" ;; esac
+        done
+    fi
+    # shellcheck disable=SC2086 # (one address a line: into one line)
+    given=$(printf '%s\n' "$source" "# order" "$order" | awk -v bad=" $(echo $bad) " -v missing=" $(echo $missing) " '
+        $0 == "# order" { on = 1 }
+        $2 != "KIWI_GROUPS_FWD" || $3 != "-s" || / -o | icmp / { next }
+        { net = $4; $2 = "KIWI_SHUT_MAY"; sub(/^RETURN$/, "ACCEPT", $NF); rule = "filter " $0 "\n" }
+        !on { if (!index(missing, " " net " ")) least[net] = least[net] rule; next }
+        !index(bad, " " net " ") { printf "%s", rule; next }
+        !said[net]++ { if (net in least) printf "%s", least[net]; else print "unsure " net }
+        END { print "filter -A KIWI_SHUT_MAY -j ACCEPT" }') || return 1
+    case $given in *unsure*) if keep "$1"; then return 0; fi ;; esac
+    rights=$given
 }
 cut_off() {
     [ -s /etc/wireguard/cut-keys ] || return 0
@@ -357,22 +369,32 @@ filter -A KIWI_SHUT_WHO -s {{ net }} -j KIWI_SHUT_MAY
 {% endfor %}
 filter -A KIWI_SHUT_WHO -j DROP
 RULES
-    if ! is_left group:rights; then printf '%s\n' "$rights" | by_source; return; fi
-    { printf '%s\n' "$known"; cat <<'RULES'; } | awk '
-        $1 == "rules" { on = 1; next } !on { if ($1 == "filter") may[$5] = may[$5] $0 "\n"; next }
-        $1 == "known" { there = $2 in may; if (there) printf "%s", may[$2]; next } !there' | by_source
+    { printf '%s\n' "$known"; cat <<'RULES'; is_left group:rights || printf 'rights\n%s\n' "$rights"; } | awk '
+        function add(net, text) { all = all text; own[net] = own[net] text }
+        $1 == "rules" { on = 1; next } $1 == "rights" { on = 2; next }
+        !on { if ($1 == "filter") may[$5] = may[$5] $0 "\n"; next }
+        on == 1 && $1 == "known" { there = $2 in may; if (there) add($2, may[$2]); next }
+        on == 1 { if (!there) add($4 == "-s" ? $5 : "", $0 "\n"); next }
+        $1 == "unsure" { printf "%s", own[$2]; print "filter -A KIWI_SHUT_MAY -s " $2 " -j DROP"; next }
+        { print }
+        END { if (on == 1) printf "%s", all }' | by_source
 rules
-# No usable file. Decide each device before its range, including the plain VPN subnet.
+# For an address whose rules are in no usable file. Decide each device before its range, including the plain VPN subnet.
 {% for name, g in all_groups.items() %}
 {% if g.admin and ('of' in g or ranges | select('overlapping', g.subnet) | list | length == 1) %}
 {% if name in pinned %}
 known {{ g.subnet }}
 {# without groups.known: the control node, as far as the group's own rules give it. No machine: it is not known which are blocked #}
 {% set prefix = '-A KIWI_GROUPS_FWD -s ' ~ g.subnet ~ ' ' %}
-{% for ip in control_ips %}
-{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) and (rule ~ ' -d 0.0.0.0/0').partition(' -d ')[2].split()[0] is holding(ip) %}
+{% for rule in policy.minimum.partition(prefix ~ '-j RETURN')[0].splitlines() if rule.startswith(prefix) %}
+{% set to = (rule ~ ' -d 0.0.0.0/0').partition(' -d ')[2].split()[0] %}
+{% for ip in control_ips if to is holding(ip) %}
+{% if loop.first %}
 filter {{ rule | replace('KIWI_GROUPS_FWD', 'KIWI_SHUT_MAY') }}
+{% endif %}
 {% endfor %}
+{% endfor %}
+{% for ip in control_ips %}
 filter -A KIWI_SHUT_MAY -s {{ g.subnet }} -d {{ ip }} -j ACCEPT
 {% endfor %}
 known
@@ -1211,13 +1233,13 @@ change() {
 }
 group_load() { put filter KIWI_GROUPS_IN KIWI_GROUPS_FWD KIWI_CUT; }
 load_groups() {
-    old=$left previous=$groups was=$shut allowed=$rights
+    old=$left previous=$groups was=$shut allowed=$rights knew=$known
     left=$(but 'group:*')
     if [ -n "$have" ]; then live=live; fi
     if read_groups "$live" && rules=$(minimum && group_rules && echo whole) && { group_load || { sift; group_load; }; }; then
         case "$left" in *group:*) have='' ;; esac
     else
-        left=$old groups=$previous shut=$was rights=$allowed have=''
+        left=$old groups=$previous shut=$was rights=$allowed known=$knew have=''
         return 1
     fi
 }

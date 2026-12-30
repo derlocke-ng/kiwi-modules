@@ -874,7 +874,8 @@ exec %s "$@"
 
     # a block of every machine, one of the other machines by `peers: false`, an admin's block, an admin's device in two groups, and the range without groups
     NAMES_MACHINES = dict(groups=dict(GROUPS, kids=dict(GROUPS["kids"], block=["nodes"]), cautious=access.group(5, admin=True, block=["nodes"]),
-                                      some=access.group(4, reach=["nodes"], peers=False), wary=access.group(7, block=["peers"])),
+                                      some=access.group(4, reach=["nodes"], peers=False), wary=access.group(7, block=["peers"]),
+                                      few=access.group(8, admin=True, reach=["c:443", "box:22"], peers=False)),
                           member_of={"one": ["ops", "some"], "two": ["cautious", "kids"]}, device_ips={"one": "10.8.6.9", "two": "10.8.5.9"}, no_group_subnet="10.8.9.0/24")
     WITH_ONE_MORE = access.RECORDS + [(CONTROL, "c.home"), (CONTROL, "control.c.home"), ("10.8.0.33", "new.home")]
     RULES = ["groups.known", "groups.minimum", "groups.rules", "groups.spare"]          # as an apply writes them, by their names
@@ -887,12 +888,23 @@ exec %s "$@"
         self.assertNotRegex(before["start.sh"], r"[0-9a-f]{64}")
         self.assertNotEqual(before["start.sh"], self.files(dns_records=self.MACHINE, **dict(self.NAMES_MACHINES, groups=dict(
             self.NAMES_MACHINES["groups"], kids=dict(GROUPS["kids"], block=["nodes", "peers"]))))["start.sh"])       # (another block does)
+        # the whole stack: what is another file now is one that a running server reads again
+        def stack(*more):
+            return self.renderer.render(access.modules.StackSpec("master", "gate.home", ["vpn-server"], domain="home", vpn_ip="10.8.0.1", dns_records=self.MACHINE + list(more),
+                                                                 module_config={"vpn-server": dict(self.NAMES_MACHINES)}))
+        old, new = stack(), stack(("10.8.0.33", "new.home"))
+        self.assertEqual(set(old.files), set(new.files))
+        changed = {name for name in new.files if old.files[name] != new.files[name]}
+        self.assertEqual(changed, {"km-vpn-server/groups." + kind for kind in ("rules", "spare", "minimum", "known")})
+        self.assertLessEqual(changed, new.live)
 
     def test_an_apply_for_a_new_machine_that_is_cut_off(self):
-        """After each of the files, then a restart: the machine that a block names is never open, and no group without one is closed."""
+        """After each of the files, then a restart: the machine that a block names is never open, and no group without one is closed. Its admins keep the
+        control node and SSH, also while the VPN is closed."""
         new = "10.8.0.33"
         shut = [(who, new, "22") for who in ("10.8.6.7", "10.8.5.7", "10.8.5.9")]          # kids; cautious, an admin; its device
         ways = [("10.8.3.7", new, "22"), ("10.8.3.7", "1.1.1.1", "443"), ("10.8.4.7", new, "22")]
+        admins = [("10.8.3.7", access.NODE, "22"), ("10.8.3.7", CONTROL, "443"), ("10.8.8.7", access.NODE, "22"), ("10.8.8.7", CONTROL, "443"), ("10.8.8.7", access.NODE, "443")]
         d = self.folder(dns_records=self.MACHINE, **self.NAMES_MACHINES)
         files = self.files(dns_records=self.MACHINE + [(new, "new.home")], **self.NAMES_MACHINES)
         files["groups.spare"] = files["groups.rules"]
@@ -904,6 +916,7 @@ exec %s "$@"
                 state = self.start(d, *args)[0]
                 with self.subTest(name=name, args=args):
                     self.assertEqual(self.reaches(d, *shut), "---", self.said)
+                    self.assertEqual(self.reaches(d, *admins), "++++-", self.said)
                     if not args:
                         self.assertEqual(self.reaches(d, *ways[:2]), "++")
             said.append(state)
@@ -919,6 +932,74 @@ exec %s "$@"
         (d / "pause").unlink()
         self.assertEqual(self.start(d)[0], "open", self.said)
         self.assertEqual(self.reaches(d, *shut, *ways), "---+++")
+
+    def test_the_files_from_before_another_setting_close_what_it_changes(self):
+        """start.sh of an apply that was cut off right after it: a group with a block, and an admin's device, whose rules the setting changes. The others stay."""
+        link = {"away": PARTNER}
+        base = dict(dns_records=self.MACHINE, **dict(self.NAMES_MACHINES, groups=dict(
+            self.NAMES_MACHINES["groups"], afar=access.group(10, reach=["box"], block=["away"]), offline=access.group(11, block=["internet"]))))
+        change = dict(federation=link, has_tor=False, has_vpn_client=True, has_xmpp=True, has_dns=False, server_ip="10.8.0.3", mesh_subnet="10.8.0.0/17",
+                      docker_subnet="172.21.0.0/24", hostname="gate2.home", domain="lan", control_ip="10.8.0.26",
+                      module_config=dict(dns=dict(network_mode="vpn-server", web_port=8099), tor=dict(network_mode="vpn-server", socks_bind="0.0.0.0:9099")))
+
+        def sums(folder):
+            return dict(re.findall(r"^# sum (\S+) (\S+)$", (folder / "groups.rules").read_text(), re.M))
+        for name, value in change.items():
+            d, new = self.folder(**base), self.folder(**dict(base, **{name: value}))
+            shutil.copy(new / "start.sh", d / "start.sh")
+            pinned = set(re.findall(r"^# about (\S+)", (new / "groups.known").read_text(), re.M))
+            other = {net for net in pinned if sums(d).get(net) != sums(new)[net] or name in ("hostname", "domain")}      # (what a name means hangs on these two)
+            with self.subTest(setting=name):
+                self.assertTrue(other)
+                self.assertRegex(self.start(d)[0], "^open groups=")
+                closed = {line.split()[3] for line in self.chain(d, "KIWI_GROUPS_FWD") if line.endswith("-j KIWI_SHUT") and " -s " in line}
+                self.assertLessEqual(other, closed)
+                self.assertLessEqual(closed, pinned)
+                if name in ("federation", "has_tor", "has_vpn_client", "has_xmpp", "module_config"):     # (only what it changes)
+                    self.assertEqual(closed, other)
+        # one of them as packets: a new link that `afar` must not reach, and `ops` may
+        d = self.folder(**base)
+        shutil.copy(self.folder(**dict(base, federation=link)) / "start.sh", d / "start.sh")
+        self.start(d)
+        lets = [self.verdict(self.rules(d), "KIWI_FORWARD", self.packet(ip, "10.10.0.7", "443", **{"-o": "wg-fed"})) for ip in ("10.8.10.7", "10.8.3.7")]
+        self.assertEqual(lets, ["DROP", "ACCEPT"])
+
+    def test_a_group_written_in_other_words_is_the_same(self):
+        """A switch or a reach that says what is so without it, and a field that no rule reads, are no other setting. Two groups at one range are both in its word."""
+        def about(more, **groups):
+            files = self.files(groups=dict(GROUPS, ops=access.group(3, admin=True, block=["internet"]) | more, **groups))
+            return files["start.sh"], files["groups.known"]
+        for same in (dict(peers=True, reach=["all"], internet=True), dict(note="for the office"), {True: True}):       # (YAML reads `on: true` as the last one)
+            self.assertEqual(about({}), about(same))
+        self.assertNotEqual(about({})[0], about(dict(peers=False))[0])
+        # start.sh with another block of the first group (of a machine that is not there yet, too), and the files from before
+        for block in ("c", "gone"):
+            d, new = [self.folder(groups=dict(GROUPS, a=access.group(7, block=b), b=access.group(7, block=["box:22"]))) for b in ([], [block])]
+            self.assertEqual(self.start(d)[0], "open")
+            shutil.copy(new / "start.sh", d / "start.sh")
+            self.assertEqual(self.start(d)[0], "open groups=a,b", self.said)
+
+    def test_every_control_node_stays_open_to_an_admin_without_the_files(self):
+        """Two of them (without control_ip each `control.` name is one): the first one's rules do not stand in the second one's way."""
+        second = "10.8.0.26"
+        records = self.MACHINE + [(second, "s.home"), (second, "control.s.home")]
+        for block, want in ((["box"], "++-"), (["c"], "-+-")):
+            d = self.folder(dns_records=records, groups=dict(GROUPS, ops=access.group(3, admin=True, peers=False, block=block)))
+            for name in ("groups.known", "groups.rules", "groups.spare", "groups.minimum"):
+                (d / name).write_text("")
+            for args in (["closed"], []):
+                self.start(d, *args)
+                with self.subTest(block=block, args=args):
+                    self.assertEqual(self.reaches(d, ("10.8.3.7", CONTROL, "443"), ("10.8.3.7", second, "443"), ("10.8.3.7", access.NODE, "22")), want)
+
+    def test_a_load_that_fails_keeps_what_was_known(self):
+        """The rights of the state before go with the checksums of the state before."""
+        text = function(self.files()["start.sh"], "load_groups")
+        for fails in ("read_groups", "group_load"):
+            script = """but() { :; }; sift() { :; }; minimum() { :; }; group_rules() { :; }; group_load() { :; }
+                read_groups() { known=new rights=new groups=new; }; %s() { known=new; return 1; }
+                left=a groups=b shut=c rights=d known=e have=f; %s\nload_groups; echo "$? $left $groups $shut $rights $known $have." """ % (fails, text)
+            self.assertEqual(subprocess.run(["sh", "-c", script], capture_output=True, text=True).stdout, "1 a b c d e .\n", fails)
 
     def test_a_damaged_file_of_checksums_closes_those_groups_alone(self):
         """Each line of it gone, cut or another, with the good rules and with those from before a block; also with no file of rules at all, where it says what

@@ -283,9 +283,17 @@ def _vpn_pinned(groups):
     return {n: g for n, g in groups.items() if g.get("block") or n == "-none-" or ("of" in g and g.get("admin"))}
 
 
-def _vpn_about(group):
-    """What a group is set to, in one word for start.sh and groups.known. Not `leaves`: it follows the devices in the range."""
-    return hashlib.sha256(json.dumps({k: v for k, v in group.items() if k != "leaves"}, sort_keys=True, default=str).encode()).hexdigest()[:16]
+def _vpn_about(groups, rules, *settings):
+    """What each address range of the pinned groups is set to, in one word for start.sh and groups.known: the groups at that range as
+    groups.rules reads them, the settings of the master, and `rules`, which are groups.rules with no other machine than this master
+    and the control node. So whatever changes a group's rules changes its word, and a new machine does not."""
+    sums = _vpn_sums(rules)
+    out = {}
+    for net in dict.fromkeys(g["subnet"] for g in _vpn_pinned(groups).values()):
+        here = [["of" in g, [str(r) for r in g.get("reach", ["all"]) or []], [bool(g.get(switch, given)) for switch, given in SWITCHES],
+                 [str(b) for b in g.get("block") or []], str(g.get("ping")), str(g.get("apart") or [])] for g in groups.values() if g["subnet"] == net]
+        out[net] = hashlib.sha256(json.dumps([here, [str(s) for s in settings], sums.get(net)]).encode()).hexdigest()[:16]
+    return out
 
 
 def _with_sum(text):
