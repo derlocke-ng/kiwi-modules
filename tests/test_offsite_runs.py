@@ -66,8 +66,10 @@ elif cmd == "lsf":
     if words[0].startswith("kiwi:.gone/") and os.path.exists(F + "/mute"): sys.exit(1)
     if words[0].endswith("/snapshots") and os.path.exists(F + "/silent"): sys.exit(1)
     if not os.path.isdir(d): sys.stderr.write("directory not found\n"); sys.exit(3)
+    if "--format" in a and os.path.exists(F + "/look-fails"): sys.stderr.write("ERROR : error listing: connection lost\n"); sys.exit(1)
     if "-R" in a:
-        for rel in sorted(files(d)): print(rel[1:])
+        if "--format" in a and os.path.exists(F + "/look-short"): print("%d %s" % (1, "sh3.home/config")); sys.exit(0)
+        for rel in sorted(files(d)): print(("%d " % os.path.getsize(d + rel) if "--format" in a else "") + rel[1:])
         sys.exit(0)
     for n in sorted(os.listdir(d)):
         if words[0] == "kiwi:" and n == "network": continue
@@ -118,6 +120,7 @@ elif cmd in ("move", "moveto"):
 elif cmd in ("copy", "sync"):
     if words[0] == "/data" and os.path.exists(F + "/hook"):        # (a backup or a prune here, as this step begins: once)
         hook = open(F + "/hook").read(); os.remove(F + "/hook"); os.system(hook)
+    if words[0] == "/data" and os.path.exists(F + "/each"): os.system(open(F + "/each").read())       # (as each step begins)
     if words[0] == "/data" and os.path.exists(F + "/say"): sys.stderr.write(open(F + "/say").read() + "\n"); sys.exit(1)
     src, dst = where(words[0]), where(words[1])
     if not os.path.isdir(src): sys.stderr.write("directory not found\n"); sys.exit(3)
@@ -125,14 +128,18 @@ elif cmd in ("copy", "sync"):
     clock = int(open(F + "/clock").read()) if cut["--max-duration"] and os.path.exists(F + "/clock") else None
     room = int(cut["--max-transfer"].rstrip("B")) * (1 if cut["--max-transfer"].endswith("B") else 1024) if cut["--max-transfer"] else None
     quota = int(open(F + "/quota").read()) if os.path.exists(F + "/quota") else None       # what the server takes, whatever it said
+    def stop(said, rc):         # (as rclone 1.76 on SFTP: the times of the folders it did not come to make, too, and that error's number counts)
+        sys.stderr.write(said + "\n")
+        if not os.path.exists(F + "/folder-times") or "--no-update-dir-modtime" in a: sys.exit(rc)
+        sys.stderr.write("ERROR : sh3.home/data/7b: Failed to update directory timestamp or metadata: SetModTime failed: file does not exist\n"); sys.exit(1)
     def held(): return sum(os.path.getsize(os.path.join(x, n)) for x, _s, ns in os.walk(F + "/there") for n in ns)
     for rel in list(files(src)):
         if "--ignore-existing" in a and os.path.exists(dst + rel): continue
         new = not (os.path.exists(dst + rel) and open(dst + rel, "rb").read() == open(src + rel, "rb").read())
         if new and clock is not None and n_copied >= clock:
-            sys.stderr.write("ERROR : max transfer duration reached as set by --max-duration\n"); sys.exit(10)
+            stop("ERROR : max transfer duration reached as set by --max-duration", 10)
         if new and room is not None and sent >= room:
-            sys.stderr.write("NOTICE: max transfer limit reached as set by --max-transfer - stopping transfers\n"); sys.exit(8)
+            stop("NOTICE: max transfer limit reached as set by --max-transfer - stopping transfers", 8)
         if new and quota is not None and held() + os.path.getsize(src + rel) > quota:
             sys.stderr.write("ERROR : %s: Failed to copy: 507 Insufficient Storage\n" % rel[1:]); bad = 7; continue
         if new: n_copied += 1; sent += os.path.getsize(src + rel)
@@ -318,6 +325,113 @@ elif cmd == "size":'''))
             self.assertEqual(self.copy("list"), 0, self.said)
         with open(self.dir + "/offsite-known_hosts") as f:
             self.assertEqual(f.read().splitlines(), ["2001:db8::1 key", "[2001:db8::1]:23 key"])
+
+    def test_a_stop_at_an_sftp_place_is_no_failure(self):
+        """An SFTP server keeps the times of folders. rclone set them after it had stopped, for folders that were not there yet, and a full
+        room or a window that was over counted as a failure (a lab, 30 Dec 2026)."""
+        for x in "abcdef":
+            self.store("%s.home" % x, [x])
+        self.fake_file("folder-times", "")
+        self.fake_file("clock", "2")
+        self.window()
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertEqual(self.state()["result"], "clock", self.said)
+        os.remove(self.fake + "/clock")
+        self.fake_file("about", '{"total": 600000000, "used": 1000, "free": %d}' % ((512 << 20) + 3))
+        self.assertEqual(self.copy(), 8, self.said)
+        self.assertEqual(self.state()["result"], "full", self.said)
+
+    def test_done_is_only_what_the_place_shows(self):
+        """The other place had no power for a moment. rclone went on without a word, and packs it had sent before were cut short: the copy
+        counted as done (a lab, 30 Dec 2026)."""
+        self.store("sh3.home", list("abc"))
+        pack = self.there + "/sh3.home/data/ab/pack-a"
+        real = "sh3.home/data/ab/" + hashlib.sha256(b"a pack").hexdigest()       # (only such a name says which of the two is the damaged one)
+        with open(os.path.join(self.data, real), "wb") as f:
+            f.write(b"a pack")
+        self.fake_file("each", 'p="$FAKE/there/sh3.home/data/ab/pack-a"; [ ! -e "$p" ] || rm "$p" "$FAKE/each"')
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertIn("1 files were not at the other place as they are here after the copy", self.said)
+        self.assertTrue(os.path.exists(pack), self.said)
+        self.assertEqual(self.state()["result"], "done")
+        # one that is there and too short
+        self.store("sh3.home", list("abcd"))
+        with open(os.path.join(self.data, real), "wb") as f:
+            f.write(b"a pack")
+        self.fake_file("each", '[ ! -e "$FAKE/there/sh3.home/data/ab/pack-d" ] || { printf "a p" > "$FAKE/there/%s"; rm "$FAKE/each"; }' % real)
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertIn("1 files were not at the other place as they are here after the copy", self.said)
+        with open(os.path.join(self.there, real), "rb") as f:
+            self.assertEqual(f.read(), b"a pack")
+        # a night without that: one round. What a backup brings meanwhile is no difference: it waits for the next night
+        self.fake_file("each", 'echo new > "%s/sh3.home/snapshots/late-$RANDOM"' % self.data)
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertNotIn("sent again", self.said)
+        # each round loses something: not done, and the state says so
+        self.fake_file("each", 'rm -f "$FAKE/there/sh3.home/data/ab/pack-a"')
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(self.said.count("sent again"), 2, self.said)
+        self.assertIn("not complete", self.said)
+        self.assertEqual(self.state()["result"], "failed")
+        os.remove(self.fake + "/each")
+        self.assertEqual(self.copy(), 0, self.said)
+        # a look that fails is no look, and one that comes back short is a difference
+        last = self.state()["complete"]
+        for look in ("fails", "short"):
+            self.fake_file("look-" + look, "")
+            self.assertEqual(self.copy(), 1, self.said)
+            self.assertEqual((self.state()["result"], self.state()["complete"]), ("failed", last), self.said)
+            self.assertIn("not done" if look == "fails" else "not complete", self.said)
+            os.remove(self.fake + "/look-" + look)
+        # the store's disk went as the last step began: nothing here is no sign that everything is there
+        self.fake_file("each", 'echo x >> "$FAKE/steps"; [ "$(wc -l < "$FAKE/steps")" != 3 ] || mv "%s/sh3.home" "$FAKE/away"' % self.data)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertEqual(self.state()["result"], "failed", self.said)
+
+    def test_what_is_kept_back_or_pruned_is_no_difference(self):
+        """A healthy copy says done: also when a repository stays out of it, when a prune here took packs away, and with .gone there."""
+        self.store("sh3.home", list("abc"))
+        self.store("-n", list("xyz"))        # (a name that echo would take for its own option)
+        self.assertEqual(self.copy(), 0, self.said)
+        # pruned here: it goes into .gone there
+        self.pruned("sh3.home", "a", "data/ab/pack-a")
+        self.assertEqual(self.copy(), 0, self.said)
+        self.assertTrue(glob.glob(self.there + "/.gone/*/sh3.home/data/ab/pack-a"), self.said)
+        self.assertNotIn("sent again", self.said)
+        # a prune while the packs go: that repository waits for the next night, and says so itself
+        self.store("sh3.home", list("bcd"))
+        r = os.path.join(self.data, "sh3.home")
+        self.fake_file("hook", "bash %s pruning sh3.home; rm %s/snapshots/b %s/data/ab/pack-b; bash %s forgot sh3.home; bash %s pruned sh3.home"
+                       % (self.script, r, r, self.script, self.script))
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertIn("sh3.home changed here during the copy", self.said)
+        self.assertNotIn("sent again", self.said)
+        self.assertNotIn("not complete", self.said)
+        self.assertEqual(self.copy(), 0, self.said)
+        # less than half is left here: only added, with its own words
+        self.store("-n", list("xyzuvw"))
+        self.assertEqual(self.copy(), 0, self.said)
+        for x in "xyzuv":
+            os.remove(self.data + "/-n/snapshots/" + x)
+            os.remove(self.data + "/-n/data/ab/pack-" + x)
+        self.assertEqual(self.copy(), 1, self.said)
+        self.assertIn("less than half", self.said)
+        self.assertNotIn("sent again", self.said)
+
+    def test_a_stop_is_no_difference(self):
+        """A full place and the window's end keep their own words: nothing is looked at after them."""
+        for x in "abcdef":
+            self.store("%s.home" % x, [x])
+        self.fake_file("clock", "2")
+        self.window()
+        self.copy()
+        self.assertEqual(self.state()["result"], "clock", self.said)
+        self.assertNotIn("other place as they are here", self.said)
+        os.remove(self.fake + "/clock")
+        self.fake_file("about", '{"total": 600000000, "used": 1000, "free": %d}' % ((512 << 20) + 3))
+        self.assertEqual(self.copy(), 8, self.said)
+        self.assertEqual(self.state()["result"], "full", self.said)
+        self.assertNotIn("other place as they are here", self.said)
 
     def test_review_offsite_stop(self):
         with open(self.script) as f:
