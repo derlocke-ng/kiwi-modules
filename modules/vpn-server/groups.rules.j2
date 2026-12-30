@@ -137,8 +137,8 @@
 {% endif %}
 {# A link named by the group is neither a local peer nor the Internet. Inside our own range only packets
    going over the link count. The marks of translated links were checked above. A group with everything has every link, also
-   without the Internet: what the other network does not share stays refused there #}
-{% for pname, p in (federation or {}).items() if (pname in reach or ('all' in reach and not internet)) and pname not in block %}
+   without the Internet or the other devices: what the other network does not share stays refused there #}
+{% for pname, p in (federation or {}).items() if (pname in reach or ('all' in reach and not (internet and peers))) and pname not in block %}
 {% set via = '-o wg-fed ' if p.mesh | link_ranges(federation, mesh_subnet) else '' %}
 {% for net in p.mesh | link_ranges(federation) %}
 -A KIWI_GROUPS_FWD -s {{ subnet }} {{ via }}-d {{ net }} -j ACCEPT
