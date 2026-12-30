@@ -167,6 +167,12 @@ done
             rows.append((s, count, 0 if s == 36 else "-", 0))
         self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "124 replace 10.8.5.4/32"])
 
+    def test_a_peer_made_anew_is_no_slow_one(self):
+        # A lone keepalive marks it as slow. Its counter starts again when the peer is made anew: the mark goes with it.
+        rows = [(s, 1000, 0 if s == 0 else "-", 0) for s in range(0, 10, 2)] + [(10, 1032, "-", 0)]
+        rows += [(s, 0, "-", 0) for s in range(12, 30, 2)]
+        self.assertEqual(self.master_routes(rows), ["6 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "18 replace 10.8.5.4/32"])
+
     def test_machine_needs_three_looks_to_return(self):
         # A machine sends every second. One brief return must not interrupt its link.
         rows = [(s, 180 + 256 * min(s // 2, 3), 0 if s == 0 else "-", 0) for s in range(0, 18, 2)]

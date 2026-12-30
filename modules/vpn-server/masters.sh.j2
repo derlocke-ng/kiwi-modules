@@ -61,7 +61,7 @@ hear() {
         elif [ "$a" != "${rx[$key]}" ]; then
             # An empty WireGuard packet adds 32 bytes. A phone may send only these here while it uses the
             # other master every second. A key renewal can add more bytes after the same long pause.
-            if (( t - ${came[$key]:-0} < LOST )); then unset "quiet[$key]"
+            if (( a < ${rx[$key]} || t - ${came[$key]:-0} < LOST )); then unset "quiet[$key]"     # (less than before: a peer made anew)
             elif (( a - ${rx[$key]} == 32 )); then quiet[$key]=1
             elif (( t - ${came[$key]:-0} > GONE )); then unset "quiet[$key]"; fi
             rx[$key]=$a; came[$key]=$t

@@ -84,7 +84,7 @@ services:
     # Forgejo's own health page
     healthcheck:
 {% if user_id is none %}
-      test: ["CMD", "/bin/su", "-p", "-s", "/bin/sh", "git", "-c", "exec curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz"]
+      test: ["CMD", "/bin/su", "-p", "-s", "/bin/sh", "-c", "exec curl -fsS -o /dev/null http://127.0.0.1:3000/api/healthz", "git"]
 {% else %}
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/api/healthz"]
 {% endif %}

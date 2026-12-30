@@ -10,13 +10,10 @@ if [ "${1:-}" = as-owner ]; then
     set -e
     owner=$(stat -c %u:%g /var/lib/gitea)
     uid=${owner%:*} gid=${owner#*:}
-    if ! [ "$uid" -gt 0 ] || ! [ "$gid" -gt 0 ]; then
-        echo "Forgejo needs a data folder with a user and group ID above zero." >&2
-        exit 1
-    fi
-    if [ "$(id -u git):$(id -g git)" != "$owner" ]; then
-        sed -i "s/^git:x:[0-9]*:[0-9]*:/git:x:$uid:$gid:/" /etc/passwd
+    # (a folder of root's: the image's own number, as before. The group first: the look above reads the user's line)
+    if [ "$uid" -gt 0 ] && [ "$gid" -gt 0 ] && [ "$(id -u git):$(id -g git)" != "$owner" ]; then
         sed -i "s/^git:x:[0-9]*:/git:x:$gid:/" /etc/group
+        sed -i "s/^git:x:[0-9]*:[0-9]*:/git:x:$uid:$gid:/" /etc/passwd
         [ "$(id -u git):$(id -g git)" = "$owner" ] || exit 1
     fi
     exec /bin/su -p -s /bin/sh git /kiwi-start.sh
