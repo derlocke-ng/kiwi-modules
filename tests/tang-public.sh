@@ -8,7 +8,8 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd); server=$(cd "$1" && pwd) || exit 2
 w=$(mktemp -d); mkdir "$w/c"; client=localhost/kiwi-tang-client; bad=0
 image=$(sed -n 's/^ *default: \(ghcr.io.*tang:.*\)/\1/p' "$here/modules/tang/module.yaml")
-end() { podman rm -f -t 1 ktp-home ktp-public ktp-client >/dev/null 2>&1; podman volume rm ktp-home ktp-public >/dev/null 2>&1; [ "${1:-}" != all ] || rm -rf "$w"; }
+# (the client last: it has the network of the other two, and is not removed before them)
+end() { podman rm -f -t 1 ktp-home ktp-public >/dev/null 2>&1; podman rm -f -t 1 ktp-client >/dev/null 2>&1; podman volume rm ktp-home ktp-public >/dev/null 2>&1; [ "${1:-}" != all ] || rm -rf "$w"; }
 trap 'end all' EXIT; end
 is() { if [ "$1" = "$2" ]; then echo "ok    $3: $1"; else echo "FAIL  $3: $1, not $2"; bad=1; fi; }
 # the public part as the module renders it: its script and its rights
