@@ -65,12 +65,15 @@ echo "== a stranger who holds connections"
 idle() { c "for i in \$(seq $1); do (exec 3<>/dev/tcp/127.0.0.1/7500 && sleep $2) 2>/dev/null & done; wait"; }
 took() { local from; from=$(date +%s%N); echo "$(opens quince 2) after $(( ($(date +%s%N) - from) / 1000000 )) ms"; }
 busy() { podman exec ktp-public sh -c 'ps -o args | grep -c "^/usr/libexec/tangd"'; }
+listener() { podman exec ktp-public sh -c 'ps -o pid,args | awk "\$2 == \"nc\" {print \$1}"'; }
+first=$(listener)
 idle 45 10 & sleep 2; echo "      $(busy) connections, what one address can hold: the laptop $(took)"; is "$(opens quince 2)" opens "beside them"
 sleep 7; is "$(busy)" 0 "of them left, although the other side holds them still"; wait $!
 idle 500 12 & sleep 3; n=0; for _ in 1 2 3 4 5 6 7 8; do [ "$(opens quince 2)" != opens ] || n=$((n + 1)); sleep 1; done
 echo "      $(busy) connections, more than it has room for, from many addresses: the laptop got through $n times of 8, a second apart"
 wait $!; sleep 7; is "$(opens quince 2)" opens "and after them"
-is "$(podman inspect -f '{{.State.Running}}' ktp-public)" true "its container runs"
+is "$(listener)" "$first" "its listener, the same process as before"
+is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "lines about it in the log"
 echo "== the laptop is reported stolen"
 t public gone quince; is "$(opens quince 2)" shut "its key is gone"
 is "$(podman exec ktp-public sh -c 'ls /db/machines | grep -c quince')" 0 "files of it left"
