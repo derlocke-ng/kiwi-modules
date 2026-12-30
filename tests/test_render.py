@@ -3471,7 +3471,7 @@ nc_scan cloud
         self.assertIn("--dports 7500,7501,7590 -j DNAT --to-destination 172.128.0.1", read(out, "kn-vpn-client/post-rules.txt"))
         unit = [read(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "kn-tang-infra-public.container"]
         for text in unit:
-            self.assertIn("PodmanArgs=--pids-limit=500", text)
+            self.assertIn("PodmanArgs=--pids-limit=700", text)
 
     def test_what_a_public_tang_server_may_not_be(self):
         def said(name, data):
@@ -3507,6 +3507,41 @@ nc_scan cloud
         self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server/start.sh")]).returncode, 0)
         self.assertLess(script.index("-j KIWI_PUBLIC"), script.index("iptables -A FORWARD -o wg0 -j ACCEPT"))
         self.assertFalse(os.path.exists(os.path.join(self.relay_master("relayq", unlock_relay={"7600": "10.8.0.25:7500"}), "km-vpn-server/public.ports")))
+
+    def test_a_connection_to_a_public_tang_server_ends_by_itself(self):
+        """Without a signal: on Debian 13 AppArmor lets no process in there send one, and idle connections stayed (tests/tang-public.sh)."""
+        script = read(self.tang_node("tangi", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")
+        self.assertNotIn("exec timeout", script)
+        one = script[script.index("\nONE='\n") + 7:script.index("one 2>/dev/null | /usr/libexec/tangd /db'")]
+        self.assertNotIn("'", one)
+        got = os.path.join(tempfile.mkdtemp(dir=self.tmp), "got")
+
+        def ask(text, hold=0):
+            """What tangd reads of it, and after how many seconds its input ends, while the other side holds the connection."""
+            r, w = os.pipe()
+            os.write(w, text)
+            began = time.monotonic()
+            p = subprocess.Popen(["bash", "-c", one + "one 2>/dev/null | cat > " + shlex.quote(got)], stdin=r)
+            try:
+                p.wait(timeout=15)
+            finally:
+                p.kill()
+                os.close(r)
+                os.close(w)
+            with open(got, "rb") as f:
+                return f.read(), time.monotonic() - began
+        body = b'{"alg":"ECMR","x":"a"}\n'
+        post = b"POST /rec/abc HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n"
+        for text in (b"GET /adv HTTP/1.1\r\nHost: x\r\n\r\n", post % len(body) + body, post % (len(body) - 1) + body[:-1], post % 46 + body + body):
+            said, took = ask(text)
+            self.assertEqual(said, text)
+            self.assertLess(took, 3)
+        self.assertEqual(ask(post % len(body) + body + post % 3 + b"abc")[0], post % len(body) + body)          # one question a connection
+        for text in (b"", b"GET /adv HTTP/1.1\r\nHost: x\r\n", post % 9000 + b"x", post % 400 + body):
+            said, took = ask(text)
+            self.assertLess(took, 8, text)
+        self.assertNotIn(b"xxx", ask(b"x" * 5000)[0])
+        self.assertNotIn(b"\r\n\r\n", ask(post.replace(b"%d", b"99999") + b"x")[0])                             # (no question has so much)
 
     def test_the_log_of_a_public_tang_server_has_the_laptops_questions_only(self):
         script = read(self.tang_node("tangl", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")

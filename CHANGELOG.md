@@ -3,7 +3,7 @@
 ## 0.252.0 — Devices are back at once after a master restarts, old database copies go
 
 - **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
-  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds. A key that
+  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds, on Debian too, where AppArmor lets no process in the container end another. A key that
   a person opened goes 20 seconds after it was first asked for. Off by default.
 - **Tang: one that is switched off (`stopped`) is started by an apply like every other.** It answers no machine by itself, because
   kiwi-server empties its list, and Unlock disk works there. It was left out of what an apply starts.
