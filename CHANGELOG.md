@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.249.0 — The offsite copy checks what arrived
+
+- **The nightly offsite copy counts as done only when a look at the other place shows no difference (backup-server 1.9.1).**
+  After a broken connection or a power cut at the other place, files could be cut short there while the copy said "done"; the next
+  night repaired it. Now what is missing or has another size is sent again the same night, three rounds at most. If something still
+  differs then, the copy says that it is not complete.
+- On an SFTP server, a full place and the end of the nightly window no longer count as a failed copy.
+
 ## 0.248.0 — Control node without the VPN, a pinned VPN client
 
 - **`controller_lans` no longer locks the page of a control node without the VPN (control 1.10.4, control-spare 1.2.3).** The

@@ -3255,11 +3255,11 @@ nc_scan cloud
         with open(os.path.join(here, "offsite.env"), "w") as f:
             f.write("OFFSITE_URL=https://dav.example.org/kiwi\nOFFSITE_USER=me\nOFFSITE_PASS=p\nOFFSITE_KEY=k\n")
         with open(fake, "w") as f:
-            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
+            f.write('#!/bin/bash\necho "$*" >> "%s/calls"\ncase "$*" in *"--format sp"*) (cd "%s/data" && find . -mindepth 2 -type f -printf "%%s %%P\\n") ;; *lsf*/snapshots*) ;; *" size "*) echo "{\\"count\\":0,\\"bytes\\":0}" ;; '
                     '*"lsf kiwi:"*.home*) printf "config\\ndata/\\nsnapshots/\\n" ;; *lsf*) printf "lime.home/\\nquince.home/\\n" ;; '
                     '*"cat kiwi:lime.home/config"*) printf x ;; *"cat kiwi:quince.home/config"*) printf q ;; '
                     '*"copy kiwi:"*) for a; do case $a in *:/back:z) printf c > "${a%%:/back:z}/config" ;; esac; done ;; '
-                    '*obscure*) echo obscured ;; esac\nexit 0\n' % here)
+                    '*obscure*) echo obscured ;; esac\nexit 0\n' % (here, here))
         os.chmod(fake, 0o755)
         test = script
         for line in test.splitlines():
@@ -3293,7 +3293,7 @@ nc_scan cloud
         r, calls = nightly()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertLess(calls.index("mkdir kiwi:"), calls.index("lsf --dirs-only"))     # an account is empty at first
-        self.assertNotIn(" lsf -R ", calls)                                 # (no deletions there)
+        self.assertNotIn(" lsf -R --files-only kiwi: --filter-from ", calls)                                 # (no deletions there)
         self.assertIn("holds what this store has not (quince.home): nothing is deleted there", r.stdout)
         # both here, the same repositories: brought up to date, what was pruned here goes there too
         os.makedirs(os.path.join(here, "data", "quince.home"))
@@ -3305,7 +3305,7 @@ nc_scan cloud
         # a folder without a repository: the copy keeps that machine's backups, and nothing is deleted there
         os.remove(os.path.join(here, "data", "quince.home", "config"))
         r, calls = nightly()
-        self.assertNotIn(" lsf -R ", calls)
+        self.assertNotIn(" lsf -R --files-only kiwi: --filter-from ", calls)
         self.assertIn("/quince.home/**", calls)
         self.assertIn("quince.home: the folder here holds no repository, the copy keeps its own", r.stdout)
         # another repository under a name the copy has (a machine installed anew began an empty one): left out, and said
