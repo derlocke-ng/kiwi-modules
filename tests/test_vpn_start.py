@@ -45,7 +45,8 @@ esac""",
     "wg": r"""echo "wg $*" >> calls; case "$*" in "show wg0 endpoints") printf 'k\t198.51.100.7:51820\n' ;; esac
 printf '%s\n' "wg $*" | grep -qE -f fail && exit 1
 case "$*" in "set wg-fed peer "*) echo "$*" >> peers ;; esac""",
-    "sleep": r"""[ "$1" = 5 ] || exit 1; echo >> pauses; [ -e pause ] && sh ./pause "$(($(wc -l < pauses)))" """,
+    # (a pause begins once the start is over, as five real seconds do: it holds the lock until it has said how it stands)
+    "sleep": r"""[ "$1" = 5 ] || exit 1; exec 8>> run/kiwi-start.lock; flock -w 20 8; exec 8>&-; echo >> pauses; [ -e pause ] && sh ./pause "$(($(wc -l < pauses)))" """,
     "getent": "exit 2"}
 # all else that the scripts call, and nothing more: whatever this machine has (its own iptables, ip and wg) is out of reach
 SYSTEM = "sh bash awk sed grep cat cp mv rm date sha256sum flock sort cut tr head tail wc mkdir chmod touch env kill dirname basename".split()
