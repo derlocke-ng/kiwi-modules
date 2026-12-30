@@ -65,8 +65,8 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
     security_opt: ["no-new-privileges"]
-    # about 200 connections at once, 260 MB: a flood fills this container and never the machine
-    pids_limit: 400
+    # (public.sh takes 180 connections at once, about 240 MB: a flood fills this container and never the machine)
+    pids_limit: 500
     labels:
       kiwi.update.go-back: "true"
     healthcheck:

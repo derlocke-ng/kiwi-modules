@@ -3471,7 +3471,7 @@ nc_scan cloud
         self.assertIn("--dports 7500,7501,7590 -j DNAT --to-destination 172.128.0.1", read(out, "kn-vpn-client/post-rules.txt"))
         unit = [read(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "kn-tang-infra-public.container"]
         for text in unit:
-            self.assertIn("PodmanArgs=--pids-limit=400", text)
+            self.assertIn("PodmanArgs=--pids-limit=500", text)
         off = yaml.safe_load(read(self.tang_node("tangp2", tang={"rings": rings, "public": {"infra": "7590"}, "stopped": ["infra"]}), "docker-compose.yml"))["services"]
         self.assertEqual([k for k, v in off.items() if "kiwi-ready" in (v.get("profiles") or [])], ["kn-tang-infra", "kn-tang-infra-public"])
 

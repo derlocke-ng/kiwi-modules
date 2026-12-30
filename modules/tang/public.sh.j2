@@ -23,7 +23,10 @@ said() {
 }
 serve() {
     while :; do
-        setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e timeout 5 /usr/libexec/tangd /db 2>&1 | said
+        # (two processes a connection. With 180 of them the next one ends nc, and it listens again a second later. Were it the
+        # container's own limit, its shells would end too, and with them the keys in its memory)
+        # shellcheck disable=SC3045 # the image's shell has it
+        ( ulimit -u 360; exec setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e timeout 5 /usr/libexec/tangd /db ) 2>&1 | said
         sleep 1
     done
 }

@@ -431,7 +431,7 @@ RULES
 {% set exit_from = [] %}
 {% for g in (exits[0].exit if exits and exits[0].exit is not sameas true else []) %}{% set _ = exit_from.extend(all_groups[g].get("leaves", [all_groups[g].subnet])) %}{% endfor %}
 {# for each address by itself, and for no more than that: a limit for all together would let one stranger keep the laptop out. A laptop asks once
-   a second; one address holds 45 connections at most (public.sh ends each after 5 s) of the 200 that the Tang server's container has room for #}
+   a second; one address holds 45 connections at most (public.sh ends each after 5 s) of the 180 that the Tang server's container has room for #}
 {% set public_limit = '-m hashlimit --hashlimit-upto 5/sec --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name kiwi_public' %}
 own_rules() {
     cat <<'RULES'
