@@ -1,4 +1,5 @@
-# tang: one container per ring, its keys in a directory of its own
+# tang: one container per ring, its keys in a directory of its own. One that is switched off (`stopped`) runs all the same: kiwi-server
+# gives it an empty list, so it answers no machine, and a person's Unlock disk needs it there
 services:
 {% for ring, port in rings.items() %}
   {{ container_prefix }}-tang-{{ ring }}:
@@ -17,12 +18,7 @@ services:
     ports:
       - "{{ port }}:7500"
 {% endif %}
-{% if ring in stopped %}
-    profiles: [kiwi-ready]
-    restart: "no"
-{% else %}
     restart: unless-stopped
-{% endif %}
     # an update that leaves it unwell goes back to the image it had (kiwi-stack): it keeps no data to migrate
     labels:
       kiwi.update.go-back: "true"
@@ -55,12 +51,7 @@ services:
       {{ network_name }}: {}
     ports:
       - "{{ port }}:7500"
-{% if ring in stopped %}
-    profiles: [kiwi-ready]
-    restart: "no"
-{% else %}
     restart: unless-stopped
-{% endif %}
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]

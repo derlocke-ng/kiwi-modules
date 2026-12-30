@@ -62,7 +62,7 @@ settings:
   - key: stopped
     type: list
     label: Stopped Tang servers
-    help: "Tang servers that answer nobody now (automated unlocking off, kiwi-server's NBDE): a machine whose own Tang server is stopped waits for its LUKS password at boot. kiwi-server switches them; written here so an apply keeps them stopped."
+    help: "Tang servers a person switched off in kiwi-server: they run on and answer no machine by themselves, so the machines they unlock wait for Unlock disk or their LUKS password. kiwi-server switches them and tells them; nothing else in this stack changes."
     default: []
   - key: public
     type: map

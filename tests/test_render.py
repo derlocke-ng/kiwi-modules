@@ -3472,8 +3472,6 @@ nc_scan cloud
         unit = [read(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "kn-tang-infra-public.container"]
         for text in unit:
             self.assertIn("PodmanArgs=--pids-limit=500", text)
-        off = yaml.safe_load(read(self.tang_node("tangp2", tang={"rings": rings, "public": {"infra": "7590"}, "stopped": ["infra"]}), "docker-compose.yml"))["services"]
-        self.assertEqual([k for k, v in off.items() if "kiwi-ready" in (v.get("profiles") or [])], ["kn-tang-infra", "kn-tang-infra-public"])
 
     def test_what_a_public_tang_server_may_not_be(self):
         def said(name, data):

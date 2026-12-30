@@ -33,21 +33,21 @@ class Network(unittest.TestCase):
                                  vpn_ip="10.8.0.1" if master else "10.8.0.25", module_config=cfg, **kw)
         return self.renderer.render(spec)
 
-    def test_stopped_ring(self):
+    def test_a_tang_server_that_is_switched_off_runs_on(self):
+        """kiwi-server backlog 775: it answers nobody because its list is empty (kiwi-server's tangkeys.py). It was left out of what an
+        apply starts, so after the next one Unlock disk found no container to open a disk with."""
         for runtime in ("podman", "docker"):
             for master in (False, True):
-                b = self.stack({"tang": dict(rings={"a": "7500", "b": "7501"}, stopped=["a"])}, master, runtime=runtime)
-                name = ("km" if master else "kn") + "-tang-"
-                rings = b.compose["services"]
-                self.assertEqual(rings[name + "a"]["restart"], "no")
-                self.assertIn(name + "a", b.ready_services)
-                self.assertIn(name + "b", b.services)
-                self.assertNotIn(name + "a", b.services)
-                if runtime == "podman":
-                    self.assertNotIn("WantedBy=", b.quadlets[name + "a.container"])
-                    self.assertIn("WantedBy=", b.quadlets[name + "b.container"])
-                if not master:
-                    self.assertEqual(rings[name + "a"]["ports"], ["7500:7500"])
+                tang = {"rings": {"a": "7500", "b": "7501"}, "public": {} if master else {"a": "7590"}}
+                on, off = (self.stack({"tang": dict(tang, **more)}, master, runtime=runtime) for more in ({}, {"stopped": ["a"]}))
+                names = [("km" if master else "kn") + "-tang-" + n for n in ("a", "b") + (() if master else ("a-public",))]
+                for name in names:
+                    self.assertIn(name, off.services)
+                    self.assertEqual(off.compose["services"][name]["restart"], "unless-stopped")
+                    if runtime == "podman":
+                        self.assertIn("WantedBy=", off.quadlets[name + ".container"])
+                self.assertEqual(off.ready_services, on.ready_services)
+                self.assertEqual((off.compose, off.quadlets, off.files), (on.compose, on.quadlets, on.files))
 
     def test_openvpn_login(self):
         env = dict(OPENVPN_PASSWORD="tw$o$$ # one", OPENVPN_USER="u", LOG_LEVEL="debug")
