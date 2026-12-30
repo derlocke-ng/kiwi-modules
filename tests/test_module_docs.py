@@ -82,7 +82,7 @@ class TestModuleDocs(unittest.TestCase):
             command = bundle.compose["services"]["km-xmpp-join"]["command"]
             self.assertEqual(command[command.index("--ways") + 1], ways)
             conf = yaml.safe_load(bundle.files["km-xmpp/ejabberd.yml"][0])
-            self.assertEqual(conf["access_rules"]["register"], {access: "all"})
+            self.assertEqual(conf["access_rules"]["register"], [{"deny": "admin"}, {"allow": "all"}] if access == "allow" else {"deny": "all"})
             self.assertTrue(conf["modules"]["mod_register"]["captcha_protected"])
             self.assertRegex(bundle.files["km-nginx/nginx.conf"][0], r"location \^~ /register \{\s+return 302 /join;")
 
