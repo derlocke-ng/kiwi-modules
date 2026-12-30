@@ -40,6 +40,7 @@
   inside Paperless and is no admin of the network is a normal user after the next login with single sign-on.
 - **XMPP:** nobody can register the name of an admin.
 - **Two masters (vpn-server 1.22.1):** a lone keepalive no longer counts as a device in use, so the two agree sooner where a quiet phone is.
+  One that reaches the other master only goes over the link after 30 seconds.
 - **Forgejo runs as the owner of its data folder** (git 1.4.0). A folder that belongs to another number than 1000 works without a setting.
 
 ## 0.250.0 — Linked networks change without a VPN restart

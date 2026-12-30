@@ -160,12 +160,17 @@ done
 
     def test_phone_keeps_its_direct_route_while_using_the_other_master(self):
         # In the kernel drill with pf pinging B, A saw only a keepalive, a rekey and a keepalive.
-        # Once the phone really disappears here it still has to go over the link.
+        # Once its next keepalive is late here it goes over the link: 30 seconds, not the minute of one that says nothing to either.
         rows = [(0, 372, 90, 0)]
         for s in range(2, 126, 2):
             count = 372 if s < 10 else 404 if s < 36 else 616 if s < 62 else 648
             rows.append((s, count, 0 if s == 36 else "-", 0))
-        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "124 replace 10.8.5.4/32"])
+        self.assertEqual(self.master_routes(rows), ["0 replace 10.8.5.4/32", "10 del 10.8.5.4/32", "94 replace 10.8.5.4/32"])
+
+    def test_a_phone_with_its_keepalive_here_alone_never_changes_its_way(self):
+        # Five minutes of keepalives every 25 seconds here, a packet every second at the other master
+        rows = [(s, 1000 + 32 * (s // 25), 300 - s if s % 120 == 0 else "-", 0) for s in range(0, 300)]
+        self.assertEqual(self.master_routes(rows), ["6 replace 10.8.5.4/32", "25 del 10.8.5.4/32"])
 
     def test_a_peer_made_anew_is_no_slow_one(self):
         # A lone keepalive marks it as slow. Its counter starts again when the peer is made anew: the mark goes with it.
