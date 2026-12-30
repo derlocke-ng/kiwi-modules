@@ -103,6 +103,9 @@ for kind in sftp webdav; do for names in standard plain; do
     y=$(there | while read -r f; do stat -c "%s $f" "$D/place/$f"; done | sort -n | tail -n 1); y=${y#* }; there | grep -vxF "$y" > "$D/first"; truncate -s 1000 "$D/place/$y"
     cut_night; x=$(stat -c %s "$D/place/$y" 2>/dev/null); [[ ${x:-0} -lt 9000000 ]]; ok $? "the largest pack was damaged there, and its sending again is cut off: ${x:-nothing} of it under its name"
     night restore a.home "$D/back"; r=$?; [[ $r != 0 ]] && grep -aq '^  data/09/' "$D/said"; ok $? "restore by hand names it (exit $r: $(tail -n 1 "$D/said" | cut -c1-60))"; rm -rf "$D/back"
+    printf '#!/bin/bash\n[[ " $* " != *" cat kiwi:.gone/sending/"* ]] || podman stop -t 0 %s >/dev/null\nexec podman "$@"\n' $n > "$D/rt"; chmod 755 "$D/rt"; sed "s#^rt=.*#rt=$D/rt#" "$D/d/kiwi/backup-offsite.sh" > "$D/away.sh"
+    bash "$D/away.sh" restore a.home "$D/back" > "$D/said" 2>&1; r=$?; [[ $r == 1 ]] && grep -aq 'unfinished files could not be read: it counts as not restored' "$D/said"; ok $? "the server goes away when its record is read: no restore (exit $r: $(tail -n 1 "$D/said" | cut -c1-110))"; rm -rf "$D/back"
+    podman start $n >/dev/null; for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/22026) 2>/dev/null && break; sleep 0.3; done
     cp -a "$D/d/kn-backup-server" "$D/kept"; rm -rf "$R"; forget_all; night first; r=$?; [[ $r != 0 && ! -e $R ]] && grep -aq '^  data/09/' "$D/said"; ok $? "lost now, the new store does not come back without it, and names it (exit $r)"
     rm -rf "$D/d/kn-backup-server"; mv "$D/kept" "$D/d/kn-backup-server"; night; ok $? "the store is here: the next night sends it ($(tail -n 1 "$D/said"))"
     night restore a.home "$D/back"; r=$?; [[ $r == 0 ]] && all_of "$D/back"; ok $? "and restore by hand brings all of it (exit $r)"; rm -rf "$D/back"

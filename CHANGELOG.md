@@ -15,6 +15,7 @@
   the record has on their way. Without this check, a pack that was damaged at the other place and whose second sending was cut off was
   missing after a restore without a word. Now the automatic return stops, `backup-offsite.sh restore NAME DIR` ends with an error, and both
   name every missing or damaged file, one per line. All the others are in `DIR`. A repository without its `config` counts as not whole.
+  When the other place does not answer for the record, the restore says so and counts as failed: try it again.
 - `backup-offsite.sh restore NAME/snapshots DIR` still fetches a part of a repository, without this check. `DIR` may be relative.
 - **A backup that ends while a night makes its list** goes there whole or not at all. Before, its index could go without its pack, and the
   night still said that all was done.

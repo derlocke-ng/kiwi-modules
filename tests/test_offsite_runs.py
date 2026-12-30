@@ -1451,6 +1451,7 @@ elif cmd == "lsf":'''))
             self.assertFalse([x for x in self.record() if x.startswith("new ")])
 
     def test_nothing_goes_there_without_its_record(self):
+        unread = "sh3.home: what the other place says of its unfinished files could not be read: it counts as not restored. Try again."
         for how, code in (("no-copyto", None), ("record-cut", "1"), ("record-cut", "0")):
             with self.subTest(how, code=code):
                 new, whole = self.two_nights("data/01")
@@ -1498,11 +1499,38 @@ elif cmd == "lsf":'''))
             self.assertEqual((self.copy(), self.good()), (0, True), self.said)
             self.assertFalse([d for d in os.listdir(self.there + "/.gone") if d.startswith("2020")])
             self.assertTrue(self.record())
+        with self.subTest("a pack that goes there again is missing, and the record does not answer: no restore went through"):
+            new = self.two_nights("data/01")[0]
+            self.assertEqual(self.copy(), 0, self.said)
+            self.damaged_there(new["data/01"])
+            self.cut_sending(new["data/01"], "partial")
+            os.remove(os.path.join(self.there, new["data/01"] + ".5fa13189.partial"))       # (cut off before its first byte: nothing else tells of it)
+            self.fake_file("no-answer", "")
+            by_hand = tempfile.mkdtemp(dir=self.tmp)
+            self.assertEqual(self.copy("restore", "sh3.home", by_hand), 1, self.said)
+            self.assertIn(unread, self.said)
+            self.assertEqual({"sh3.home/" + n for n in self.tree(by_hand)}, set(self.tree(self.data)) - {new["data/01"]})     # (what came stays)
+            self.lost()
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertIn(unread, self.said)
+            self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+            os.remove(self.fake + "/no-answer")
+            self.refused(new["data/01"])
         with self.subTest("the newest one does not answer: an older one says nothing"):
             new, whole = self.two_nights("data/01")
             self.fake_file("no-answer", "")
-            self.refused(new["data/01"])
+            before = self.tree(self.there)
+            by_hand = tempfile.mkdtemp(dir=self.tmp)
+            self.assertEqual(self.copy("restore", "sh3.home", by_hand), 1, self.said)
+            self.assertIn(unread, self.said)
+            self.lost()
+            self.assertEqual(self.copy("first"), 1, self.said)
+            self.assertIn(unread, self.said)
+            self.assertFalse(os.path.exists(self.data + "/sh3.home"))
+            self.assertEqual(self.tree(self.there), before)
             os.remove(self.fake + "/no-answer")
+            self.assertEqual(self.copy("first"), 0, self.said)
+            self.assertEqual(self.tree(self.data), whole)
 
     def test_a_backup_that_goes_there_during_a_restore_is_not_missed(self):
         """By hand, while a night runs. What is there only since rclone looked is no file that did not come."""

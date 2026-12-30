@@ -405,7 +405,7 @@ download() { # NAME DIR [ARGUMENT...]: a repository of the copy into DIR, and a 
         find "$2" -type f -printf "$n/%P\n" > "$run/here" && awk 'FILENAME == ARGV[1] { no[$0]; next } !($0 in no)' "$run/unread" "$run/here" > "$run/whole" &&
         sed -nE "s#^.*ERROR : (.*): Failed to copy: (failed to open source object: )?($unreadable).*\$#$n/\\1#p" "$run/said" > "$run/failed" &&
         awk 'FILENAME == ARGV[1] { whole[$0]; next } !($0 in whole)' "$run/whole" "$run/failed" >> "$run/unread" || return 1
-    read_record || : > "$run/record"
+    read_record || { echo "$n: what the other place says of its unfinished files could not be read: it counts as not restored. Try again."; return 1; }
     if (( rc != 0 )) || [[ ! -s $run/record ]]; then rclone lsf -R --files-only "kiwi:$n" > "$run/here" && sed "s#^#$n/#" "$run/here" > "$run/theirs" || return 1; fi
     # What the record has on its way; without one, what a half file there is of. (Of a repository in two folders neither has all)
     if (( ${#from[@]} > 1 )); then :; elif [[ -s $run/record ]]; then awk -v p="$n/" 'index($2, p) == 1 && /^(new|again) / { print $2 }' "$run/record"
