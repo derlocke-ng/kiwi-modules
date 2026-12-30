@@ -540,6 +540,7 @@ backup() { # to each server in turn: one that fails costs only its own copy
     done
     # (some modules only: the day's run is still to come)
     (( rc == 0 )) && [[ -z ${some[*]:-} ]] && { date -u +%FT%TZ > "$DIR/last-success"; rm -rf "$DIR/emptied"; }
+    [[ -z ${nightly:-} ]] || expire_dumps 2>/dev/null
     return "$rc"
 }
 
@@ -1818,6 +1819,92 @@ test_yield() {
     return 1
 }
 
+# Has one snapshot of this machine that went through every file of this folder, with the size and the time it has here? An older copy of it is
+# none: the newest one may never have reached a server. A listing that broke off is no answer. By restic's words and not by its JSON: a
+# machine with CoreOS has no Python
+dump_saved() { # MODULE
+    local TARGET all id list want path=/source$DIR/dumps/$1
+    want=$(TZ=UTC find -P "$1" -xdev -type f -printf "%s %TY-%Tm-%Td %TT $path/%P\n" | sed -E 's/^([0-9]+ [0-9-]+ [0-9:]{8})[.][0-9]+ /\1 /' | sort) || return 1
+    [[ -n $want ]] || return 1
+    for TARGET in "${TARGETS[@]}"; do
+        all=$(listed "$1" frozen) || continue
+        while read -r _ id; do
+            [[ $id =~ ^[0-9a-f]{8,64}$ ]] || continue
+            list=$(LIMIT=$ASK_LIMIT restic -- --no-lock ls --long --recursive "$id" "$path") || break
+            list=$(sed -nE 's/^-[^ ]{9} +[0-9]+ +[0-9]+ +([0-9]+ [0-9-]{10} [0-9:]{8} )/\1/p' <<<"$list" | sort) || break
+            [[ -n $(comm -23 <(echo "$want") <(echo "$list")) ]] || return 0
+        done < <(sort -rn <<<"$all")
+    done
+    return 1
+}
+
+# Work in dumps under lock 9. A link, a mount or an unreadable part leaves the whole copy alone.
+dump_date() { # FOLDER
+    local times limit
+    limit=$(date -u -d '90 days ago' +%s.%N) || return 1
+    times=$(find -P "$1" -xdev \
+        -type d -exec mountpoint -q {} \; -prune -printf 'keep\n' -o \
+        -type d -o -type f ! -newermt "@$limit" -printf '%T@\n' -o -printf 'keep\n' | sort -n) || return 1
+    [[ $times != *keep* ]] || return 1
+    [[ -n $times ]] || return 0             # empty is only allowed when finishing a deletion
+    date -u -d "@${times##*$'\n'}" +%F
+}
+
+finish_dump() { # A rename on the same disk committed the deletion. Only finish that very directory.
+    local path=$1 app day inode
+    [[ $path =~ ^\.deleting\.([a-z0-9-]+)\.([0-9]{4}-[0-9]{2}-[0-9]{2})\.([0-9]+)$ ]] || return 1
+    app=${BASH_REMATCH[1]} day=${BASH_REMATCH[2]} inode=${BASH_REMATCH[3]}
+    [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $path && -d $path && $(stat -c %i "$path") == "$inode" ]] || return 1
+    dump_date "$path" >/dev/null && sync . && rm -rf --one-file-system -- "${path:?}" || return 1
+    echo "backup: The local database copy of $app dated $day UTC was deleted."
+}
+
+unused_dump() { # MODULE
+    local m=$1 mark d
+    [[ ! -L $DIR/dumps && . -ef $DIR/dumps && ! -L $m && -d $m ]] || return 1
+    [[ ! -v "FROZEN[$m]" && ! -v "BULK[$m]" && " {{ modules | join(' ') }} " != *" $m "* ]] || return 1      # (also what is only kept ready here)
+    for mark in "${restore_marks[@]}"; do
+        [[ $mark != "$DIR/not-back/$m" && $mark != "$DIR/not-back/.$m.unmask" ]] || return 1
+    done
+    for d in "$DIR"/{holds,to-import,not-back}; do
+        [[ ! -L $d ]] || return 1
+        for mark in "$d/$m" "$d/$m".* "$d/.$m" "$d/.$m".*; do
+            [[ ! -L $mark && ! -e $mark ]] || return 1
+        done
+    done
+{% if runtime == 'podman' %}
+    # Once the app is gone, SERVICES no longer names its units. These three use other names.
+    local unit units=("{{ container_prefix }}-$m" "{{ container_prefix }}-$m-db")
+    case $m in
+        cloud)        units+=(nextcloud-aio-nextcloud nextcloud-aio-database) ;;
+        dns)          units+=({{ container_prefix }}-pihole) ;;
+        firefox-sync) units+=({{ container_prefix }}-ffsync {{ container_prefix }}-ffsync-db) ;;
+    esac
+    for unit in "${units[@]}"; do masked "$unit" && return 1; done
+{% endif %}
+    dump_date "$m"
+}
+
+expire_dump() { # MODULE
+    local m=${1:-} day inode dest
+    [[ $m =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 1
+    day=$(unused_dump "$m") && [[ -n $day ]] || return 1
+    inode=$(stat -c %i "$m") && dump_saved "$m" || return 1
+    # A server can take minutes to answer. Check again before the rename.
+    dest=.deleting.$m.$day.$inode
+    [[ $(unused_dump "$m") == "$day" && $(stat -c %i "$m") == "$inode" ]] || return 1
+    [[ ! -L $dest && ! -e $dest ]] && mv -T -- "$m" "$dest" && finish_dump "$dest"
+}
+
+expire_dumps() (
+    local f
+    export LC_ALL=C
+    [[ $DIR == /* && ! -L $DIR && ! -L $DIR/dumps ]] && cd -P -- "$DIR/dumps" || exit 0
+    command -v mountpoint >/dev/null || exit 0
+    for f in .deleting.*; do finish_dump "$f"; done
+    for f in *; do expire_dump "$f"; done
+)
+
 gone_apps() { # an app that left this machine while it was kept down: its name is free again
     local f
     for f in "$DIR"/not-back/*; do
@@ -1838,6 +1925,12 @@ case "${1:-}" in
                 for m in "${MODULES[@]}"; do [[ -z ${ASIDE[$m]} ]] || take_in "$m" || true; done ;;
     thaw)       flock -w 120 9 || exit 0; thaw_left ;;
     backup)     test_yield || exit 1
+                nightly='' restore_marks=()
+                if (( $# == 1 )); then
+                    nightly=yes
+                    # unmask_left and gone_apps can clear these marks before the backup.
+                    [[ -L $DIR/not-back ]] || restore_marks=("$DIR"/not-back/* "$DIR"/not-back/.*.unmask)
+                fi
                 if [[ ${2:-} == --new ]]; then
                     if [[ ! -f $DIR/new-history ]]; then
                         touch "$DIR/new-history" && sync "$DIR/new-history" "$DIR" || { rm -f "$DIR/new-history"; exit 1; }
@@ -1851,6 +1944,7 @@ case "${1:-}" in
                 if held; then
                     [[ $AUTO_RESTORE == yes && -z ${WAITING:-} ]] || exit 1
                     echo "backup: this machine was rebuilt: restoring every module before its first backup"
+                    nightly=''
                     restore_all || { echo "backup: the restore did not finish: nothing is backed up until it has" >&2; exit 1; }
                     mine || exit 1                          # (some of it is still to come: held says what)
                 fi
