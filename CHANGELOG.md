@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.248.0 — Control node without the VPN, a pinned VPN client
+
+- **`controller_lans` no longer locks the page of a control node without the VPN (control 1.10.4, control-spare 1.2.3).** The
+  machine's own network does not count there, because it is the page's own way in. Controllers in other LANs keep their access.
+- **The VPN client's image is pinned to gluetun v3.41.4 (vpn-client 1.2.4).** Until now it was the moving tag `v3`. A new version
+  comes with a kiwi-modules release.
+- Public accounts (accounts-public 1.0.5) name the sign-up page only while sign-up is on.
+- Game servers (games 1.8.2): the script that wakes a server no longer has a part for masters, where games do not run.
+
 ## 0.247.0 — Virtual IP and BTCPay hardened, health checks
 
 - **Virtual IP (vip 1.2.3).** In firewalld and ufw, VRRP is allowed from the other machine's address only, and before the apps start.
