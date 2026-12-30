@@ -55,6 +55,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    # (with this, AppArmor on Debian 13 lets no process in here send another one a signal: a `timeout` or `kill` in public.sh does nothing there)
     security_opt: ["no-new-privileges"]
     # (public.sh takes 180 connections at once, about 240 MB: a flood fills this container and never the machine)
     pids_limit: 700

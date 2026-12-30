@@ -78,6 +78,7 @@ sleep 7; is "$(busy)" 0 "of them left, although the other side holds them still"
 idle 500 12 & sleep 3; n=0; for _ in 1 2 3 4 5 6 7 8; do [ "$(opens quince 2)" != opens ] || n=$((n + 1)); sleep 1; done
 echo "      $(busy) connections, more than it has room for, from many addresses: the laptop got through $n times of 8, a second apart"
 wait $!; sleep 7; is "$(opens quince 2)" opens "and after them"
+is "$(busy)" 0 "of them left"
 is "$(listener)" "$first" "its listener, the same process as before"
 is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "lines about it in the log"
 echo "== the laptop is reported stolen"
