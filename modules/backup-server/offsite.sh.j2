@@ -255,18 +255,20 @@ fewer() { # NAME
     local state new=$dir/.fewer.$1
     exec 8>"$lock" && flock 8 || return 1
     state=$(permission "$1") || return 1
-    { echo "manual $1 $state" && cat "$run/files"; } > "$new" && rm -f "$dir/offsite-fewer.$1+goes" || return 1
-    sync "$new" && mv -fT "$new" "$dir/offsite-fewer.$1" || return 1
-    sync "$dir" || { rm -f "$dir/offsite-fewer.$1"; return 1; }
+    # (the time: said twice, it is another word, and the list of the first one is not its own)
+    { echo "manual $1 $state $(date +%s%N)" && cat "$run/files"; } > "$new" && sync "$new" && mv -fT "$new" "$dir/offsite-fewer.$1" || { rm -f "$new"; return 1; }
+    rm -f "$dir/offsite-fewer.$1+goes" && sync "$dir" || { rm -f "$dir/offsite-fewer.$1"; return 1; }
 }
 # What `fewer` covers, in offsite-fewer.NAME+goes (no repository has a plus in its name): the files the place has and this store has not
 # when the first copy after it begins. Said once, it holds until a copy went to its end, and what a night in between sent there and
-# this store lost since is not in it (a review, 30 Dec 2026)
+# this store lost since is not in it (a review, 30 Dec 2026). Its first line is the word's checksum: the list of another word is made anew
 covers() { # NAME (after `permission`: what is here is in $run/files)
-    local goes=$dir/offsite-fewer.$1+goes
-    [[ ! -e $goes ]] || return 0
+    local goes=$dir/offsite-fewer.$1+goes word
+    word=$(sha256sum < "$dir/offsite-fewer.$1") || return 1
+    [[ ! -e $goes || $(head -n 1 "$goes") != "$word" ]] || return 0
     rclone lsf -R --files-only "kiwi:$1" > "$run/covers.raw" && sort "$run/covers.raw" > "$run/covers" && sed 's# [0-9]*$##' "$run/files" > "$run/names" &&
-        sort "$run/names" > "$run/here.names" && comm -23 "$run/covers" "$run/here.names" > "$goes.new" && sync "$goes.new" && mv -fT "$goes.new" "$goes" && sync "$dir" ||
+        sort "$run/names" > "$run/here.names" && comm -23 "$run/covers" "$run/here.names" > "$run/goes" &&
+        { echo "$word" && cat "$run/goes"; } > "$goes.new" && sync "$goes.new" && mv -fT "$goes.new" "$goes" && sync "$dir" ||
         { rm -f "$goes.new"; return 1; }
 }
 # What a clean-up took away, file by file, in offsite-pruned.NAME until a copy has gone by it (its first line: the repository it
@@ -587,7 +589,7 @@ lost() { # NAME
     here=$(find "$data/$n/snapshots" -type f 2>/dev/null | grep -c .)
     rclone lsf -R --files-only "kiwi:$n/data" --format sp --separator ' ' > "$run/packs"; rc=$?
     (( rc == 0 || rc == 3 )) || return 2
-    theirs=$(awk 'FILENAME == ARGV[1] { went[$0]; next } $1 !~ /^[0-9]+$/ { bad = 1; exit }
+    theirs=$(awk 'FILENAME == ARGV[1] { went[$0]; next } NF < 2 || $1 !~ /^[0-9]+$/ { bad = 1; exit }
         { p = "data/" substr($0, index($0, " ") + 1); if (!(p in went)) sum += $1 } END { if (bad) exit 1; printf "%.0f", sum }' <(begun "$(config_here "$n")" "$dir/offsite-pruned.$n") "$run/packs") && [[ -n $theirs ]] || return 2
     bytes=$(du -sb "$data/$n/data" 2>/dev/null | cut -f1)
     if [[ -e $dir/offsite-shrunk ]]; then
@@ -637,7 +639,7 @@ if there=$(rclone lsf --dirs-only kiwi:); then
                 grant=changed
                 if read -r mode recorded < "$dir/offsite-fewer.$n" && [[ $mode == manual ]]; then
                     state=$(permission "$n") || { unread+=("$n"); skip+=(--exclude "/$n/**"); continue; }
-                    if [[ $recorded == "$n $state" ]] && still_here "$n"; then grant=$mode; fi
+                    if [[ $recorded == "$n $state "* ]] && still_here "$n"; then grant=$mode; fi
                 fi
             fi
             same "$n"
@@ -772,7 +774,7 @@ gone_there() {
     whole_list "$run/now" && sort -mu "$run/all" "$run/now" > "$run/keep" || { echo "this store could not be listed whole: nothing deleted there"; return 1; }
     # (`fewer` covers also what an earlier store of this machine sent, which is in no list of this one)
     if [[ -s $dir/offsite-listed ]]; then cat "$dir/offsite-listed"; fi > "$run/ours" && : > "$run/covered" || return 1
-    for n in "${allowed[@]}"; do sed "s#^#$n/#" "$dir/offsite-fewer.$n+goes" >> "$run/covered" || return 1; done
+    for n in "${allowed[@]}"; do sed "1d; s#^#$n/#" "$dir/offsite-fewer.$n+goes" >> "$run/covered" || return 1; done
     # All three lists before the first file moves: a missing pack needs its snapshots and indexes there
     for what in snapshots index rest; do
         rules "$what" && rclone lsf -R --files-only kiwi: --filter-from /kiwi/rules > "$run/there.raw" && sort "$run/there.raw" > "$run/there" || return 1

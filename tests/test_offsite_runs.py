@@ -1272,21 +1272,24 @@ elif cmd == "lsf":'''))
 
     def test_a_word_that_no_longer_fits_covers_nothing_without_a_backup_there_either(self):
         """Packs and indexes went there, and the first backup did not: the word was not even looked at."""
-        for how in ("a file is lost since", "cut short"):
+        for how in ("a file is lost since", "cut short", "its first line alone"):
             with self.subTest(how):
                 self.said_fewer(*"gh")
                 shutil.rmtree(self.there + "/sh3.home/snapshots")
                 self.all_there = self.tree(self.there)
                 os.remove(os.path.join(self.dir, "offsite-listed"))
                 word = os.path.join(self.dir, "offsite-fewer.sh3.home")
-                if how == "cut short":
+                if how != "a file is lost since":
+                    with open(word) as f:
+                        first = f.readline()
                     with open(word, "w") as f:
-                        f.write("manual sh3.home\n")
+                        f.write(first if how == "its first line alone" else "manual sh3.home\n")
                 else:
                     os.remove(self.data + "/sh3.home/data/ab/pack-g")
                 self.assertEqual((self.copy(), self.good()), (1, False), self.said)
                 self.assertIn("files that were here when fewer was said are not here now", self.said)
                 self.nothing_went(how)
+                os.remove(word)
 
     def test_fewer_does_not_cover_what_came_after_it(self):
         """A night that did not end keeps the word. The backup that night sent, and this store lost since, is not what it was about."""
@@ -1304,8 +1307,23 @@ elif cmd == "lsf":'''))
             self.assertEqual((self.copy(), self.good()), (1, False), self.said)
             self.assertIn("sh3.home: files of these backups are missing here that no clean-up took away", self.said)
             self.nothing_went(night)
+        word = os.path.join(self.dir, "offsite-fewer.sh3.home")
+        with open(word) as f, open(word + "+goes") as g:
+            before = f.read(), g.read()
+        self.stub("sync", "[[ $1 != */.fewer.* ]] || exit 1")                    # it could not be written down: the first one as it was
+        self.assertEqual(self.copy("fewer", "sh3.home"), 1, self.said)
+        os.remove(os.path.join(self.fake, "sync"))
+        with open(word) as f, open(word + "+goes") as g:
+            self.assertEqual((f.read(), g.read()), before)
+        self.assertEqual(glob.glob(os.path.join(self.dir, ".fewer*")), [])
+        self.assertEqual(self.copy(), 1, self.said)
+        self.nothing_went()
         self.assertEqual(self.copy("fewer", "sh3.home"), 0, self.said)           # said once more: that one too
+        self.assertFalse(os.path.exists(word + "+goes"))
+        with open(word + "+goes", "w") as f:                                    # (the power went before the list of the first word did)
+            f.write(before[1])
         self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
+        self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
 
     def test_fewer_is_about_one_machines_backups(self):
         for listed in (True, False):
@@ -1329,9 +1347,9 @@ elif cmd == "lsf":'''))
         self.good()
         self.all_there = self.tree(self.there)
         self.pruned("sh3.home", list("abcdefg"))
-        for size in ("-1", "?"):
+        for size in ("-1 ab/pack-a", "? ab/pack-a", "7", "7 ab/pack-a\\n"):
             self.fake_file("rt", RCLONE.replace('elif cmd == "lsf":', '''elif cmd == "lsf" and words[0].endswith("/data"):
-    print("%s ab/pack-a"); sys.exit(0)
+    print("%s"); sys.exit(0)
 elif cmd == "lsf":''' % size))
             self.assertEqual((self.copy(), self.good()), (1, False), self.said)
             self.assertIn("what the copy has of it could not be read", self.said)
