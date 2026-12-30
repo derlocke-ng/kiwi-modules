@@ -174,7 +174,8 @@ if has broken; then
     is "$(reach lim 10.8.0.5 8000) $(reach adm 10.8.0.5 9000) $(reach pl 10.8.0.5 9000)" "no yes yes" "a refused group: it, the admin, a client outside the groups"
     cp "$W/good/groups.rules" "$C/groups.rules"; sleep 7; is "$(word)" open "a refused group: 7 s after a good file"; full "a refused group, a good file"
     cp "$C/groups.spare" "$C/groups.rules"
-    count "refused while it runs" sleep 7; is "$(word)" "open groups=guests" "only the refused group closes"; minimum "refused while it runs"
+    count "refused while it runs" sleep 7
+    for _ in $(seq 20); do said=$(word); [ "$said" = starting ] || break; sleep 0.2; done; is "$said" "open groups=guests" "only the refused group closes"; minimum "refused while it runs"      # (a retry can be under way as we look)
     is "$(reach lim 10.8.0.5 8000)" no "the refused group stays closed"
     put_back; sleep 6; start       # (a new start: the one before took no rights from the refused file)
     is "$(rules | diff - "$W/reference" | wc -l)" 0 "lines that differ at the end"

@@ -979,6 +979,71 @@ exec %s "$@"
             shutil.copy(new / "start.sh", d / "start.sh")
             self.assertEqual(self.start(d)[0], "open groups=a,b", self.said)
 
+    def without_checksums(self, base, ways, seen):
+        """What an admin has in each start without the checksums that start.sh asks for: groups.known empty, away or of another setting; with the rules and
+        without any. The least of them, and never more than with all the files."""
+        good = self.folder(**base)
+        self.assertEqual(self.start(good)[0], "open", self.said)
+        full = self.reaches(good, *ways)
+        for known in ("empty", "away", "other"):
+            for rules in (True, False):
+                d = self.folder(**base)
+                if known == "empty":
+                    (d / "groups.known").write_text("")
+                elif known == "away":
+                    (d / "groups.known").unlink()
+                else:
+                    (d / "groups.known").write_text(self.files(**dict(base, docker_subnet="172.21.0.0/24"))["groups.known"])
+                for name in () if rules else ("groups.rules", "groups.spare", "groups.minimum"):
+                    (d / name).write_text("")
+                for args in (["closed"], []):
+                    self.start(d, *args)
+                    has = self.reaches(d, *ways)
+                    seen.add(has)
+                    self.assertFalse([way for way, a, b in zip(ways, has, full) if a == "+" and b == "-"], (known, rules, args))
+
+    def test_an_admin_keeps_ssh_unless_a_block_can_mean_it(self):
+        """By the group's own words: a switch, an app's port, a linked network and this master are not port 22 of a machine. Any machine's name can be."""
+        ways = [("10.8.3.7", access.NODE, "22"), ("10.8.3.7", "10.8.0.7", "22"), ("10.8.3.7", CONTROL, "443"), ("10.8.3.7", "10.8.6.7", "22"), ("10.8.3.7", access.NODE, "80")]
+        for ops, want in ((dict(block=["internet"]), "++++-"), (dict(block=["peers"]), "+++--"),
+                          (dict(block=["other:19132"]), "++++-"), (dict(block=["other:443"]), "++++-"), (dict(block=["apps"]), "++-+-"), (dict(block=["away"]), "++++-"),
+                          (dict(block=["gate"]), "++++-"), (dict(block=["gate:22"]), "++++-"), (dict(block=["192.168.1.0/24"]), "++++-"),
+                          (dict(block=["internet"], reach=["nodes"], peers=False), "+++--"),
+                          (dict(block=["internet"], reach=["box"]), "-----"), (dict(block=["nodes"]), "-----"), (dict(block=["other"]), "--+--"), (dict(block=["other:22"]), "--+--"),
+                          (dict(block=["10.8.0.7"]), "--+--"), (dict(block=["gone"]), "--+--"), (dict(block=["c"]), "-----")):
+            seen = set()
+            with self.subTest(ops=ops):
+                self.without_checksums(dict(dns_records=self.MACHINE, groups=dict(GROUPS, ops=access.group(3, admin=True, **ops)), federation={"away": PARTNER}), ways, seen)
+                self.assertEqual(seen, {want})
+        # nobody knows where the control node is: its page's ports, as far as no block can mean them
+        records = access.RECORDS + [("10.8.0.7", "other.home")]
+        for block, want in (("internet", "+++"), ("other:443", "-++"), ("apps", "-++"), ("other:22", "++-"), ("other", "---")):
+            seen = set()
+            with self.subTest(block=block):
+                self.without_checksums(dict(dns_records=records, groups=dict(GROUPS, ops=access.group(3, admin=True, block=[block]))),
+                                       [("10.8.3.7", "10.8.0.7", port) for port in ("443", "8740", "22")], seen)
+                self.assertEqual(seen, {want})
+
+    def test_a_smaller_group_inside_an_admins_range(self):
+        """The admin keeps what the settings give, the smaller group has its own rules or nothing, whichever of the two is named first."""
+        ops, small = access.group(3, admin=True, peers=False, block=["internet"]), dict(subnet="10.8.3.64/26", reach=["box:80"], peers=False)
+        ways = [("10.8.3.7", access.NODE, "22"), ("10.8.3.7", CONTROL, "443")]
+        inside = [("10.8.3.70", access.NODE, "22"), ("10.8.3.70", CONTROL, "443")]
+        for groups in (dict(small=small, ops=ops), dict(ops=ops, small=small)):
+            base = dict(dns_records=self.MACHINE, groups=groups)
+            with self.subTest(first=next(iter(groups))):
+                seen = set()
+                self.without_checksums(base, ways, seen)
+                self.assertEqual(seen, {"++"})
+                self.without_checksums(base, inside, set())
+                # an apply for a new machine, cut off after each file
+                d, new = self.folder(**base), self.folder(**dict(base, dns_records=self.MACHINE + [("10.8.0.33", "new.home")]))
+                for name in self.RULES:
+                    shutil.copy(new / name, d / name)
+                    for args in (["closed"], []):
+                        self.start(d, *args)
+                        self.assertEqual(self.reaches(d, *ways), "++", (name, args))
+
     def test_every_control_node_stays_open_to_an_admin_without_the_files(self):
         """Two of them (without control_ip each `control.` name is one): the first one's rules do not stand in the second one's way."""
         second = "10.8.0.26"

@@ -8527,17 +8527,32 @@ esac
     def test_controller_lans_lock_no_page_without_a_vpn(self):
         """There the local network is the page's own way in, and from a controller's LAN the page takes a token only."""
         for module in ("control", "control-spare"):
-            for apps, without, there in ((["vpn-client"], (), True), (["mesh"], (), True), ([], ("vpn-client",), False),
-                                         (["vpn-client"], ("vpn-client",), False)):         # (that one: a VPN provider's tunnel, no VPN of the network)
-                spec = modules.StackSpec("node", "sh3.home", apps + ["reverse-proxy", module], docker_dir="/d", domain="home", vpn_ip="10.8.0.5", without=without,
+            for apps in (["vpn-client"], ["mesh"]):
+                spec = modules.StackSpec("node", "sh3.home", apps + ["reverse-proxy", module], docker_dir="/d", domain="home", vpn_ip="10.8.0.5",
                                          module_config={module: {"controller_lans": ["192.168.0.0/24", "192.168.2.0/24"]},
                                                         "vpn-client": MACHINES["gate"]["master"]["vpn-client"]}, files={"mesh/config_a": b"[Interface]\nPrivateKey = x\n"})
-                bundle = modules.Renderer().render(spec)
-                conf = next(t for p, (t, _m) in bundle.files.items() if p.endswith("nginx/nginx.conf"))
-                env = yaml.safe_load(bundle.files["docker-compose.yml"][0])["services"]["kn-control"]["environment"]
-                with self.subTest(module=module, apps=apps, without=without):
-                    self.assertEqual("allow 192.168.0.0/24; allow 192.168.2.0/24;" in conf, there)
-                    self.assertIn("KIWI_CONTROLLER_LANS=" + ("192.168.0.0/24 192.168.2.0/24" if there else ""), env)
+                with self.subTest(module=module, apps=apps):
+                    self.assertEqual(self.controller_lans(modules.Renderer().render(spec)), "192.168.0.0/24 192.168.2.0/24")
+            # vpn: false, alone and with a VPN provider's tunnel: a controller in another LAN keeps its way
+            for tunnel in ({}, {"vpn-client": {"vpn_provider": "mullvad", "wireguard_private_key": "golden-mullvad-key", "wireguard_addresses": "10.66.1.2/32"}}):
+                for lans, want in ((["192.168.1.0/24", "192.168.2.0/24"], "192.168.2.0/24"), (["192.168.1.0/24"], ""), (["192.168.0.0/23", "192.168.1.7/32"], "192.168.0.0/24"),
+                                   (["10.20.0.0/16"], "10.20.0.0/16")):
+                    solo = {"name": "solo", "domain": "home", "role": "node", "network": {"dhcp": False, "address": "192.168.1.30/24"}, "seed": "secrets/seed",
+                            "dns_records": [["192.168.1.30", "solo.home"]],
+                            "node": dict({"vpn": False, "modules": list(tunnel) + ["reverse-proxy", module], "reverse-proxy": dict(TLS),
+                                          module: dict({"control_hostname": "control.home", "controller_lans": lans},
+                                                       **({"spare_hostname": "control-spare.home"} if module == "control-spare" else {}))}, **tunnel)}
+                    with self.subTest(module=module, tunnel=list(tunnel), lans=lans):
+                        self.assertEqual(self.controller_lans(TestRender.stack_of(self, solo)[1]), want)
+
+    def controller_lans(self, bundle):
+        """The networks that nginx lets in for a controller's token, which are the ones the control node knows."""
+        conf = next(t for p, (t, _m) in bundle.files.items() if p.endswith("nginx/nginx.conf"))
+        env = yaml.safe_load(bundle.files["docker-compose.yml"][0])["services"]["kn-control"]["environment"]
+        lans = next(e for e in env if e.startswith("KIWI_CONTROLLER_LANS=")).partition("=")[2]
+        for n in ("192.168.2.0/24", "192.168.0.0/24", "10.20.0.0/16"):
+            self.assertEqual("allow %s;" % n in conf, n in lans.split(), n)
+        return lans
 
     def test_the_control_page_is_served_at_its_former_names(self):
         """former_hostnames (kiwi-server fills it in): each a site of its own with the page's rules, in the lists the records, the
