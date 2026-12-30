@@ -41,3 +41,45 @@ services:
     volumes:
       - {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}:/db:z
 {% endfor %}
+{% for ring, port in public.items() %}
+  # the Tang server {{ ring }} for laptops away from home, asked by anyone on the Internet through a master: a folder of its own,
+  # so the keys of the machines (above) are not in it, and as few rights as its script (public.sh) needs
+  {{ container_prefix }}-tang-{{ ring }}-public:
+    image: {{ image }}
+    container_name: {{ container_prefix }}-tang-{{ ring }}-public
+    entrypoint: ["/bin/sh"]
+    command: ["/public.sh"]
+    environment:
+      - TZ={{ timezone }}
+    networks:
+      {{ network_name }}: {}
+    ports:
+      - "{{ port }}:7500"
+{% if ring in stopped %}
+    profiles: [kiwi-ready]
+    restart: "no"
+{% else %}
+    restart: unless-stopped
+{% endif %}
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL]
+    security_opt: ["no-new-privileges"]
+    # about 200 connections at once, 260 MB: a flood fills this container and never the machine
+    pids_limit: 400
+    labels:
+      kiwi.update.go-back: "true"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://localhost:7500/adv"]
+      interval: 300s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+    volumes:
+      - {{ docker_dir }}/{{ container_prefix }}-tang/{{ ring }}-public:/db:z
+      - {{ docker_dir }}/kiwi/tang/public.sh:/public.sh:ro,z
+{% endfor %}

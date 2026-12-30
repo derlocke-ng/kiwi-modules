@@ -1,0 +1,41 @@
+#!/bin/sh
+# The public part of a Tang server (tang.public): whoever asks here comes from anywhere on the Internet, through a master's port.
+#
+# - Its folder has a signing key and the keys of the laptops chosen for it, which kiwi-server makes there (its tangkeys.py). No
+#   general exchange key: who names none of those keys gets nothing.
+# - `tangd -l` keeps a process for every open connection, as long as the other side likes, so a stranger could fill it with idle
+#   ones and keep a laptop out. Here each connection has a tangd of its own, for 5 s at most.
+# - Its log has the questions for one of those keys and nothing else: that is how the control node sees which laptop waits. What
+#   strangers send would push them out of it, and other logs out of the machine's journal.
+set -eu
+umask 077
+said() {
+    while read -r line; do
+        case $line in
+            nc:*|timeout:*) echo "$line"; continue ;;       # (its own trouble)
+            *"POST /rec/"*) ;;
+            *) continue ;;
+        esac
+        key=${line#*POST /rec/}         # (a thumbprint has 43 characters. What follows can be another request's line)
+        # shellcheck disable=SC3057 # the image's shell is BusyBox's
+        [ ! -L "/db/.${key:0:43}.jwk" ] || echo "$line"
+    done
+}
+serve() {
+    while :; do
+        setpriv --reuid=tang --regid=tang --clear-groups nc -lk -p 7500 -e timeout 5 /usr/libexec/tangd /db 2>&1 | said
+        sleep 1
+    done
+}
+chown tang:tang /db; chmod 0700 /db
+signs() { for k in /db/*.jwk; do [ ! -s "$k" ] || return 0; done; return 1; }
+if ! signs; then        # made beside, on the disk, then put in place: a power cut leaves no key or a whole one
+    rm -rf /db/.new; mkdir /db/.new
+    jose jwk gen -i '{"alg":"ES512"}' -o /db/.new/key
+    mv /db/.new/key "/db/.new/$(jose jwk thp -i /db/.new/key).jwk"
+    chown -R tang:tang /db/.new; sync
+    mv /db/.new/*.jwk /db/; rmdir /db/.new; sync
+fi
+# as PID 1 a shell without a trap would ignore the signal that stops the container
+trap 'trap - TERM INT; kill 0; exit 0' TERM INT
+serve & wait $!

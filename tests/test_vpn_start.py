@@ -19,6 +19,7 @@ from vpn_start import function
 CONTROL = "10.8.0.25"
 RECORDS = access.RECORDS + [(CONTROL, "c.home"), (CONTROL, "control.c.home"), ("10.8.3.9", "d.home")]
 GROUPS = {"kids": dict(subnet="10.8.6.0/24", reach=["box"]), "ops": dict(subnet="10.8.3.0/24", admin=True)}
+NODE = access.NODE
 PARTNER = dict(endpoint="198.51.100.9", public_key="KEY", mesh="10.10.0.0/16", dns="10.10.0.1", share=["box:22"])
 
 # Each stand-in writes a line to `calls`. The kernel: a file TABLE.CHAIN for each chain. `refuse`, `fail`: patterns of rules and of
@@ -66,6 +67,8 @@ class VpnStart(unittest.TestCase):
         files["groups.minimum"] = self.render("vpn-server/groups.rules", output="groups_minimum", **kw)
         if kw.get("federation"):
             files["shares.rules"] = self.render("vpn-server/shares.rules", **kw)
+        if kw.get("unlock_public"):
+            files["public.ports"] = self.render("vpn-server/public.ports", **kw)
         return files
 
     def folder(self, **kw):
@@ -1155,6 +1158,91 @@ exec %s "$@"
         (d / "bin/wg").write_text((d / "bin/wg").read_text().replace("#!/bin/sh\n", '#!/bin/sh\n[ -s pauses ] || exit 1\n'))
         state, _calls = self.start(d, refuse="hashlimit", pause="[ $1 -lt 8 ]")
         self.assertEqual((state, self.chain(d, "KIWI_RELAY")), ("open without=limits", ["-A KIWI_RELAY -s 198.51.100.7 -j ACCEPT"]), self.said)
+
+    # a public Tang server beside the machines' one, on the same machine (kiwi-server backlog 461: a laptop away from home)
+    PUBLIC = {"7700": CONTROL + ":7590"}
+    LIMIT = "-m hashlimit --hashlimit-upto 5/sec --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name kiwi_public"
+
+    def from_outside(self, d, source, port):
+        """What the master says of a new connection from the Internet to a Tang server's port at home, below the gates' limits."""
+        limits = {"--hashlimit-mode": "srcip"}
+        for text in (self.LIMIT, "--hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-name kiwi_relay"):
+            words = text.replace("-m hashlimit ", "").split()
+            limits.update({k: v for k, v in zip(words[::2], words[1::2]) if k != "--hashlimit-mode"})
+        name = {"7590": "kiwi_public", "7500": "kiwi_relay"}[port]
+        limits.update({"--hashlimit-name": name, "--hashlimit-upto": "5/sec" if name == "kiwi_public" else "30/min",
+                       "--hashlimit-burst": "20" if name == "kiwi_public" else "30"})
+        return self.verdict(self.rules(d), "KIWI_FORWARD", self.packet(source, CONTROL, port, **dict(limits, **{"-i": "eth0", "-o": "wg0", "--ctstate": "NEW"})))
+
+    def test_a_public_tang_server_takes_everybody_and_the_machines_one_does_not(self):
+        for more in ({}, {"has_vpn_client": True}, {k: v for k, v in self.FULL.items() if k != "unlock_relay"}):
+            d = self.folder(**dict(more, unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC))
+            self.assertEqual(self.start(d)[0], "open", self.said)
+            for source in ("203.0.113.50", "198.51.100.7"):         # a hotel, and an address of the network's machines (wg's stand-in)
+                self.assertEqual(self.from_outside(d, source, "7590"), "ACCEPT", source)
+            self.assertEqual([self.from_outside(d, x, "7500") for x in ("203.0.113.50", "198.51.100.7")], ["DROP", "ACCEPT"])
+            nat = self.chain(d, "KIWI_PREROUTING", "nat") + self.chain(d, "KIWI_POSTROUTING", "nat")
+            self.assertIn("-A KIWI_PREROUTING -i eth0 -p tcp --dport 7700 -j DNAT --to-destination %s:7590" % CONTROL, nat)
+            self.assertIn("-A KIWI_POSTROUTING -o wg0 -d %s -p tcp --dport 7590 -j SNAT --to-source 10.8.0.1" % CONTROL, nat)
+            self.assertEqual(len([x for x in nat if "7500" in x]), 2)
+            marks = self.chain(d, "KIWI_PREROUTING", "mangle") or []
+            self.assertEqual("-A KIWI_PREROUTING -i eth0 -p tcp --dport 7700 -j CONNMARK --set-mark 65" in marks, "has_vpn_client" in more)
+            self.start(d, "closed")
+            self.assertEqual([self.from_outside(d, x, "7590") for x in ("203.0.113.50", "198.51.100.7")], ["DROP", "DROP"])
+
+    def test_a_public_tang_server_alone_needs_no_other_gate(self):
+        d = self.folder(unlock_public=self.PUBLIC, has_vpn_client=True)
+        state, calls = self.start(d, pause="[ $1 -lt 8 ]")
+        self.assertEqual((state, self.from_outside(d, "203.0.113.50", "7590")), ("open", "ACCEPT"), self.said)
+        self.assertIn("-A KIWI_PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark", self.chain(d, "KIWI_PREROUTING", "mangle"))
+        self.assertIsNone(self.chain(d, "KIWI_RELAY"))
+        self.assertNotIn("wg show wg0 endpoints", calls)
+        self.assertNotIn("KIWI_PUBLIC", self.files(unlock_relay={"7500": CONTROL + ":7500"})["start.sh"])
+
+    def test_a_public_port_closes_when_it_leaves_its_file(self):
+        """kiwi-server takes it out when somebody switches it off, before any apply. The machines' gate is not touched by it."""
+        two = dict(self.PUBLIC, **{"7701": NODE + ":7590"})
+        rule = "-A KIWI_PUBLIC -d %s -p tcp --dport 7590 " + self.LIMIT + " -j ACCEPT"
+        for text, left in (("", []), ("7701\n", [rule % NODE]), ("7701", [rule % NODE]), ("7700 7701\n7701 x\n77 00\n7500\n*\n\n", []), (None, []),
+                           ("7701\n7700\n", [rule % NODE, rule % CONTROL])):
+            d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=two)
+            (d / "next").write_text(text or "")
+            state, _calls = self.start(d, pause="case $1 in 1) cp kernel/filter.KIWI_PUBLIC before; %s ;; 3) exit 1 ;; esac" % (
+                "rm public.ports" if text is None else "cp next public.ports"))
+            self.assertEqual(state, "open", self.said)
+            self.assertEqual((d / "before").read_text().splitlines(), [rule % CONTROL, rule % NODE])
+            self.assertEqual(self.chain(d, "KIWI_PUBLIC"), left, text)
+            self.assertEqual(self.from_outside(d, "198.51.100.7", "7500"), "ACCEPT")
+            # closed at a start as well, whatever the rules of before had
+            self.assertEqual(self.start(d)[0], "open", self.said)
+            self.assertEqual(self.chain(d, "KIWI_PUBLIC"), left, text)
+
+    def test_a_public_gate_that_does_not_load_is_closed_until_it_does(self):
+        d = self.folder(unlock_public=dict(self.PUBLIC, **{"7701": NODE + ":7590"}))
+        self.start(d, pause="case $1 in 1) echo 'KIWI_PUBLIC .*%s' > refuse; echo 7701 > public.ports ;; 3) cp kernel/filter.KIWI_PUBLIC shut; : > refuse ;; "
+                            "5) exit 1 ;; esac" % NODE)
+        self.assertEqual((d / "shut").read_text(), "")
+        self.assertEqual(self.said.count("did not load. It stays closed"), 1, self.said)
+        self.assertEqual(len(self.chain(d, "KIWI_PUBLIC")), 1)
+
+    def test_the_public_gate_and_the_machines_one_fail_apart(self):
+        both = dict(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC, has_vpn_client=True)
+        for refuse, state, gone, stays in (("dport 7700 -j DNAT", "open without=public", "7700", "7500"), ("dport 7500 -j DNAT", "open without=relay", "7500", "7700")):
+            d = self.folder(**both)
+            self.assertEqual(self.start(d, refuse=refuse)[0], state, self.said)
+            nat = "\n".join(self.chain(d, "KIWI_PREROUTING", "nat"))
+            self.assertNotIn("--dport %s " % gone, nat)
+            self.assertIn("--dport %s " % stays, nat)
+            self.assertIn("-A KIWI_PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark", self.chain(d, "KIWI_PREROUTING", "mangle"))
+            self.assertEqual(self.from_outside(d, "198.51.100.7", {"7700": "7590", "7500": "7500"}[gone]), "DROP")
+            self.assertEqual(self.from_outside(d, "198.51.100.7", {"7700": "7590", "7500": "7500"}[stays]), "ACCEPT")
+        # a kernel without the limit: open all the same, as the Tang server itself ends each connection
+        d = self.folder(**both)
+        self.assertEqual(self.start(d, refuse="hashlimit")[0], "open without=limits", self.said)
+        self.assertEqual(self.chain(d, "KIWI_PUBLIC"), ["-A KIWI_PUBLIC -d %s -p tcp --dport 7590 -j ACCEPT" % CONTROL])
+        # one without connection marks: the answers would leave through the exit
+        d = self.folder(**both)
+        self.assertEqual(sorted(self.start(d, refuse="CONNMARK|connmark")[0].split("without=")[1].split(",")), ["public", "relay"], self.said)
 
     def test_what_a_start_that_was_cut_off_tried_is_gone(self):
         d = self.folder()

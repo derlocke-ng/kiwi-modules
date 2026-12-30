@@ -3451,6 +3451,77 @@ nc_scan cloud
         self.assertIn("-d 10.8.0.25 -p tcp -m multiport --dports 7500,7501 -j DNAT --to-destination 172.128.0.1", rules)
         self.assertIn("-i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)
 
+    def test_a_public_tang_server_is_a_container_and_a_folder_of_its_own(self):
+        """tang.public (kiwi-server backlog 461): what the Internet reaches has none of the machines' keys, and the machines' Tang server
+        stays as it was."""
+        rings = {"infra": "7500", "b": "7501"}
+        plain, out = (self.tang_node(n, tang=t) for n, t in (("tangp0", {"rings": rings}), ("tangp1", {"rings": rings, "public": {"infra": "7590"}})))
+        before, now = (yaml.safe_load(read(x, "docker-compose.yml"))["services"] for x in (plain, out))
+        self.assertEqual({k: v for k, v in now.items() if k != "kn-tang-infra-public"}, before)
+        public = now["kn-tang-infra-public"]
+        self.assertEqual(public["ports"], ["7590:7500"])
+        self.assertEqual([v.split(":")[0] for v in public["volumes"]], ["/home/user/docker/kn-tang/infra-public", "/home/user/docker/kiwi/tang/public.sh"])
+        self.assertFalse([k for k, v in now.items() if k != "kn-tang-infra-public" and "infra-public" in str(v)])
+        self.assertEqual((public["cap_drop"], public["read_only"], public["security_opt"]), (["ALL"], True, ["no-new-privileges"]))
+        self.assertNotIn("NET_ADMIN", public["cap_add"])
+        self.assertNotIn("kiwi/tang", read(plain, "stack.sh"))
+        stack = read(out, "stack.sh")
+        self.assertIn("kn-tang/infra-public", stack)
+        self.assertIn("7590/tcp", stack)
+        self.assertIn("--dports 7500,7501,7590 -j DNAT --to-destination 172.128.0.1", read(out, "kn-vpn-client/post-rules.txt"))
+        unit = [read(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "kn-tang-infra-public.container"]
+        for text in unit:
+            self.assertIn("PodmanArgs=--pids-limit=400", text)
+        off = yaml.safe_load(read(self.tang_node("tangp2", tang={"rings": rings, "public": {"infra": "7590"}, "stopped": ["infra"]}), "docker-compose.yml"))["services"]
+        self.assertEqual([k for k, v in off.items() if "kiwi-ready" in (v.get("profiles") or [])], ["kn-tang-infra", "kn-tang-infra-public"])
+
+    def test_what_a_public_tang_server_may_not_be(self):
+        def said(name, data):
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["render", self.write(name, data), "-o", os.path.join(self.tmp, name + ".bundle")]), 1, name)
+            return err.getvalue()
+        node = lambda **tang: dict(SH3, node=dict({k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")},      # noqa: E731
+                                                  modules=["vpn-client", "reverse-proxy", "tang"], tang=tang))
+        self.assertIn("only Tang servers of this machine", said("tangx1", node(rings={"infra": "7500"}, public={"other": "7590"})))
+        self.assertIn("Rename that Tang server", said("tangx2", node(rings={"infra": "7500", "infra-public": "7501"}, public={"infra": "7590"})))
+        self.assertIn("7500", said("tangx3", node(rings={"infra": "7500"}, public={"infra": "7500"})))
+        gate = json.loads(json.dumps(MACHINES["hub1"]))
+        gate["master"].update(modules=gate["master"]["modules"] + ["tang"], tang={"rings": {"away": "7501"}, "public": {"away": "7590"}})
+        self.assertIn("a master, which holds no Tang keys", said("tangx4", gate))
+        # a master's forward: never the machines' Tang server, and never one public port for both
+        for i, (public, words) in enumerate((({"7700": "10.8.0.25:7500"}, "never public"), ({"7600": "10.8.0.25:7590"}, "Use another public port"),
+                                             ({"7700": "lychee:7590"}, "is not a valid value"))):
+            gate = json.loads(json.dumps(MACHINES["gate"]))
+            gate["master"]["vpn-server"].update(unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public=public)
+            self.assertIn(words, said("tangy%d" % i, gate))
+
+    def test_a_master_publishes_the_port_of_a_public_tang_server(self):
+        out = self.relay_master("relayp", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"})
+        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
+        ports = " ".join(yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]["ports"])
+        self.assertIn("7600:7600/tcp", ports)
+        self.assertIn("7700:7700/tcp", ports)
+        self.assertIn("7700/tcp", read(out, "stack.sh"))
+        script = read(out, "km-vpn-server/start.sh")
+        self.assertEqual(subprocess.run(["sh", "-n", os.path.join(out, "km-vpn-server/start.sh")]).returncode, 0)
+        self.assertLess(script.index("-j KIWI_PUBLIC"), script.index("iptables -A FORWARD -o wg0 -j ACCEPT"))
+        self.assertFalse(os.path.exists(os.path.join(self.relay_master("relayq", unlock_relay={"7600": "10.8.0.25:7500"}), "km-vpn-server/public.ports")))
+
+    def test_the_log_of_a_public_tang_server_has_the_laptops_questions_only(self):
+        script = read(self.tang_node("tangl", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")
+        self.assertEqual(subprocess.run(["sh", "-n"], input=script, text=True).returncode, 0)
+        db = tempfile.mkdtemp(dir=self.tmp)
+        mine, other = "NXmWyPmHIfSKvhK6ehe7qk-lPIw9UwBKnjws1DA014k", "R6yH-gOpLq2vdoIszmJe6rmYQdyDqdUZjwEOZRhjB6Q"
+        os.symlink("/dev/shm/kiwi/quince.jwk", os.path.join(db, "." + mine + ".jwk"))
+        with open(os.path.join(db, other + ".jwk"), "w"):
+            pass
+        asked = "<unknown> POST /rec/%s => 404 (../src/tangd.c:154)"
+        cut = "<unknown> POST /rec/%sCannot load JSON file (/db/.%s.jwk); skipping" % (mine, mine)
+        lines = [asked % mine, asked % other, cut, "<unknown> GET /adv => 200 (../src/tangd.c:101)", "GET /" + "x" * 5000, asked % "../../etc/passwd", asked % "", "nc: bind: Address in use"]
+        body = function(script, "said").replace("/db/", db + "/")
+        r = subprocess.run(["bash", "-c", "set -eu\n" + body + "\nsaid"], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=20)
+        self.assertEqual((r.returncode, r.stderr, r.stdout.splitlines()), (0, "", [lines[0], cut, lines[-1]]))
+
     def relay_master(self, name, **vpn):
         data = json.loads(json.dumps(MACHINES["gate"]))
         data["master"]["vpn-server"].update(vpn)

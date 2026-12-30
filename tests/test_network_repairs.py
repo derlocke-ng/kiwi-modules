@@ -934,8 +934,12 @@ esac
 
     def test_ring_ports(self):
         warnings, _ = self.warnings({"tang": dict(rings={"a": "443", "b": "70000"}),
-                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"})}, True)
-        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy"):
+                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"},
+                                                        unlock_public={"70003": "10.8.0.2:70004"})}, True)
+        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy", "unlock_public", "70003", "70004"):
+            self.assertIn(word, warnings)
+        warnings, _ = self.warnings({"tang": dict(rings={"a": "7500"}, public={"a": "70005"})})
+        for word in ("tang.public.a", "70005"):
             self.assertIn(word, warnings)
 
     def test_host_port_overlap(self):
