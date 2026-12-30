@@ -1077,7 +1077,8 @@ elif cmd == "lsf":'''))
             log = [ln.split()[:2] for ln in f if ln.startswith(("sync ", "move ", "copy ")) and not ln.startswith(("sync offsite-listed.", "sync offsite-state."))]
         written = [["sync", "offsite-away.new"], ["sync", "kn-backup-server"]]
         done = [["sync", "offsite-last.new"], ["sync", "kn-backup-server"]]
-        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["sync", "offsite-sending.new"], ["sync", "kn-backup-server"]] + [["copy", "/data"]] * 3 + done, log)
+        # (the folder once more: the list of what may go there, before the first of it goes)
+        self.assertEqual(log, written + [["move", "kiwi:sh3.home"]] + written + [["sync", "offsite-sending.new"]] + written[1:] * 2 + [["copy", "/data"]] * 3 + done, log)
 
     def test_a_first_copy_that_was_cut_off_goes_on(self):
         self.store("sh3.home", list("abc"))
@@ -1326,7 +1327,6 @@ elif cmd == "lsf":'''))
             for n in ("no-move", "no-copyto"):
                 self.fake_file(n, "")
             self.copy()
-            self.assertIn("what a night before began to send could not be put aside there", self.said)
             for n in ("no-move", "no-copyto"):
                 os.remove(os.path.join(self.fake, n))
             return new["data/01"]
@@ -1538,6 +1538,21 @@ elif cmd == "lsf":'''))
             f.write(before[1])
         self.assertEqual((self.copy(), self.held("sh3.home")), (0, ["h"]), self.said)
         self.assertFalse(glob.glob(os.path.join(self.dir, "offsite-fewer*")))
+
+    def test_what_a_night_sent_before_its_power_went_is_on_the_list(self):
+        self.store("sh3.home", list("abcd"))
+        self.assertEqual(self.copy(), 0, self.said)
+        self.store("sh3.home", list("abcde"))
+        with open(self.cuts, "w") as f:
+            f.write("shopt -s extglob\n" + CUT.replace("@(put_away|end_moves)", "lacking"))
+        self.assertEqual(self.copy(cut=1), -9, self.said)       # (e went there, and the run did not come to its end)
+        self.assertIn("e", self.held("sh3.home"))
+        self.good()
+        self.all_there = self.tree(self.there)
+        os.remove(self.data + "/sh3.home/data/ab/pack-e")
+        self.assertEqual((self.copy(), self.good()), (1, False), self.said)
+        self.assertIn("sh3.home: files of these backups are missing here that no clean-up took away", self.said)
+        self.nothing_went()
 
     def test_fewer_is_about_one_machines_backups(self):
         for listed in (True, False):

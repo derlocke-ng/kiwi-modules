@@ -11,6 +11,8 @@
   about to send. A restore leaves out an unreadable file only when that record shows that no backup needs it, and names it.
 - **A restore checks every file against its name**, the SHA-256 of what it holds. A damaged file that a backup may need stops the
   automatic return, and the message names the file. `backup-offsite.sh restore NAME DIR` still fetches all the others.
+- **What a night sends is on the store's list before it goes.** After a power cut in the middle of a copy, files that had gone there were
+  in no list, and when this store lost them later the next copy said "up to date". Now it counts as failed and says so.
 - The first restore from a copy made by an earlier version works as before: a file cut off under its real name stops it.
 
 ## 0.250.0 — Linked networks change without a VPN restart

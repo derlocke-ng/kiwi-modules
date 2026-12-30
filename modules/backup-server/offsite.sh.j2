@@ -810,13 +810,6 @@ on_the_way() { # the record of this night (see `download`), there before its fir
     [[ ! -s $kept ]] || old=$kept               # (the night before did not come to its end)
     rclone lsf -R --files-only kiwi: --exclude "/.gone/**" > "$run/place" &&
         sed -n 's/^new //p' "$old" > "$run/new.then" && may_stay_out "$old" "$run/place" "$run/new.then" > "$run/new.still" || return 1
-    # what that night began to send, and is not here any more: nothing writes it again, and a later index would keep it in every restore's
-    # way (not a snapshot: it can be one that is whole there and was lost here)
-    if [[ -z ${allowed[*]} ]]; then
-        awk 'FILENAME == ARGV[1] { all[$0]; next } FILENAME == ARGV[2] { there[$0]; next } $0 in there && !($0 in all) && !/^[^\/]+\/snapshots\//' "$run/all" "$run/place" "$run/new.still" > "$run/aside" || return 1
-        [[ ! -s $run/aside ]] || rclone move kiwi: "kiwi:.gone/$(date -u +%F)" --files-from-raw /kiwi/aside --stats 0 ||
-            echo "what a night before began to send could not be put aside there: $(few "$run/aside")"
-    fi
     # new: not there, and by this store's list never was (an index there may name a pack that was lost there)
     { grep -E '^[^/]+/(index|snapshots)/' "$run/place" | sed 's/^/there /'
       awk 'FILENAME == ARGV[1] || FILENAME == ARGV[2] { was[$0]; next } FILENAME == ARGV[3] { print "new " $0; still[$0]; next }
@@ -903,6 +896,14 @@ gone_there() {
 # This run's lists (its start and its end), for the next run's gone_there; and the last ones' too while what they hold was
 # not looked for at the place (a night that ended before, or failed)
 gone_done='' held=''
+# What this run may send is on the list before the first of it goes: a night whose power went had sent files that were in no list, and when
+# this store lost them after it, the next copy said "up to date" (a lab, 30 Dec 2026). A list with more than is there deletes nothing
+listed_now() {
+    [[ -s $dir/offsite-listed ]] || return 0            # (none yet: this run makes the first)
+    local new=$dir/offsite-listed.$$
+    sort -mu "$run/all" "$dir/offsite-listed" > "$new" && sync "$new" && mv -fT "$new" "$dir/offsite-listed" && sync "$dir" ||
+        { rm -f "$new"; echo "this store's list could not be kept: nothing goes there tonight"; return 1; }
+}
 listed_whole() {
     local new=$dir/offsite-listed.$$ last=()
     [[ -n $gone_done || ! -s $dir/offsite-listed ]] || last=("$dir/offsite-listed")
@@ -921,6 +922,7 @@ purge_gone() { # what was deleted here more than $keep days ago, at the place
 # Done is what a look at the place shows, not what rclone said: it goes on by itself after a connection that broke, often without a word,
 # and a power cut at the other place had cut short what it had sent before (a lab, 30 Dec 2026). Three rounds at most, each in the window
 on_the_way || { echo "what the copy at the other place holds could not be read: it is tried again tomorrow"; exit 1; }
+listed_now || exit 1
 for round in 1 2 3; do
     copy_to copy --exclude "/*/snapshots/**" --exclude "/*/index/**"
     rc=$?
