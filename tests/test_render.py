@@ -9843,6 +9843,16 @@ class TestAccess(unittest.TestCase):
         for proto in ("udp", "tcp"):
             self.assertIn("iptables -t nat -A PREROUTING ! -i wg0 -p %s --dport 53 -m addrtype --dst-type LOCAL -j DNAT --to-destination 10.8.0.2\n"
                           "iptables -t nat -A OUTPUT -d 127.0.0.0/8 -p %s --dport 53 -j DNAT --to-destination 10.8.0.2\n" % (proto, proto), start)
+        # with Docker its own resolver at 127.0.0.11 stays: a new Pi-hole asks it before it answers itself (the lab, 30 Dec 2026)
+        self.assertNotIn("127.0.0.11", start)
+        m["master"]["runtime"] = "docker"
+        docker = read(self.render("gate-b-docker", m), "km-vpn-server/start.sh")
+        del m["master"]["runtime"]
+        for proto in ("udp", "tcp"):
+            rules = [x for x in docker.splitlines() if x.startswith("iptables -t nat -A OUTPUT ") and "-p %s --dport 53" % proto in x]
+            self.assertEqual(rules, ["iptables -t nat -A OUTPUT -d 127.0.0.11/32 -p %s --dport 53 -j RETURN" % proto]
+                             + ["iptables -t nat -A OUTPUT -d %s -p %s --dport 53 -j DNAT --to-destination 10.8.0.2" % (at, proto)
+                                for at in ("172.64.0.3/32", "127.0.0.0/8")])
         # a machine's boot name at its place in that range too, before the translation takes the packet
         boot = "iptables -t nat -A KIWI_BOOT -p tcp -d 10.9.240.5 -j DNAT --to-destination"
         self.assertIn(boot, start)
