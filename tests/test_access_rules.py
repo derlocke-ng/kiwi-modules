@@ -549,7 +549,7 @@ class AccessRules(unittest.TestCase):
                      "KIWI_FED_SNAT -j SNAT --to-source 10.8.0.1", "-o wg-fed -j KIWI_FED_SNAT")
         self.ordered(exit_script, f"ip route replace throw {STACK} table 202",
                      "ip route replace default dev wg-fed table 202", "ip rule add pref 111 iif wg0 table 202")
-        self.assertIn("echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter", exit_script)
+        self.assertNotIn("/proc/sys/net", exit_script)       # (read-only in the container: the compose file sets it)
         for script in (start, exit_script):
             self.kernel("\n".join(lines(function(script, "fed_rules"), "iptables ")) +
                         "\niptables -S KIWI_FED 1 | grep -q ESTABLISHED")
@@ -617,8 +617,8 @@ class AccessRules(unittest.TestCase):
                      "-A OUTPUT -m connmark --mark 301 -j MARK --set-mark 301",
                      "-o wg0 -m connmark --mark 301 -j SNAT --to-source 10.8.255.1",
                      "ip route replace default dev wg-fed table 301", "ip rule add pref 90 fwmark 301 table 301",
-                     "ip rule add pref 100 lookup local", "ip rule del pref 0 lookup local",
-                     "echo 2 > /proc/sys/net/ipv4/conf/wg-fed/rp_filter")
+                     "ip rule add pref 100 lookup local", "ip rule del pref 0 lookup local")
+        self.assertNotIn("/proc/sys/net", start)
         rules = self.groups(federation={"away": p}, groups={"default": group(1)})
         self.assertIn(f"-s 10.8.1.0/24 -o wg-fed -d {MESH} -m connmark ! --mark 301 -j DROP", rules)
         self.kernel("iptables-restore --noflush <<'END'\n" + rules + "END\n" +

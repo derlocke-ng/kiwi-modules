@@ -613,6 +613,160 @@ class AdminPages(unittest.TestCase):
                 self.assertEqual(ask(name, "/admin?q=1", plain=True)[:2], (301, "https://%s/admin?q=1" % name))
 
 
+class LinkedNetworks(unittest.TestCase):
+    """Several linked networks have this network's domain: they call its machines by one name, and each one's devices trust their own CA."""
+    ONE, TWO, CUT = "127.4.0.1", "127.4.0.2", "127.4.0.3"
+    PEM = "-----BEGIN CERTIFICATE-----\n%s\n-----END CERTIFICATE-----\n"
+    serve = AdminPages.serve
+
+    def linked(self, chains, runtime="podman", files=None, vault=None, **proxy):
+        at = [self.ONE, self.TWO, self.CUT]
+        shared = {"names": {n: {"allow": at, "deny": at} for n in ("vault.box.home", "paste.box.home")}, "deny": at, "alias": {"domain": "home", "as": "berg-one.home"}}
+        given = {"reverse-proxy/tls_fullchain": b"own", "reverse-proxy/tls_privkey": b"key", "reverse-proxy/alias_fullchain": b"first"}
+        spec = modules.StackSpec("node", "box.home", ["mesh", "reverse-proxy", "vault"] + (["paste"] if vault else []), domain="home",
+                                 vpn_ip="127.2.0.7", mesh_subnet="127.2.0.0/16", runtime=runtime, files=dict({"mesh/config_a": "config"}, **(given if files is None else files)),
+                                 module_config={"reverse-proxy": dict(proxy, federation=shared, alias_chains=chains, alias_key="0123456789abcdef"),
+                                                "vault": vault or {}})
+        return modules.Renderer().render(spec)
+
+    def test_each_one_has_a_file_of_its_own(self):
+        for runtime in ("podman", "docker"):
+            b = self.linked({self.ONE: self.PEM % "one", self.TWO: self.PEM % "two"}, runtime)
+            for n, word in ((self.ONE, "one"), (self.TWO, "two")):
+                self.assertEqual(b.files["kn-nginx/alias-%s.pem" % n][:2], (self.PEM % word, 0o644))
+            nginx = b.compose["services"]["kn-nginx"]
+            mounts = [v.split(":")[1] for v in nginx["volumes"]]
+            for f in ("alias-fullchain.pem", "alias-%s.pem" % self.ONE, "alias-%s.pem" % self.TWO, "start.sh"):
+                self.assertIn("/etc/nginx/" + f, mounts)
+            self.assertEqual(nginx["command"], "/bin/sh /etc/nginx/start.sh")
+            self.assertNotIn("public_names", b.files["kn-nginx/start.sh"][0])
+            self.assertIn("0123456789abcdef", b.files["kn-nginx/start.sh"][0])      # another key: another file, so nginx starts again
+            self.assertEqual(b.preflight, ["kn-nginx|/bin/sh /etc/nginx/start.sh"])
+            for name in ("BEGIN", "key"):
+                self.assertNotIn(name + "\n", b.files["kn-nginx/nginx.conf"][0])
+
+    def test_one_alone_stays_as_it_was(self):
+        b = self.linked({})
+        self.assertFalse([f for f in b.files if re.search(r"nginx/(alias-1|start)", f)])
+        conf = b.files["kn-nginx/nginx.conf"][0]
+        self.assertIn("ssl_certificate     /etc/nginx/alias-fullchain.pem;\n        ssl_certificate_key /etc/nginx/privkey.pem;", conf)
+        self.assertNotIn("kiwi_alias_cert", conf)
+        self.assertNotIn("command", b.compose["services"]["kn-nginx"])
+        self.assertEqual(b.preflight, ["kn-nginx|nginx -t"])
+
+    def test_what_does_not_fit_is_refused(self):
+        with self.assertRaisesRegex(KiwiError, "IPv4 address"):
+            self.linked({"berg-two": self.PEM % "two"})
+        with self.assertRaisesRegex(KiwiError, "goes with alias_fullchain"):
+            self.linked({self.ONE: self.PEM % "one"}, files={})
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_each_one_gets_what_its_own_ca_signed(self):
+        conf = self.linked({n: self.PEM % n for n in (self.ONE, self.TWO, self.CUT)}).files["kn-nginx/nginx.conf"][0]
+        self.assertEqual(conf.count("/dev/shm/kiwi-alias/privkey.pem;"), 1)
+        ask = self.serve(conf.replace("/dev/shm/kiwi-alias/", "/etc/nginx/"))
+        d = ask.nginx.args[2]
+
+        def sign(f, cn):
+            subprocess.run(["openssl", "req", "-x509", "-key", d + "/privkey.pem", "-days", "1", "-subj", "/CN=" + cn, "-out", d + "/" + f],
+                           check=True, capture_output=True)
+
+        def shown(source, name="vault.box.berg-one.home"):
+            port = int(re.search(r"listen 127.0.0.1:(\d+) ssl", open(d + "/nginx.conf").read()).group(1))
+            with socket.create_connection(("127.0.0.1", port), timeout=3, source_address=(source, 0)) as conn:
+                with ssl._create_unverified_context().wrap_socket(conn, server_hostname=name) as tls:
+                    der = tls.getpeercert(binary_form=True)
+            return subprocess.run(["openssl", "x509", "-inform", "DER", "-noout", "-subject", "-nameopt", "RFC2253"], input=der,
+                                  check=True, capture_output=True).stdout.decode().strip().split("CN=")[1]
+        sign("alias-fullchain.pem", "one"), sign("alias-%s.pem" % self.ONE, "one"), sign("alias-%s.pem" % self.TWO, "two")
+        self.assertEqual([shown(x) for x in (self.ONE, self.TWO, self.ONE, "127.2.0.9")], ["one", "two", "one", "one"])
+        self.assertEqual(shown(self.TWO, "vault.box.home"), "box.home")             # this network's own name: its own certificate
+        # one that is missing, or cut short, is that network's alone
+        for what in (None, "-----BEGIN CERTIFICATE-----\nMIIB"):
+            if what:
+                with open(d + "/alias-%s.pem" % self.CUT, "w") as f:
+                    f.write(what)
+            with self.assertRaises(OSError):
+                shown(self.CUT)
+            self.assertEqual([shown(x) for x in (self.ONE, self.TWO)], ["one", "two"])
+        sign("alias-%s.pem" % self.TWO, "two again")            # renewed for the same key
+        self.assertEqual(shown(self.TWO), "two again")
+
+    def test_no_page_leads_to_the_key(self):
+        """nginx's workers can open the copy, so nothing that hands files out may lead there. Two places do, each with a folder of its own."""
+        files = r"(?<![\w$.:-])(root|alias|try_files|autoindex|index|include|proxy_store|dav_methods|ssi|xslt_stylesheet)\s+[^;{]*;"
+        with open(os.path.join(ROOT, "modules", "reverse-proxy", "nginx.conf.j2")) as f:
+            own = [m.group(0) for m in re.finditer(files, re.sub(r"(?m)^\s*#.*$", "", f.read()))]
+        self.assertEqual(sorted(own), ["alias /etc/nginx/kiwi-own/list;", "include       /etc/nginx/mime.types;",
+                                       "include /etc/nginx/banned/*.map;", "root /var/www/acme;"])
+
+        def texts(v):
+            return [v] if isinstance(v, str) else [t for x in (v.values() if isinstance(v, dict) else v if isinstance(v, list) else ()) for t in texts(x)]
+        for name, mod in modules.Renderer().ms.modules.items():         # what an app adds to its site
+            for text in texts(mod.nginx):
+                self.assertNotRegex(text + ";", files, name)
+                self.assertNotIn("/dev/", text, name)
+
+    @unittest.skipUnless(shutil.which("nginx") and shutil.which("openssl"), "needs nginx and openssl")
+    def test_a_path_with_dots_does_not_leave_its_folder(self):
+        conf = self.linked({n: self.PEM % n for n in (self.ONE, self.TWO)}, public=True, via=["127.0.0.3"],
+                           vault={"vault_domain": "vault.example.org"}).files["kn-nginx/nginx.conf"][0]
+        self.assertIn("root /var/www/acme;", conf)
+        ask = self.serve(conf.replace("/dev/shm/kiwi-alias/", "/etc/nginx/"))
+        d, challenge = ask.nginx.args[2], "/.well-known/acme-challenge/"
+        os.mkdir(d + "/.well-known/secret")
+        shutil.copy(d + "/fullchain.pem", d + "/alias-%s.pem" % self.ONE)
+        for place in (d + "/.well-known/secret/key", d + "/key"):
+            with open(place, "w") as f:
+                f.write("the key")
+        self.assertEqual(ask("vault.example.org", challenge + "token", plain=True)[2], b"challenge")
+        self.assertEqual(ask("paste.box.berg-one.home", source=self.ONE)[0], 200)
+
+        def got(*args, **kw):
+            try:
+                return ask(*args, **kw)[2]
+            except (ConnectionResetError, RemoteDisconnected):          # (nothing for that name there)
+                return b""
+        for up in ("..", "%2e%2e", "%2E.", ".%2e", "..%2f..", "%2e%2e%2f%2e%2e", "..%5c..", "....", "..;", "%252e%252e", "//..", "token/.."):
+            for path in ("secret/key", "../key", "key", up + "/key", up + "/" + up + "/" + up + d + "/key"):
+                for host in ("vault.example.org", "paste.box.berg-one.home"):
+                    for plain in (True, False):
+                        with self.subTest(up=up, path=path, plain=plain):
+                            self.assertNotIn(b"the key", got(host, challenge + up + "/" + path, self.ONE, plain=plain))
+
+    def test_the_key_is_for_nginx_alone(self):
+        d = self.enterContext(tempfile.TemporaryDirectory())
+        for name, does in (("nginx", "echo started"), ("chgrp", 'echo "$*" >> "%s/asked"' % d)):        # (that ID is root's to give)
+            with open(os.path.join(d, name), "w") as f:
+                f.write("#!/bin/sh\n%s\n" % does)
+            os.chmod(f.name, 0o755)
+        text = self.linked({self.ONE: self.PEM % "one", self.TWO: self.PEM % "two"}).files["kn-nginx/start.sh"][0]
+        for a, b in (("/dev/shm/", d + "/shm/"), ("/etc/group", d + "/group"), ("/etc/nginx/privkey.pem", d + "/privkey.pem")):
+            self.assertIn(a, text)
+            text = text.replace(a, b)
+        with open(d + "/group", "w") as f:
+            f.write("nginx:x:101:nginx\n")
+
+        def start(**env):
+            r = subprocess.run(["sh", "-c", text], env=dict(os.environ, PATH=d + ":" + os.environ["PATH"], **env), capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stdout), (0, "started\n"), r.stderr)
+            return r.stderr
+        self.assertIn("could not get the key", start())         # every other name opens all the same
+        for key in ("one key", "another"):
+            with open(d + "/privkey.pem", "w") as f:
+                f.write(key)
+            self.assertEqual(start(), "")
+            copy = d + "/shm/kiwi-alias/privkey.pem"
+            with open(copy) as f:
+                self.assertEqual(f.read(), key)
+            self.assertEqual((os.stat(copy).st_mode & 0o7777, os.stat(os.path.dirname(copy)).st_mode & 0o7777), (0o440, 0o710))
+        self.assertEqual(os.listdir(os.path.dirname(copy)), ["privkey.pem"])
+        with open(d + "/group") as f:
+            self.assertEqual(f.read(), "nginx:x:101:nginx\nkiwi-alias:x:2000000000:nginx\n")
+        with open(d + "/asked") as f:
+            self.assertEqual({x.split()[0] for x in f}, {"2000000000"})
+
+
 class RenewedCertificate(unittest.TestCase):
     render = rules.AccessRules.render
 

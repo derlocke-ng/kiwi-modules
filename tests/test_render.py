@@ -7,6 +7,7 @@ import base64
 import calendar
 import configparser
 import contextlib
+import copy
 import datetime
 import difflib
 import hashlib
@@ -19,6 +20,7 @@ import shlex
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import time
 import sys
@@ -26,6 +28,9 @@ import tempfile
 import textwrap
 import types
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -159,6 +164,42 @@ class TestRender(unittest.TestCase):
         spec = resolver.stack_spec(m, profile, m.dns_records, master_ip=m.master_ip, ca_cert=m.ca_cert, ready=ready,
                                    moving=moving, leased=leased, linked=linked)
         return m, modules.Renderer(ms).render(spec)
+
+    def test_a_unit_before_the_network_says_that_it_is_before_the_stack(self):
+        """kiwi-stack stops the stack's units one by one and waits for each, but for those that say Before=kiwi-stack.service. What
+        starts before the network stops after it, and the network stops after kiwi-stack: a unit that says only the first held
+        every restart of a Podman master up for 180 s (0.252.0). Every unit of every module, as written and as rendered."""
+        # The one exception: what says Before=kiwi-stack.service is restarted at once by an apply, also while restarts are held for the
+        # update window, and kn-gateway.service requires its guard: the LAN's way out would go down at any time of the day. kiwi-stack
+        # itself does not wait for it when the machine goes down
+        apart = {"kn-gateway-guard.service"}
+        early = {"network-pre.target", "network.target", "network-online.target", "systemd-networkd.service", "NetworkManager.service",
+                 "nss-lookup.target", "time-set.target", "time-sync.target", "local-fs.target", "remote-fs.target", "sysinit.target",
+                 "basic.target", "sockets.target", "docker.service", "docker.socket", "firewalld.service", "nftables.service", "ufw.service"}
+
+        def lines(text):
+            return [set(re.findall(r"[\w@-]+\.(?:service|target|socket)", line)) for line in re.findall(r"(?m)^Before=(.*)$", text)]
+        written, without = set(), set()
+        for d, _, files in os.walk(os.path.join(ROOT, "modules")):
+            for f in files:
+                if not re.search(r"\.(service|timer|path|socket)\.j2$", f):
+                    continue
+                with open(os.path.join(d, f)) as fh:
+                    for names in lines(fh.read()):
+                        if names & early:
+                            without |= set() if "kiwi-stack.service" in names else {f[:-3]}
+                            written |= {f[:-3]} if "network-pre.target" in names else set()
+        gateway = dict(MACHINES["m1"], node=dict(MACHINES["m1"]["node"], modules=["mesh", "dns", "reverse-proxy", "gateway"]))
+        rendered = set()
+        for data in (MACHINES["gate"], MACHINES["m1"], gateway):
+            for runtime in ("podman", "docker"):
+                for name, text in self.stack_of(data, runtime=runtime)[1].units.items():
+                    names = set().union(*lines(text))
+                    if names & early:
+                        without |= set() if "kiwi-stack.service" in names else {name}
+                        rendered |= {name} if "network-pre.target" in names else set()
+        self.assertEqual(without, apart)
+        self.assertEqual(rendered, written)         # (one more unit of this kind: a machine that has it belongs in the list above)
 
     def test_unused_app_settings(self):
         apps = {"control": dict(website_hostname="www.example.org", website_repo="https://git.example.org/web",
@@ -4534,6 +4575,157 @@ esac
         for out, unit in ((mesh, "kn-mesh.service"), (mesh, "kn-mesh-watch.service"), (gateway, "kn-gateway.service")):
             self.assertRegex(read(out, "host-units/" + unit), r"(?m)^\[X-Kiwi\]\n(?:[^\[\n].*\n)*Needed=yes$", unit)
 
+    def linked_cloud(self, linked=("berg-shac.home",), outside="berg-knae.home", **cloud):
+        """{file: text} of a node with Nextcloud, whose network is linked to others of its own domain (their names here:
+        `linked`; "": one of another domain)."""
+        data = copy.deepcopy(SH3)
+        if any(linked):
+            data["node"].setdefault("reverse-proxy", {})["federation"] = {"alias": {"domain": "home", "as": outside}, "names": {}, "deny": []}
+        data["node"]["cloud"] = dict(data["node"].get("cloud") or {}, **cloud)
+        _m, b = self.stack_of(data, linked=[dict({"name": "n%d" % i, "mesh": "10.%d.0.0/16" % (200 + i), "cas": []}, **{"domain": x} if x else {}) for i, x in enumerate(linked)])
+        text = {f: x[0].decode() if isinstance(x[0], bytes) else x[0] for f, x in b.files.items()}
+        return dict(text, **{"host-units/" + u: x.decode() if isinstance(x, bytes) else x for u, x in b.units.items()})
+
+    def test_a_nextcloud_has_another_name_for_linked_networks_of_its_own_domain(self):
+        """Two linked networks with the domain home both have a cloud.sh3.home. Each Nextcloud says which address it has when it shares a
+        folder: the other one looked for it on itself (two networks in the lab, 31 Dec 2026)."""
+        plain, both = self.linked_cloud(linked=("",)), self.linked_cloud()
+        config, ours = "nextcloud-aio-nextcloud/kiwi.config.php", {"kiwi/cloud-linked.sh", "host-units/kn-cloud-linked.service"}
+        self.assertFalse(ours & set(plain))
+        self.assertNotIn("overwritehost", plain[config])
+        self.assertIn("OVERWRITEHOST=cloud.sh3.home", plain["docker-compose.yml"])
+        self.assertLessEqual(ours, set(both))
+        self.assertTrue(both[config].startswith(plain[config]))
+        self.assertNotIn("OVERWRITEHOST", both["docker-compose.yml"])       # (Nextcloud reads it after kiwi.config.php)
+        self.assertIn("NAME=cloud.sh3.berg-knae.home\n", both["kiwi/cloud-linked.sh"])
+        self.assertRegex(both["host-units/kn-cloud-linked.service"], r"(?m)^\[X-Kiwi\]\n(?:#.*\n)*Gone=.*cloud-linked\.sh gone$")
+        self.assertIn("'cloud.berg-knae.home'", self.linked_cloud(nc_hostname="cloud.home")[config])
+        # a name outside the network's domain is the same for everybody
+        self.assertFalse(ours & set(self.linked_cloud(nc_hostname="cloud.example.org")))
+
+    @unittest.skipUnless(shutil.which("php"), "php not installed")
+    def test_nextcloud_takes_the_other_name_only_for_them(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        config = self.linked_cloud(linked=("berg-shac.home", "tal-x2yz.home"))["nextcloud-aio-nextcloud/kiwi.config.php"]
+        with open(os.path.join(self.tmp, "router.php"), "w") as f:
+            f.write("<?php ob_start(); ?>" + config + "\nob_end_clean(); echo $CONFIG['overwritehost'], ' ', md5(file_get_contents('php://input'));\n")
+        php = subprocess.Popen(["php", "-S", "127.0.0.1:%d" % port, os.path.join(self.tmp, "router.php")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(php.wait)
+        self.addCleanup(php.kill)
+        api = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
+
+        def name(path=api, host="cloud.sh3.home", method="POST", form=None, body=None, kind="application/json"):
+            data = urllib.parse.urlencode(form).encode() if form is not None else body
+            req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method=method,
+                                         headers={"Host": host, "Content-Type": "application/x-www-form-urlencoded" if form is not None else kind})
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        got, left = r.read().decode().split(" ")
+                        self.assertEqual(left, hashlib.md5(data or b"").hexdigest())        # (Nextcloud reads the body after this)
+                        return got
+                except urllib.error.URLError as e:
+                    if isinstance(e, urllib.error.HTTPError):
+                        raise
+                    time.sleep(0.1)
+            self.fail("php does not answer")
+        own, outside = "cloud.sh3.home", "cloud.sh3.berg-knae.home"
+        for host, want in ((own, own), (outside, outside), ("Cloud.SH3.berg-knae.HOME", outside), ("x" + outside, own), ("cloud.sh3.berg-shac.home", own)):
+            self.assertEqual(name("/index.php/apps/files", host, "GET"), want, host)
+        takes = ["sara@cloud.quince.berg-shac.home", "sara@cloud.quince.berg-shac.home/", "sara@https://cloud.quince.berg-shac.home",
+                 "sara@https://Cloud.Quince.BERG-SHAC.home/", "SARA@HTTP://cloud.quince.berg-shac.home:443/index.php", "sara@example.org@cloud.papaya.tal-x2yz.home"]
+        leaves = ["sara@cloud.quince.home", "sara@berg-shac.home", "sara@xberg-shac.home", "sara@cloud.xberg-shac.home", "sara@cloud.berg-shac.home.example.org",
+                  "sara@example.org/@cloud.quince.berg-shac.home", "sara@example.org/cloud.quince.berg-shac.home", "cloud.quince.berg-shac.home", "sara", "",
+                  "sara@cloud.quince.berg-shac.home\n"]
+        for to, want in [(x, outside) for x in takes] + [(x, own) for x in leaves]:
+            for number in (6, "9"):
+                sent = {"path": "/Plans", "shareType": number, "shareWith": to}
+                self.assertEqual(name(form=sent), want, sent)
+                self.assertEqual(name(api + "?format=json", body=json.dumps(sent).encode()), want, sent)
+        good = {"shareType": 6, "shareWith": takes[0]}
+        for form in (dict(good, shareType=0), dict(good, shareType="06"), {"shareWith": takes[0]}, {"shareType": 6}):
+            self.assertEqual(name(form=form), own, form)
+        for body in (b"", b"{", b"[]", b"null", b"7", b'"%s"' % takes[0].encode(), b'{"shareType": 6, "shareWith": ["%s"]}' % takes[0].encode(),
+                     b'{"shareType": [6], "shareWith": "%s"}' % takes[0].encode(), b"\xff\xfe"):
+            self.assertEqual(name(body=body), own, body)
+        self.assertEqual(name(api + "/12", form=good), own)
+        self.assertEqual(name("/index.php/apps/files?x=" + api, form=good), own)
+        self.assertEqual(name(method="PUT", form=good), own)
+
+    def test_the_name_nextcloud_signs_with_goes_with_the_link(self):
+        work = os.path.join(self.tmp, "linked-work")
+        os.makedirs(os.path.join(work, "bin"))
+        script = self.linked_cloud()["kiwi/cloud-linked.sh"]
+        units, keep, app = (os.path.join(work, x) for x in ("units", "keep", "app"))
+        for d in (units, app):
+            os.makedirs(d)
+        docker_dir = re.search(r"-e (\S+)/nextcloud-aio-nextcloud/kiwi\.config\.php", script).group(1)
+        for a, b in (("/etc/systemd/system", units), ("/var/lib/kiwi-cloud", keep), (docker_dir + "/nextcloud-aio-nextcloud", app)):
+            self.assertIn(a, script)
+            script = script.replace(a, b)
+        config = os.path.join(app, "kiwi.config.php")
+        for name, text in (("podman", """#!/bin/bash
+cd %s
+[[ -e up ]] || exit 125
+shift 4
+case "$*" in
+  true|nc*) ;;
+  "cat "*) cat mark 2>/dev/null ;;
+  "rm -f "*) rm -f mark ;;
+  "sh -c "*) echo "$5" > mark ;;
+  *" status "*) echo status >> did; echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+  *config:app*|*memcache*) echo "${*:3}" >> did; [[ ! -e broken ]] ;;
+esac
+""" % shlex.quote(work)), ("systemctl", "#!/bin/bash\necho systemctl \"$@\" >> %s/did\n" % shlex.quote(work))):
+            with open(os.path.join(work, "bin", name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(work, "bin", name), 0o755)
+
+        def run(*args, script=script, at="cloud-linked.sh", **there):
+            path = at if os.path.isabs(at) else os.path.join(work, at)
+            if not os.path.isabs(at):
+                with open(path, "w") as f:
+                    f.write(script)
+            for name, on in there.items():
+                open(os.path.join(work, name), "w").close() if on else os.path.exists(os.path.join(work, name)) and os.unlink(os.path.join(work, name))
+            if os.path.exists(os.path.join(work, "did")):
+                os.unlink(os.path.join(work, "did"))
+            r = subprocess.run(["bash", path, *args], env=dict(os.environ, PATH=os.path.join(work, "bin") + ":" + os.environ["PATH"], KIWI_WAIT="0"),
+                               capture_output=True, text=True, timeout=60)
+            did = read(work, "did").splitlines() if os.path.exists(os.path.join(work, "did")) else []
+            return r.returncode, did
+        name, clear = "config:app:%s core ocm_signed_request_identity_external", "memcache:distributed:clear --prefix=ocm-"
+        sets = [(name % "set") + " --lazy --type=string --value=cloud.sh3.berg-knae.home", clear]
+        self.assertEqual(run(up=True), (0, ["status"] + sets))
+        self.assertEqual(run(), (0, []))                                    # an apply that changes nothing, a restart: Nextcloud is not asked
+        more = self.linked_cloud(linked=("berg-shac.home", "tal-x2yz.home"))["kiwi/cloud-linked.sh"].replace("/etc/systemd/system", units)
+        self.assertEqual(run(script=more), (0, ["status"] + sets))          # another one of them: its address may be known wrongly
+        self.assertEqual(run(), (0, ["status"] + sets))
+        self.assertEqual(run("gone"), (0, ["status", name % "delete", clear]))
+        self.assertFalse(os.listdir(units))
+        self.assertEqual(run(), (0, ["status"] + sets))                     # and linked again
+        # it fails, or Nextcloud does not run when the link ends: a copy of the script does it later
+        open(config, "w").close()
+        for how in ({"broken": True}, {"broken": False, "up": False}):
+            self.assertEqual([x for x in run("gone", **how)[1] if x.startswith("systemctl")],
+                             ["systemctl daemon-reload", "systemctl enable --now kn-cloud-unlinked.service"])
+            unit = read(units, "kn-cloud-unlinked.service")
+            later = re.search(r"(?m)^ExecStart=/usr/bin/bash (\S+) gone$", unit).group(1)
+            self.assertIn("Restart=on-failure", unit)
+            self.assertEqual(run("gone", at=later)[0], 1)                   # (not yet: systemd starts it again)
+        self.assertEqual(run("gone", at=later, up=True), (0, ["status", name % "delete", clear, "systemctl disable kn-cloud-unlinked.service"]))
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
+        # linked again before that, and the app gone from this machine: nothing waits for ever
+        run("gone", up=False)
+        self.assertEqual(run(up=True)[1][0], "systemctl disable --now kn-cloud-unlinked.service")
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
+        run("gone", up=False)
+        os.unlink(config)
+        self.assertEqual(run("gone", at=later)[0], 0)
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
+
     def test_a_node_asks_a_linked_networks_service(self):
         """A share between two Nextclouds: each asks the other itself, from its node (kiwi-server backlog 608, the lab, 29 Dec
         2026). The linked network's VPN subnet goes through the first master, which holds the link; its CA lies beside this
@@ -6870,7 +7062,6 @@ class TestFederation(unittest.TestCase):
             self.assertIn("iptables -t nat -A %s -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to 10.8.0.0/16" % hook, start)
         self.assertIn("ip rule add pref 90 fwmark 301 table 301", start)
         self.assertIn("ip route replace 10.208.0.0/16 dev wg-fed", start)            # its own lookups find a way
-        self.assertIn("echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local", start)  # the partner answers from our address
         self.assertIn("-o wg-fed -m mark --mark 301 -s 10.8.0.1 -j SNAT --to-source 10.8.255.254", start)
         self.assertIn("-o wg0 -m connmark --mark 301 -j SNAT --to-source 10.8.255.1", start)
         self.assertNotIn("-s 10.8.0.0/16 -o wg0 -j SNAT", start)                      # that would catch its own clients
@@ -6891,6 +7082,55 @@ class TestFederation(unittest.TestCase):
         out = self.render("gate-other", dict(m, master=dict(m["master"], **{"vpn-server": dict(m["master"]["vpn-server"], federation={"kiwi2": self.PARTNER})})))
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
+
+    def test_the_kernel_settings_of_a_link_are_the_containers(self):
+        """/proc/sys is read-only in the container (Podman and Docker): start.sh wrote accept_local there in vain, and no name of
+        a linked network with this network's own VPN subnet resolved (31 Dec 2026). Its master answers from our own address.
+        Only the links that need them get them: another setting makes the container anew."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        same = dict(self.PARTNER, mesh="10.8.0.0/16", domain=m["domain"], dns="10.8.0.1", **{"from": []},
+                    seen_as={"mesh": "10.208.0.0/16", "domain": "kiwi2." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"})
+        name = dict(self.PARTNER, domain=m["domain"], seen_as={"domain": "kiwi2." + m["domain"], "dns": "10.10.0.1"})
+        own, loose, local = (["net.ipv4.ip_forward=1", "net.ipv4.conf.all.src_valid_mark=1"], ["net.ipv4.conf.all.rp_filter=2"],
+                             ["net.ipv4.conf.default.accept_local=1"])
+        two = dict(other_master_psk="C" * 42 + "A=", other_master={"name": "gate-b", "address": "10.8.0.2", "endpoint": "203.0.113.2:51823", "public_key": "B" * 42 + "A="})
+        ranges = {"the same range": ["10.208.0.0/16"], "the same range, two masters": ["10.208.0.0/16"], "the exit": [self.PARTNER["mesh"]]}
+        for what, settings, want in (
+                ("no link", {}, []), ("another range", dict(federation={"kiwi2": self.PARTNER}), []),
+                ("the domain alone", dict(federation={"kiwi2": name}), []), ("two masters", two, loose),
+                ("the same range", dict(federation={"kiwi2": same}), loose + local),
+                ("the same range, two masters", dict(two, federation={"kiwi2": same}), loose + local),
+                ("the exit", dict(federation={"kiwi2": dict(self.PARTNER, exit=True)}), loose)):
+            for runtime in ("podman", "docker"):
+                with self.subTest(what, runtime=runtime):
+                    machine = dict(m, master=dict(m["master"], runtime=runtime, **{"vpn-server": dict(m["master"].get("vpn-server") or {}, **settings)}))
+                    out = self.render("gate-%s-%s" % (what.replace(" ", "-").replace(",", ""), runtime), machine)
+                    server = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
+                    self.assertEqual([x for x in server["sysctls"] if "nonlocal" not in x], own + want)
+                    start = read(out, "km-vpn-server/start.sh")
+                    self.assertNotRegex(start, r"> */proc/sys/")
+                    # a loose reverse-path check, and own addresses taken in: then nothing on the stack network may have one of the VPN,
+                    # nor of a linked network
+                    closed = {hook: re.findall(r"(?m)^iptables -A %s -i eth0 -s (\S+) -j DROP$" % hook, start) for hook in ("INPUT", "FORWARD")}
+                    nets = ["10.8.0.0/16"] + ranges.get(what, []) if want else []
+                    self.assertEqual({hook: list(dict.fromkeys(got)) for hook, got in closed.items()}, {"INPUT": nets, "FORWARD": nets})
+
+    def test_a_linked_networks_range_never_shuts_this_masters_own_containers_out(self):
+        """What a linked network has at home says nothing about the stack network here: its range can be the one the containers have,
+        which can be why it is seen at another one."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["docker_subnet"] = "10.88.3.0/24"
+        far = dict(self.PARTNER, mesh="10.88.0.0/16", domain="south", dns="10.88.0.1", **{"from": []})
+        seen = dict(far, seen_as={"mesh": "10.208.0.0/16", "dns": "10.208.0.1", "link": "10.8.255.254"})
+        for what, partner, shut, free in (("translated", seen, ["10.8.0.5", "10.208.0.5"], ["10.88.3.5", "10.88.4.5"]),
+                                          ("as it is", dict(far, exit=True), ["10.8.0.5", "10.88.0.1", "10.88.4.5", "10.88.255.254"], ["10.88.3.5"])):
+            with self.subTest(what):
+                machine = dict(m, master=dict(m["master"], **{"vpn-server": dict(m["master"].get("vpn-server") or {}, federation={"south": partner})}))
+                start = read(self.render("gate-own-" + what.replace(" ", ""), machine), "km-vpn-server/start.sh")
+                for hook in ("INPUT", "FORWARD"):
+                    nets = [ipaddress.ip_network(x) for x in re.findall(r"(?m)^iptables -A %s -i eth0 -s (\S+) -j DROP$" % hook, start)]
+                    self.assertEqual([x for x in shut + free if any(ipaddress.ip_address(x) in n for n in nets)], shut, hook)
+                self.assertRegex(start, r"-s 10\.88\.3\.0/24 -o \S+ -j MASQUERADE")          # (they are the containers' range)
 
     def test_the_links_address_has_its_ranges_size_on_a_second_master(self):
         """One address, two interfaces (wg0 and the link): Pi-hole takes a range's size from the interface where it finds
