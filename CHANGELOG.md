@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.253.0 — Two masters without Pi-hole tell each other whose turn it is
 
 - **VPN server 1.22.3:** the list that two masters give each other also says whose turn it is to restart or update. Before, only Pi-hole said it, so a
   master whose Pi-hole was stopped or missing could not tell the other one.
