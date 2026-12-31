@@ -6691,7 +6691,6 @@ class TestFederation(unittest.TestCase):
             self.assertIn("iptables -t nat -A %s -d 10.208.0.0/16 -m mark --mark 301 -j NETMAP --to 10.8.0.0/16" % hook, start)
         self.assertIn("ip rule add pref 90 fwmark 301 table 301", start)
         self.assertIn("ip route replace 10.208.0.0/16 dev wg-fed", start)            # its own lookups find a way
-        self.assertIn("echo 1 > /proc/sys/net/ipv4/conf/wg-fed/accept_local", start)  # the partner answers from our address
         self.assertIn("-o wg-fed -m mark --mark 301 -s 10.8.0.1 -j SNAT --to-source 10.8.255.254", start)
         self.assertIn("-o wg0 -m connmark --mark 301 -j SNAT --to-source 10.8.255.1", start)
         self.assertNotIn("-s 10.8.0.0/16 -o wg0 -j SNAT", start)                      # that would catch its own clients
@@ -6712,6 +6711,35 @@ class TestFederation(unittest.TestCase):
         out = self.render("gate-other", dict(m, master=dict(m["master"], **{"vpn-server": dict(m["master"]["vpn-server"], federation={"kiwi2": self.PARTNER})})))
         with open(os.path.join(out, "docker-compose.yml")) as f:
             self.assertNotIn("fed-dns", f.read())
+
+    def test_the_kernel_settings_of_a_link_are_the_containers(self):
+        """/proc/sys is read-only in the container (Podman and Docker): start.sh wrote accept_local there in vain, and no name of
+        a linked network with this network's own VPN subnet resolved (31 Dec 2026). Its master answers from our own address.
+        Only the links that need them get them: another setting makes the container anew."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        same = dict(self.PARTNER, mesh="10.8.0.0/16", domain=m["domain"], dns="10.8.0.1", **{"from": []},
+                    seen_as={"mesh": "10.208.0.0/16", "domain": "kiwi2." + m["domain"], "dns": "10.208.0.1", "link": "10.8.255.254"})
+        name = dict(self.PARTNER, domain=m["domain"], seen_as={"domain": "kiwi2." + m["domain"], "dns": "10.10.0.1"})
+        own, loose, local = (["net.ipv4.ip_forward=1", "net.ipv4.conf.all.src_valid_mark=1"], ["net.ipv4.conf.all.rp_filter=2"],
+                             ["net.ipv4.conf.default.accept_local=1"])
+        two = dict(other_master_psk="C" * 42 + "A=", other_master={"name": "gate-b", "address": "10.8.0.2", "endpoint": "203.0.113.2:51823", "public_key": "B" * 42 + "A="})
+        for what, settings, want in (
+                ("no link", {}, []), ("another range", dict(federation={"kiwi2": self.PARTNER}), []),
+                ("the domain alone", dict(federation={"kiwi2": name}), []), ("two masters", two, loose),
+                ("the same range", dict(federation={"kiwi2": same}), loose + local),
+                ("the same range, two masters", dict(two, federation={"kiwi2": same}), loose + local),
+                ("the exit", dict(federation={"kiwi2": dict(self.PARTNER, exit=True)}), loose)):
+            for runtime in ("podman", "docker"):
+                with self.subTest(what, runtime=runtime):
+                    machine = dict(m, master=dict(m["master"], runtime=runtime, **{"vpn-server": dict(m["master"].get("vpn-server") or {}, **settings)}))
+                    out = self.render("gate-%s-%s" % (what.replace(" ", "-").replace(",", ""), runtime), machine)
+                    server = yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]
+                    self.assertEqual([x for x in server["sysctls"] if "nonlocal" not in x], own + want)
+                    start = read(out, "km-vpn-server/start.sh")
+                    self.assertNotRegex(start, r"> */proc/sys/")
+                    # a loose reverse-path check, and own addresses taken in: then nothing on the stack network may have one of the VPN
+                    self.assertEqual("iptables -A INPUT -i eth0 -s 10.8.0.0/16 -j DROP" in start and
+                                     "iptables -A FORWARD -i eth0 -s 10.8.0.0/16 -j DROP" in start, bool(want))
 
     def test_the_links_address_has_its_ranges_size_on_a_second_master(self):
         """One address, two interfaces (wg0 and the link): Pi-hole takes a range's size from the interface where it finds

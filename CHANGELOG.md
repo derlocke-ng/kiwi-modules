@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **VPN server 1.22.4: the names of a linked network that has the same VPN subnet resolve.** The DNS answers of that network's master were
+  dropped, because they come from an address this master has too. The setting that lets them in never took effect inside the container.
+  The VPN server restarts once on a master with such a link, and on one whose Internet exit is a linked network. Nothing changes elsewhere.
+
 ## 0.253.0 — Two masters without Pi-hole tell each other whose turn it is
 
 - **VPN server 1.22.3:** the list that two masters give each other also says whose turn it is to restart or update. Before, only Pi-hole said it, so a
