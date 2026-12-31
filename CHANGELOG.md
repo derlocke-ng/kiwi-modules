@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
+  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds, on Debian too, where AppArmor lets no process in the container end another. A key that
+  a person opened goes 20 seconds after it was first asked for. Off by default.
+- **VPN server 1.23.0 forwards public Tang ports through `unlock_public`.**
+  If the firewall refuses the per-address rate limit, public ports stay closed and the status lists `public-limit`.
+  The master checks `public.ports` separately from home DNS and closes a removed port within five seconds.
+  Use `unlock_public_closed` to keep a port out of that file.
+
+## 0.255.1 — Unlock disk works with a switched-off Tang server
+
+- **Tang 1.0.4: a Tang server that is switched off in Kiwi Server runs on and answers no machine.** Its machine stopped it about a minute after the
+  switch. *Unlock disk* could not reach it then, and a machine without a second Tang server or Boot SSH needed its LUKS password at its screen.
+  With kiwi-modules alone, `stopped` works as before.
+
 ## 0.255.0 — Linked networks with the same domain
 
 - **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
@@ -29,15 +45,6 @@
 
 ## 0.252.0 — Devices are back at once after a master restarts, old database copies go
 
-- **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
-  folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds, on Debian too, where AppArmor lets no process in the container end another. A key that
-  a person opened goes 20 seconds after it was first asked for. Off by default.
-- **Tang keeps stopped rings ready on standalone machines.**
-  In a fleet, kiwi-server starts them with an empty machine list so Unlock disk still works.
-- **VPN server 1.23.0 forwards public Tang ports through `unlock_public`.**
-  If the firewall refuses the per-address rate limit, public ports stay closed and the status lists `public-limit`.
-  The master checks `public.ports` separately from home DNS and closes a removed port within five seconds.
-  Use `unlock_public_closed` to keep a port out of that file.
 - **VPN server 1.22.2: after a master restarts, its devices are back at once.** With Podman some took up to two minutes (127 to 133 seconds
   in six runs, 0 to 6 seconds now): what they sent while the VPN server was still starting kept them on a dead path. That traffic is now
   dropped until the VPN server runs. The kernel setting for all UDP traffic, which was shortened for this, stays as the system has it.
