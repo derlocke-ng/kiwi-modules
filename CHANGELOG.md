@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Tang 1.0.4: a Tang server that is switched off in Kiwi Server runs on and answers no machine.** Its machine stopped it about a minute after the
+  switch. *Unlock disk* could not reach it then, and a machine without a second Tang server or Boot SSH needed its LUKS password at its screen.
+  With kiwi-modules alone, `stopped` works as before.
+
 ## 0.255.0 — Linked networks with the same domain
 
 - **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
