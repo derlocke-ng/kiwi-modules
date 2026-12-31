@@ -6936,6 +6936,23 @@ class TestFederation(unittest.TestCase):
                     nets = ["10.8.0.0/16"] + ranges.get(what, []) if want else []
                     self.assertEqual({hook: list(dict.fromkeys(got)) for hook, got in closed.items()}, {"INPUT": nets, "FORWARD": nets})
 
+    def test_a_linked_networks_range_never_shuts_this_masters_own_containers_out(self):
+        """What a linked network has at home says nothing about the stack network here: its range can be the one the containers have,
+        which can be why it is seen at another one."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["docker_subnet"] = "10.88.3.0/24"
+        far = dict(self.PARTNER, mesh="10.88.0.0/16", domain="south", dns="10.88.0.1", **{"from": []})
+        seen = dict(far, seen_as={"mesh": "10.208.0.0/16", "dns": "10.208.0.1", "link": "10.8.255.254"})
+        for what, partner, shut, free in (("translated", seen, ["10.8.0.5", "10.208.0.5"], ["10.88.3.5", "10.88.4.5"]),
+                                          ("as it is", dict(far, exit=True), ["10.8.0.5", "10.88.0.1", "10.88.4.5", "10.88.255.254"], ["10.88.3.5"])):
+            with self.subTest(what):
+                machine = dict(m, master=dict(m["master"], **{"vpn-server": dict(m["master"].get("vpn-server") or {}, federation={"south": partner})}))
+                start = read(self.render("gate-own-" + what.replace(" ", ""), machine), "km-vpn-server/start.sh")
+                for hook in ("INPUT", "FORWARD"):
+                    nets = [ipaddress.ip_network(x) for x in re.findall(r"(?m)^iptables -A %s -i eth0 -s (\S+) -j DROP$" % hook, start)]
+                    self.assertEqual([x for x in shut + free if any(ipaddress.ip_address(x) in n for n in nets)], shut, hook)
+                self.assertRegex(start, r"-s 10\.88\.3\.0/24 -o \S+ -j MASQUERADE")          # (they are the containers' range)
+
     def test_the_links_address_has_its_ranges_size_on_a_second_master(self):
         """One address, two interfaces (wg0 and the link): Pi-hole takes a range's size from the interface where it finds
         the asked address first. With /32 on the link a second master answered with both addresses of every name (kiwi2,
