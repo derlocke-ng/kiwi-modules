@@ -75,7 +75,7 @@ class VpnReturn(unittest.TestCase):
 
     def test_it_is_there_before_the_first_packet_and_stays_while_the_stack_is_stopped(self):
         unit = self.unit()
-        self.assertRegex(unit, r"\nBefore=network-pre.target [a-z]*-vpn-server.service\n")
+        self.assertRegex(unit, r"\nBefore=network-pre.target kiwi-stack.service [a-z]*-vpn-server.service\n")
         self.assertIn("\nDefaultDependencies=no\n", unit)
         self.assertIn("\nAfter=nftables.service\n", unit)       # (Debian's empties every table as it starts)
         self.assertNotIn("ExecStop", unit)

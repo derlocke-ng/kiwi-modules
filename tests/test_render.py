@@ -160,6 +160,42 @@ class TestRender(unittest.TestCase):
                                    moving=moving, leased=leased, linked=linked)
         return m, modules.Renderer(ms).render(spec)
 
+    def test_a_unit_before_the_network_says_that_it_is_before_the_stack(self):
+        """kiwi-stack stops the stack's units one by one and waits for each, but for those that say Before=kiwi-stack.service. What
+        starts before the network stops after it, and the network stops after kiwi-stack: a unit that says only the first held
+        every restart of a Podman master up for 180 s (0.252.0). Every unit of every module, as written and as rendered."""
+        # The one exception: what says Before=kiwi-stack.service is restarted at once by an apply, also while restarts are held for the
+        # update window, and kn-gateway.service requires its guard: the LAN's way out would go down at any time of the day. kiwi-stack
+        # itself does not wait for it when the machine goes down
+        apart = {"kn-gateway-guard.service"}
+        early = {"network-pre.target", "network.target", "network-online.target", "systemd-networkd.service", "NetworkManager.service",
+                 "nss-lookup.target", "time-set.target", "time-sync.target", "local-fs.target", "remote-fs.target", "sysinit.target",
+                 "basic.target", "sockets.target", "docker.service", "docker.socket", "firewalld.service", "nftables.service", "ufw.service"}
+
+        def lines(text):
+            return [set(re.findall(r"[\w@-]+\.(?:service|target|socket)", line)) for line in re.findall(r"(?m)^Before=(.*)$", text)]
+        written, without = set(), set()
+        for d, _, files in os.walk(os.path.join(ROOT, "modules")):
+            for f in files:
+                if not re.search(r"\.(service|timer|path|socket)\.j2$", f):
+                    continue
+                with open(os.path.join(d, f)) as fh:
+                    for names in lines(fh.read()):
+                        if names & early:
+                            without |= set() if "kiwi-stack.service" in names else {f[:-3]}
+                            written |= {f[:-3]} if "network-pre.target" in names else set()
+        gateway = dict(MACHINES["m1"], node=dict(MACHINES["m1"]["node"], modules=["mesh", "dns", "reverse-proxy", "gateway"]))
+        rendered = set()
+        for data in (MACHINES["gate"], MACHINES["m1"], gateway):
+            for runtime in ("podman", "docker"):
+                for name, text in self.stack_of(data, runtime=runtime)[1].units.items():
+                    names = set().union(*lines(text))
+                    if names & early:
+                        without |= set() if "kiwi-stack.service" in names else {name}
+                        rendered |= {name} if "network-pre.target" in names else set()
+        self.assertEqual(without, apart)
+        self.assertEqual(rendered, written)         # (one more unit of this kind: a machine that has it belongs in the list above)
+
     def test_unused_app_settings(self):
         apps = {"control": dict(website_hostname="www.example.org", website_repo="https://git.example.org/web",
                                 website_commit="a" * 40, website_cdn_hostname="cdn.home"),
