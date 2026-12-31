@@ -5,6 +5,9 @@
 - **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
   now get the certificate that their own network's CA signed. Before, only the first one's did. The web server of a machine with two or more such
   linked networks restarts once. Nothing changes elsewhere.
+- **Files (Nextcloud) 2.10.0: people of two linked networks with the same domain share folders with each other.** Each Nextcloud gave the other one
+  an address that both networks have, so the other one asked itself. It uses its outside name towards such a network now, as in
+  `cloud.papaya.berg-k7mq.home`. Nextcloud restarts once when the first such network is linked and when the last link ends. Nothing changes elsewhere.
 - **VPN server 1.22.5:** on a master with a second master, with a linked network of the same VPN subnet or with its Internet exit there, the other
   containers cannot send with an address of a linked network either. The VPN server restarts once there.
 - **Authenticator 1.0.4 and OpenCloud 1.0.4 start on a machine where another user has the ID 1000**, as on many cloud images: their empty

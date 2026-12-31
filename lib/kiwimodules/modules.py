@@ -1248,6 +1248,9 @@ class Renderer:
             "dns_container_ip": self._netns_ip(spec, ips, "dns"),
             "ca_cert_dir": (spec.docker_dir + "/kiwi/ca") if spec.ca_cert else "",
             "linked_subnets": [str(_network(_prefix(x["mesh"])) or x["mesh"]) for x in spec.linked if x.get("mesh")],
+            # the linked networks that have this network's own domain, as they are called here, and what they call this one
+            "linked_domains": sorted({str(x["domain"]).lower() for x in spec.linked if x.get("domain")}),
+            "outside_domain": str((((spec.module_config.get("reverse-proxy") or {}).get("federation") or {}).get("alias") or {}).get("as") or "").lower(),
             "module_config": {m: dict(v) for m, v in spec.module_config.items()},
             "mesh_ips": sorted({ip for ip, _n in spec.dns_records}),
             "dns_records": list(spec.dns_records),

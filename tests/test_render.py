@@ -7,6 +7,7 @@ import base64
 import calendar
 import configparser
 import contextlib
+import copy
 import datetime
 import difflib
 import hashlib
@@ -19,6 +20,7 @@ import shlex
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import time
 import sys
@@ -26,6 +28,9 @@ import tempfile
 import textwrap
 import types
 import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -4390,6 +4395,157 @@ esac
         gateway = self.render("gw2-needed", self._mesh_gateway())
         for out, unit in ((mesh, "kn-mesh.service"), (mesh, "kn-mesh-watch.service"), (gateway, "kn-gateway.service")):
             self.assertRegex(read(out, "host-units/" + unit), r"(?m)^\[X-Kiwi\]\n(?:[^\[\n].*\n)*Needed=yes$", unit)
+
+    def linked_cloud(self, linked=("berg-shac.home",), outside="berg-knae.home", **cloud):
+        """{file: text} of a node with Nextcloud, whose network is linked to others of its own domain (their names here:
+        `linked`; "": one of another domain)."""
+        data = copy.deepcopy(SH3)
+        if any(linked):
+            data["node"].setdefault("reverse-proxy", {})["federation"] = {"alias": {"domain": "home", "as": outside}, "names": {}, "deny": []}
+        data["node"]["cloud"] = dict(data["node"].get("cloud") or {}, **cloud)
+        _m, b = self.stack_of(data, linked=[dict({"name": "n%d" % i, "mesh": "10.%d.0.0/16" % (200 + i), "cas": []}, **{"domain": x} if x else {}) for i, x in enumerate(linked)])
+        text = {f: x[0].decode() if isinstance(x[0], bytes) else x[0] for f, x in b.files.items()}
+        return dict(text, **{"host-units/" + u: x.decode() if isinstance(x, bytes) else x for u, x in b.units.items()})
+
+    def test_a_nextcloud_has_another_name_for_linked_networks_of_its_own_domain(self):
+        """Two linked networks with the domain home both have a cloud.sh3.home. Each Nextcloud says which address it has when it shares a
+        folder: the other one looked for it on itself (two networks in the lab, 31 Dec 2026)."""
+        plain, both = self.linked_cloud(linked=("",)), self.linked_cloud()
+        config, ours = "nextcloud-aio-nextcloud/kiwi.config.php", {"kiwi/cloud-linked.sh", "host-units/kn-cloud-linked.service"}
+        self.assertFalse(ours & set(plain))
+        self.assertNotIn("overwritehost", plain[config])
+        self.assertIn("OVERWRITEHOST=cloud.sh3.home", plain["docker-compose.yml"])
+        self.assertLessEqual(ours, set(both))
+        self.assertTrue(both[config].startswith(plain[config]))
+        self.assertNotIn("OVERWRITEHOST", both["docker-compose.yml"])       # (Nextcloud reads it after kiwi.config.php)
+        self.assertIn("NAME=cloud.sh3.berg-knae.home\n", both["kiwi/cloud-linked.sh"])
+        self.assertRegex(both["host-units/kn-cloud-linked.service"], r"(?m)^\[X-Kiwi\]\n(?:#.*\n)*Gone=.*cloud-linked\.sh gone$")
+        self.assertIn("'cloud.berg-knae.home'", self.linked_cloud(nc_hostname="cloud.home")[config])
+        # a name outside the network's domain is the same for everybody
+        self.assertFalse(ours & set(self.linked_cloud(nc_hostname="cloud.example.org")))
+
+    @unittest.skipUnless(shutil.which("php"), "php not installed")
+    def test_nextcloud_takes_the_other_name_only_for_them(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        config = self.linked_cloud(linked=("berg-shac.home", "tal-x2yz.home"))["nextcloud-aio-nextcloud/kiwi.config.php"]
+        with open(os.path.join(self.tmp, "router.php"), "w") as f:
+            f.write("<?php ob_start(); ?>" + config + "\nob_end_clean(); echo $CONFIG['overwritehost'], ' ', md5(file_get_contents('php://input'));\n")
+        php = subprocess.Popen(["php", "-S", "127.0.0.1:%d" % port, os.path.join(self.tmp, "router.php")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(php.wait)
+        self.addCleanup(php.kill)
+        api = "/ocs/v2.php/apps/files_sharing/api/v1/shares"
+
+        def name(path=api, host="cloud.sh3.home", method="POST", form=None, body=None, kind="application/json"):
+            data = urllib.parse.urlencode(form).encode() if form is not None else body
+            req = urllib.request.Request("http://127.0.0.1:%d%s" % (port, path), data=data, method=method,
+                                         headers={"Host": host, "Content-Type": "application/x-www-form-urlencoded" if form is not None else kind})
+            for _ in range(100):
+                try:
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        got, left = r.read().decode().split(" ")
+                        self.assertEqual(left, hashlib.md5(data or b"").hexdigest())        # (Nextcloud reads the body after this)
+                        return got
+                except urllib.error.URLError as e:
+                    if isinstance(e, urllib.error.HTTPError):
+                        raise
+                    time.sleep(0.1)
+            self.fail("php does not answer")
+        own, outside = "cloud.sh3.home", "cloud.sh3.berg-knae.home"
+        for host, want in ((own, own), (outside, outside), ("Cloud.SH3.berg-knae.HOME", outside), ("x" + outside, own), ("cloud.sh3.berg-shac.home", own)):
+            self.assertEqual(name("/index.php/apps/files", host, "GET"), want, host)
+        takes = ["sara@cloud.quince.berg-shac.home", "sara@cloud.quince.berg-shac.home/", "sara@https://cloud.quince.berg-shac.home",
+                 "sara@https://Cloud.Quince.BERG-SHAC.home/", "SARA@HTTP://cloud.quince.berg-shac.home:443/index.php", "sara@example.org@cloud.papaya.tal-x2yz.home"]
+        leaves = ["sara@cloud.quince.home", "sara@berg-shac.home", "sara@xberg-shac.home", "sara@cloud.xberg-shac.home", "sara@cloud.berg-shac.home.example.org",
+                  "sara@example.org/@cloud.quince.berg-shac.home", "sara@example.org/cloud.quince.berg-shac.home", "cloud.quince.berg-shac.home", "sara", "",
+                  "sara@cloud.quince.berg-shac.home\n"]
+        for to, want in [(x, outside) for x in takes] + [(x, own) for x in leaves]:
+            for number in (6, "9"):
+                sent = {"path": "/Plans", "shareType": number, "shareWith": to}
+                self.assertEqual(name(form=sent), want, sent)
+                self.assertEqual(name(api + "?format=json", body=json.dumps(sent).encode()), want, sent)
+        good = {"shareType": 6, "shareWith": takes[0]}
+        for form in (dict(good, shareType=0), dict(good, shareType="06"), {"shareWith": takes[0]}, {"shareType": 6}):
+            self.assertEqual(name(form=form), own, form)
+        for body in (b"", b"{", b"[]", b"null", b"7", b'"%s"' % takes[0].encode(), b'{"shareType": 6, "shareWith": ["%s"]}' % takes[0].encode(),
+                     b'{"shareType": [6], "shareWith": "%s"}' % takes[0].encode(), b"\xff\xfe"):
+            self.assertEqual(name(body=body), own, body)
+        self.assertEqual(name(api + "/12", form=good), own)
+        self.assertEqual(name("/index.php/apps/files?x=" + api, form=good), own)
+        self.assertEqual(name(method="PUT", form=good), own)
+
+    def test_the_name_nextcloud_signs_with_goes_with_the_link(self):
+        work = os.path.join(self.tmp, "linked-work")
+        os.makedirs(os.path.join(work, "bin"))
+        script = self.linked_cloud()["kiwi/cloud-linked.sh"]
+        units, keep, app = (os.path.join(work, x) for x in ("units", "keep", "app"))
+        for d in (units, app):
+            os.makedirs(d)
+        docker_dir = re.search(r"-e (\S+)/nextcloud-aio-nextcloud/kiwi\.config\.php", script).group(1)
+        for a, b in (("/etc/systemd/system", units), ("/var/lib/kiwi-cloud", keep), (docker_dir + "/nextcloud-aio-nextcloud", app)):
+            self.assertIn(a, script)
+            script = script.replace(a, b)
+        config = os.path.join(app, "kiwi.config.php")
+        for name, text in (("podman", """#!/bin/bash
+cd %s
+[[ -e up ]] || exit 125
+shift 4
+case "$*" in
+  true|nc*) ;;
+  "cat "*) cat mark 2>/dev/null ;;
+  "rm -f "*) rm -f mark ;;
+  "sh -c "*) echo "$5" > mark ;;
+  *" status "*) echo status >> did; echo '{"installed":true,"maintenance":false,"needsDbUpgrade":false}' ;;
+  *config:app*|*memcache*) echo "${*:3}" >> did; [[ ! -e broken ]] ;;
+esac
+""" % shlex.quote(work)), ("systemctl", "#!/bin/bash\necho systemctl \"$@\" >> %s/did\n" % shlex.quote(work))):
+            with open(os.path.join(work, "bin", name), "w") as f:
+                f.write(text)
+            os.chmod(os.path.join(work, "bin", name), 0o755)
+
+        def run(*args, script=script, at="cloud-linked.sh", **there):
+            path = at if os.path.isabs(at) else os.path.join(work, at)
+            if not os.path.isabs(at):
+                with open(path, "w") as f:
+                    f.write(script)
+            for name, on in there.items():
+                open(os.path.join(work, name), "w").close() if on else os.path.exists(os.path.join(work, name)) and os.unlink(os.path.join(work, name))
+            if os.path.exists(os.path.join(work, "did")):
+                os.unlink(os.path.join(work, "did"))
+            r = subprocess.run(["bash", path, *args], env=dict(os.environ, PATH=os.path.join(work, "bin") + ":" + os.environ["PATH"], KIWI_WAIT="0"),
+                               capture_output=True, text=True, timeout=60)
+            did = read(work, "did").splitlines() if os.path.exists(os.path.join(work, "did")) else []
+            return r.returncode, did
+        name, clear = "config:app:%s core ocm_signed_request_identity_external", "memcache:distributed:clear --prefix=ocm-"
+        sets = [(name % "set") + " --lazy --type=string --value=cloud.sh3.berg-knae.home", clear]
+        self.assertEqual(run(up=True), (0, ["status"] + sets))
+        self.assertEqual(run(), (0, []))                                    # an apply that changes nothing, a restart: Nextcloud is not asked
+        more = self.linked_cloud(linked=("berg-shac.home", "tal-x2yz.home"))["kiwi/cloud-linked.sh"].replace("/etc/systemd/system", units)
+        self.assertEqual(run(script=more), (0, ["status"] + sets))          # another one of them: its address may be known wrongly
+        self.assertEqual(run(), (0, ["status"] + sets))
+        self.assertEqual(run("gone"), (0, ["status", name % "delete", clear]))
+        self.assertFalse(os.listdir(units))
+        self.assertEqual(run(), (0, ["status"] + sets))                     # and linked again
+        # it fails, or Nextcloud does not run when the link ends: a copy of the script does it later
+        open(config, "w").close()
+        for how in ({"broken": True}, {"broken": False, "up": False}):
+            self.assertEqual([x for x in run("gone", **how)[1] if x.startswith("systemctl")],
+                             ["systemctl daemon-reload", "systemctl enable --now kn-cloud-unlinked.service"])
+            unit = read(units, "kn-cloud-unlinked.service")
+            later = re.search(r"(?m)^ExecStart=/usr/bin/bash (\S+) gone$", unit).group(1)
+            self.assertIn("Restart=on-failure", unit)
+            self.assertEqual(run("gone", at=later)[0], 1)                   # (not yet: systemd starts it again)
+        self.assertEqual(run("gone", at=later, up=True), (0, ["status", name % "delete", clear, "systemctl disable kn-cloud-unlinked.service"]))
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
+        # linked again before that, and the app gone from this machine: nothing waits for ever
+        run("gone", up=False)
+        self.assertEqual(run(up=True)[1][0], "systemctl disable --now kn-cloud-unlinked.service")
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
+        run("gone", up=False)
+        os.unlink(config)
+        self.assertEqual(run("gone", at=later)[0], 0)
+        self.assertFalse(os.listdir(units) or os.path.exists(keep))
 
     def test_a_node_asks_a_linked_networks_service(self):
         """A share between two Nextclouds: each asks the other itself, from its node (kiwi-server backlog 608, the lab, 29 Dec
