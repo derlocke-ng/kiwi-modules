@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.255.0 — Linked networks with the same domain
 
 - **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
   now get the certificate that their own network's CA signed. Before, only the first one's did. The web server of a machine with two or more such
