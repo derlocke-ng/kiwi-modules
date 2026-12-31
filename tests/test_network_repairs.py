@@ -33,21 +33,49 @@ class Network(unittest.TestCase):
                                  vpn_ip="10.8.0.1" if master else "10.8.0.25", module_config=cfg, **kw)
         return self.renderer.render(spec)
 
-    def test_stopped_ring(self):
+    def test_a_stopped_standalone_ring_is_kept_ready(self):
+        tang = dict(rings={"a": "7500", "b": "7501"}, stopped=["a"])
         for runtime in ("podman", "docker"):
             for master in (False, True):
-                b = self.stack({"tang": dict(rings={"a": "7500", "b": "7501"}, stopped=["a"])}, master, runtime=runtime)
-                name = ("km" if master else "kn") + "-tang-"
-                rings = b.compose["services"]
-                self.assertEqual(rings[name + "a"]["restart"], "no")
-                self.assertIn(name + "a", b.ready_services)
-                self.assertIn(name + "b", b.services)
-                self.assertNotIn(name + "a", b.services)
-                if runtime == "podman":
-                    self.assertNotIn("WantedBy=", b.quadlets[name + "a.container"])
-                    self.assertIn("WantedBy=", b.quadlets[name + "b.container"])
-                if not master:
-                    self.assertEqual(rings[name + "a"]["ports"], ["7500:7500"])
+                for machine_file in (True, False):
+                    with self.subTest(runtime=runtime, master=master, machine_file=machine_file):
+                        if machine_file:
+                            _, bundle = self.warnings({"tang": tang}, master, runtime)
+                        else:
+                            bundle = self.stack({"tang": tang}, master, runtime=runtime)
+                        prefix = "km-tang-" if master else "kn-tang-"
+                        name = prefix + "a"
+                        self.assertEqual(bundle.ready_services, [name])
+                        self.assertNotIn(name, bundle.services)
+                        self.assertIn(prefix + "b", bundle.services)
+                        service = bundle.compose["services"][name]
+                        self.assertEqual(service["profiles"], [modules.READY])
+                        self.assertEqual(service["restart"], "no")
+                        if runtime == "podman":
+                            unit = bundle.quadlets[name + ".container"]
+                            self.assertIn("Restart=no", unit)
+                            self.assertNotIn("WantedBy=", unit)
+
+    def test_a_tang_server_that_is_switched_off_runs_on(self):
+        """kiwi-server backlog 775: it answers nobody because its list is empty (kiwi-server's tangkeys.py). It was left out of what an
+        apply starts, so after the next one Unlock disk found no container to open a disk with."""
+        class Fleet:
+            def has_seed(self):
+                return False
+
+        for runtime in ("podman", "docker"):
+            for master in (False, True):
+                tang = {"rings": {"a": "7500", "b": "7501"}}
+                on, off = (self.stack({"tang": dict(tang, **more)}, master, runtime=runtime, secrets=Fleet())
+                           for more in ({}, {"stopped": ["a"]}))
+                names = [("km" if master else "kn") + "-tang-" + n for n in ("a", "b")]
+                for name in names:
+                    self.assertIn(name, off.services)
+                    self.assertEqual(off.compose["services"][name]["restart"], "unless-stopped")
+                    if runtime == "podman":
+                        self.assertIn("WantedBy=", off.quadlets[name + ".container"])
+                self.assertEqual(off.ready_services, on.ready_services)
+                self.assertEqual((off.compose, off.quadlets, off.files), (on.compose, on.quadlets, on.files))
 
     def test_openvpn_login(self):
         env = dict(OPENVPN_PASSWORD="tw$o$$ # one", OPENVPN_USER="u", LOG_LEVEL="debug")
