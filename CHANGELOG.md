@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Authenticator 1.0.4 and OpenCloud 1.0.4 start on a machine where another user has the ID 1000**, as on many cloud images: their empty
+  data folders go to the ID the app runs as. Folders with files in them stay as they are.
+
 ## 0.254.0 — A Podman master restarts without 180 s of waiting
 
 - **VPN server 1.22.4: the names of a linked network that has the same VPN subnet resolve.** The DNS answers of that network's master were
