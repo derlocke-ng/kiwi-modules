@@ -26,7 +26,7 @@ import test_render  # noqa: E402
 from kiwimodules import machine  # noqa: E402
 from test_render import SH3  # noqa: E402
 
-# podman and systemctl as the script calls them. A server is a folder; a snapshot a JSON file with the files it holds. What a test
+# The script calls Podman, Docker and systemctl. Each server is a folder and each snapshot is a JSON file. What a test
 # wants to go wrong lies in $FAKE/fail: "down SERVER", "backup TAG", "partial TAG TEXT", "restore TAG", "pause CONTAINER",
 # "stop SERVICE", "kill TAG" (the script is killed in the middle of that restore), "hiccup" (one listing gets no answer),
 # "set CONTAINER" (no secret can be set in it), "kill-set CONTAINER" (the script is killed right after one was), "looks N" (the
@@ -81,11 +81,36 @@ if me == "systemctl":
         if verb == "unmask" and masked: os.remove(F + "/masked-" + n)
     sys.exit(0)
 if a[0] in ("pause", "unpause"):
+    log(*a)
     if a[0] == "pause" and fails("hangup", a[1]): os.kill(os.getppid(), 1)
     if a[0] == "pause" and (fails("pause", a[1]) or state(a[1]) != "running"): sys.exit(1)
     state(a[1], "paused" if a[0] == "pause" else "running"); sys.exit(0)
 if a[0] == "inspect":
     if fails("hang", a[-1]): time.sleep(90)
+    name = a[-1]
+    log("inspect", name)
+    replies = fails("inspect", name).split()[2:]
+    if replies:
+        # Repeat the last reply if the script asks again.
+        n = open(F + "/log").read().splitlines().count("inspect " + name)
+        reply = replies[min(n, len(replies)) - 1]
+        if reply == "error": sys.exit("Cannot connect to the runtime")
+        if reply == "empty": sys.exit(0)
+        if reply == "socket": sys.exit("Cannot connect: dial unix /run/%s.sock: no such file or directory" % me)
+        if reply in ("missing", "missing-container", "missing-id", "missing-small", "timeout"):
+            errors = {
+                "missing": ("Error: No such object: %s", 'Error: no such object: "%s"'),
+                "missing-container": ("Error: No such container: %s", 'Error: inspecting object: no such object: "%s"'),
+                "missing-small": ("error: no such object: %s", "Error: no such container %s"),
+                "missing-id": ("Error response from daemon: No such container: %s", 'Error: no container with name or ID "%s" found: no such container'),
+            }
+            docker, podman = errors.get(reply, errors["missing"])
+            print((docker if me == "docker" else podman) % name, file=sys.stderr)
+            if reply == "timeout": sys.exit(124)
+            sys.exit(1 if me == "docker" else 125)
+        if reply == "failed-exited": print("exited"); sys.exit(1)
+        if reply == "warning": print("A warning", file=sys.stderr); print("exited"); sys.exit(0)
+        print(reply); sys.exit(0)
     s = state(a[-1]); print({"running": "running", "paused": "paused"}.get(s, "exited") if "Status" in " ".join(a) else str(s == "running").lower()); sys.exit(0)
 if a[0] == "volume":
     if not os.path.isdir(F + "/volumes/" + a[-1]): sys.exit(1)
@@ -242,7 +267,7 @@ class BackupRuns(unittest.TestCase):
         self.fake, self.env, self.older = os.path.join(self.tmp, "fake"), {}, {}
         os.makedirs(os.path.join(self.fake, "bin"))
         self.fstab()
-        for n in ("podman", "systemctl"):
+        for n in ("podman", "docker", "systemctl"):
             p = os.path.join(self.fake, "bin", n)
             with open(p, "w") as f:
                 f.write(FAKE)
@@ -254,11 +279,11 @@ class BackupRuns(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def machine(self, name="sh3", modules=("vault", "paperless"), paperless=None, dns=None, **backup):
+    def machine(self, name="sh3", modules=("vault", "paperless"), paperless=None, dns=None, runtime="podman", **backup):
         """A machine's own backup script, its apps' folders with a file in each. Two apps: one with a database, one with both."""
         self.docker = os.path.join(self.tmp, name)
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
-        node.update(modules=["vpn-client", "reverse-proxy", *modules, "backup"], docker_dir=self.docker,
+        node.update(modules=["vpn-client", "reverse-proxy", *modules, "backup"], docker_dir=self.docker, runtime=runtime,
                     backup=dict({"server": "https://one.home"}, **backup), **({"paperless": paperless} if paperless else {}), **({"dns": dns} if dns else {}))
         self.made = getattr(self, "made", 0) + 1
         with mock.patch.object(machine.Secrets, "older_secrets", lambda _s, _h, _m, key: self.older.get(key, []), create=True):
@@ -460,10 +485,90 @@ class BackupRuns(unittest.TestCase):
         self.assertEqual(self.run_it("backup"), 0, self.said)
 
     def test_a_hangup_during_pause_thaws_the_container(self):
-        self.machine(modules=["vault"]).put("monday")
-        self.wrong("hangup kn-vault")
-        self.assertEqual(self.run_it("backup"), 129, self.said)
+        for runtime in ("podman", "docker"):
+            with self.subTest(runtime=runtime):
+                self.machine(modules=["vault"], runtime=runtime).put("monday")
+                self.wrong("hangup kn-vault")
+                self.assertEqual(self.run_it("backup"), 129, self.said)
+                self.assertEqual(self.up("vault"), {"running"})
+
+    def test_freeze_requires_a_pause_or_proof_that_the_container_is_down(self):
+        sleep = Path(self.fake, "bin", "sleep")
+        sleep.write_text('#!/bin/sh\necho "sleep $*" >> "$FAKE/log"\n')
+        sleep.chmod(0o755)
+        for runtime in ("podman", "docker"):
+            self.machine(modules=["vault"], runtime=runtime).put("monday")
+            for reply, rc, looks in (
+                (None, 0, 0), ("exited", 0, 1), ("created", 0, 1), ("dead", 0, 1), ("missing", 0, 1), ("paused", 0, 1),
+                ("warning", 0, 1), ("missing-container", 0, 1), ("missing-id", 0, 1), ("missing-small", 0, 1), ("stopped", 0, 1),
+                ("configured", 0, 1), ("initialized", 0, 1), ("socket", 1, 2), ("timeout", 1, 1), ("failed-exited", 1, 2),
+                ("error", 1, 2), ("empty", 1, 2), ("running", 1, 2), ("restarting", 1, 2),
+                ("error exited", 0, 2), ("running paused", 0, 2), ("empty running", 1, 2),
+            ):
+                with self.subTest(runtime=runtime, reply=reply):
+                    Path(self.fake, "log").write_text("")
+                    if reply is None:
+                        self.wrong("inspect kn-vault error")
+                    else:
+                        self.wrong("pause kn-vault", "inspect kn-vault " + reply)
+                    self.assertEqual(self.run_it("backup"), rc, self.said)
+                    log = self.log()
+                    self.assertEqual(log.count("pause kn-vault"), 1)
+                    self.assertEqual(log.count("inspect kn-vault"), looks, log)
+                    if looks == 2:
+                        self.assertRegex("\n".join(log), r"inspect kn-vault\nsleep [2-5]\ninspect kn-vault")
+                    self.assertEqual("unpause kn-vault" in log, reply is None or reply.endswith("paused"))
+                    self.assertEqual(any(x.startswith("stored vault,frozen") for x in log), rc == 0, log)
+                    if rc:
+                        self.assertIn("kn-vault could not be stopped for it", self.said)
+                        self.assertIn("backup: one.home: failed: vault", self.said)
+
+    def test_freeze_failure_keeps_the_last_good_copy_and_resumes_the_other_container(self):
+        for runtime in ("podman", "docker"):
+            with self.subTest(runtime=runtime):
+                self.machine(modules=["firefox-sync", "vault"], runtime=runtime).put("good")
+                self.wrong()
+                self.assertEqual(self.run_it("backup"), 0, self.said)
+                marks = [Path(self.docker, "kiwi", "backup", "last-success" + suffix) for suffix in ("", ".one.home")]
+                for mark in marks:
+                    os.utime(mark, (1, 1))
+                old = set(self.stored())
+                self.put("new")
+                Path(self.fake, "log").write_text("")
+                # The dump works before the database stops answering.
+                self.wrong("pause kn-ffsync-db", "inspect kn-ffsync-db running error")
+                self.assertEqual(self.run_it("backup"), 1, self.said)
+                self.assertIn("backup: one.home: failed: firefox-sync", self.said)
+                self.assertEqual(self.up("firefox-sync"), {"running"})
+                self.assertEqual([mark.stat().st_mtime for mark in marks], [1, 1])
+                self.assertTrue(old.issubset(self.stored()))
+                added = [json.loads(Path(self.fake, "servers", p).read_text()) for p in set(self.stored()) - old]
+                self.assertEqual({s["tags"][0] for s in added}, {"vault"})
+                self.assertIn("sh3.home", {s["hostname"] for s in added})
+
+    def test_freeze_does_not_hide_a_failed_dump(self):
+        self.machine(modules=["paperless"]).put("monday")
+        dump = Path(self.docker, "kiwi", "backup", "dumps", "paperless", "pg_dumpall.sql")
+        dump.write_text("old")
+        self.wrong("inspect kn-paperless-db error")
+        self.assertEqual(self.run_it("backup"), 1, self.said)
+        self.assertIn("did not say whether kn-paperless-db runs", self.said)
+        self.assertEqual(dump.read_text(), "old")
+        self.assertFalse(self.mark("last-success"))
+        self.assertEqual({json.loads(Path(self.fake, "servers", p).read_text())["hostname"] for p in self.stored()}, {"sh3.home.pending"})
+        Path(self.fake, "log").write_text("")
+        self.wrong("inspect kn-paperless-db error running")
+        self.assertEqual(self.run_it("backup"), 0, self.said)
+        self.assertEqual(dump.read_text(), "dump\n")
+
+    def test_thaw_checks_again_when_inspect_fails(self):
+        self.machine(modules=["vault", "git"])
+        Path(self.fake, "containers.json").write_text(json.dumps({"kn-vault": "paused"}))
+        self.wrong("inspect kn-vault error paused", "inspect kn-git empty")
+        self.assertEqual(self.run_it("thaw"), 0, self.said)
         self.assertEqual(self.up("vault"), {"running"})
+        self.assertIn("did not say whether kn-git is still frozen", self.said)
+        self.assertNotIn("unpause kn-git", self.log())
 
     def test_a_server_that_refuses_the_database_is_spared_the_files(self):
         self.machine().put("monday")
@@ -2440,6 +2545,13 @@ class PiholeLists(unittest.TestCase):
         self.assertEqual(self.run_it("set-secrets"), 0, self.said)  # the next start of the stack
         self.assertEqual(self.typed(), ([], ["bad.example"]), self.said)
         self.undisturbed()
+
+    def test_an_empty_inspect_reply_does_not_mean_pihole_stopped(self):
+        self.two().pihole(deny=["bad.example"])
+        self.wrong("inspect kn-pihole empty")
+        self.assertEqual(self.service(), 0, self.said)
+        self.assertIn("did not say whether kn-pihole runs", self.said)
+        self.assertIsNone(self.kept())
 
     def test_a_pihole_that_says_nothing_costs_the_others_no_backup(self):
         self.two().pihole(deny=["bad.example"])
