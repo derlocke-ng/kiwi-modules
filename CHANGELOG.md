@@ -1,13 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
+  now get the certificate that their own network's CA signed. Before, only the first one's did. The web server of a machine with two or more such
+  linked networks restarts once. Nothing changes elsewhere.
+- **VPN server 1.22.5:** on a master with a second master, with a linked network of the same VPN subnet or with its Internet exit there, the other
+  containers cannot send with an address of a linked network either. The VPN server restarts once there.
+
 ## 0.254.0 — A Podman master restarts without 180 s of waiting
 
 - **VPN server 1.22.4: the names of a linked network that has the same VPN subnet resolve.** The DNS answers of that network's master were
   dropped, because they come from an address this master has too. The setting that lets them in never took effect inside the container.
   The VPN server restarts once on a master with such a link, and on one whose Internet exit is a linked network. Nothing changes elsewhere.
-- **Reverse proxy 1.6.2: several linked networks with the same domain, `home` for example, all open your pages without a warning.** Each one's devices
-  now get the certificate that their own network's CA signed. Before, only the first one's did. The web server of a machine with two or more such
-  linked networks restarts once. Nothing changes elsewhere.
 - **A Podman master restarts in about 40 seconds again.** Since 0.252.0 every restart took three minutes longer: the stack's stop waited for a unit
   that stops only after the network, and the network waited for the stack.
 
