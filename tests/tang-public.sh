@@ -11,7 +11,10 @@ image=$(sed -n 's/^ *default: \(ghcr.io.*tang:.*\)/\1/p' "$here/modules/tang/mod
 # (the client last: it has the network of the other two, and is not removed before them)
 end() { podman rm -f -t 1 ktp-home ktp-public >/dev/null 2>&1; podman rm -f -t 1 ktp-client >/dev/null 2>&1; podman volume rm ktp-home ktp-public >/dev/null 2>&1; [ "${1:-}" != all ] || rm -rf "$w"; }
 trap 'end all' EXIT; end
-is() { if [ "$1" = "$2" ]; then echo "ok    $3: $1"; else echo "FAIL  $3: $1, not $2"; bad=1; fi; }
+is() {
+    if [ "$1" = "$2" ]; then echo "ok    $3"
+    else echo "FAIL  $3 The check returned '$1' but expected '$2'."; bad=1; fi
+}
 # the public part as the module renders it: its script and its rights
 cat > "$w/m.yaml" <<Y
 name: box
@@ -22,23 +25,42 @@ node: { modules: [tang], vpn_ip: 10.8.0.25, docker_dir: $w/out, tang: { rings: {
 Y
 head -c 32 /dev/urandom | base64 > "$w/seed"
 ( cd "$w" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$here/lib" KIWI_MODULES_HOME="$here/modules" python3 -m kiwimodules render m.yaml -o out >/dev/null ) || exit 1
-mapfile -t rights < <(python3 - "$w/out/docker-compose.yml" <<'P'
+python3 - "$w/out/docker-compose.yml" > "$w/args" <<'P' || exit 1
 import sys, yaml
 s = yaml.safe_load(open(sys.argv[1]))["services"]["kn-tang-home-public"]
+if s.get("entrypoint") != ["/bin/sh"] or s.get("command") != ["/public.sh"]:
+    raise SystemExit("The public Tang service must run /bin/sh /public.sh.")
 print("\n".join(["--read-only"] * bool(s["read_only"]) + ["--cap-drop=" + c for c in s["cap_drop"]] + ["--cap-add=" + c for c in s["cap_add"]]
-                + ["--security-opt=" + o for o in s["security_opt"]] + ["--pids-limit=%d" % s["pids_limit"]]))
+                + ["--security-opt=" + o for o in s["security_opt"]] + ["--pids-limit=%d" % s["pids_limit"]]
+                + ["--entrypoint=" + s["entrypoint"][0], s["image"]] + s["command"]))
 P
-)
+mapfile -t args < "$w/args" || exit 1
 python3 -B -c "import sys; sys.path.insert(0, '$server/lib'); from kiwiserver import tangkeys; open('$w/keys.sh', 'w').write(tangkeys.SCRIPT)" || exit 2
 # both listen on 7500 in namespaces of their own; the client reaches them as home and public on a pod's network without a way out
 podman run -d --name ktp-client --network none --security-opt label=disable --pids-limit 4096 -v "$w/c:/w" -w /w $client sleep 600 >/dev/null || exit 2
-public() { podman run -d --name ktp-public --network container:ktp-client --security-opt label=disable "${rights[@]}" -v ktp-public:/db \
-    -v "$w/out/kiwi/tang/public.sh:/public.sh:ro" --entrypoint /bin/sh "$image" /public.sh >/dev/null; }
+public() { podman run -d --name ktp-public --network container:ktp-client --security-opt label=disable -v ktp-public:/db \
+    -v "$w/out/kiwi/tang/public.sh:/public.sh:ro" "${args[@]}" >/dev/null || exit 1; }
 public
 podman run -d --name ktp-home --network container:ktp-client --security-opt label=disable -e TANG_PORT=7501 -v ktp-home:/db "$image" >/dev/null; sleep 3
 t() { local n=$1; shift; podman exec -i "ktp-$n" sh -s -- "$@" < "$w/keys.sh"; }
-c() { podman exec -i ktp-client bash -c "$1"; }
-opens() { if c "timeout 20 clevis luks pass -d $1.img -s ${2:-1} >/dev/null 2>&1"; then echo opens; else echo shut; fi; }
+c() { podman exec -i ktp-client bash -c "$@"; }
+opens() {
+    # Clevis returns 1 for both a missing key and local errors. Record the HTTP result of its own request.
+    c '
+        curl() { command curl -w "%{stderr}Tang %{http_code} %{url_effective}\n" "$@"; }
+        export -f curl
+        reply=$(timeout 20 clevis luks pass -d "$1.img" -s "$2" 2>&1 >/dev/null)
+        status=$?
+        if [ "$status" = 0 ]; then
+            echo opens
+        elif [ "$status" = 1 ] && grep -q "^Tang 404 http://127[.]0[.]0[.]1:7500/rec/" <<< "$reply" &&
+             command curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:7500/adv; then
+            echo shut
+        else
+            exit 1
+        fi
+    ' _ "$1" "${2:-1}" || echo error
+}
 
 echo "== whose keys are there"
 t home keys lime quince | while read -r _ name _ adv; do printf '%s' "$adv" > "$w/c/$name.home"; done
@@ -48,43 +70,78 @@ c 'set -e; printf pw > pw; for m in lime quince; do truncate -s 32M $m.img; cryp
 b() { clevis luks bind -y -k pw -d $1.img tang "{\"url\":\"http://127.0.0.1:$2\",\"adv\":$(cat $1.$3)}" 2>/dev/null; }
 b lime 7501 home; b lime 7500 home; b quince 7501 home; b quince 7500 public' || { echo "FAIL  the disks were not bound"; exit 1; }
 t home may 1 1 lime quince
-is "$(opens lime)" opens "a server at home"
-is "$(opens lime 2)" shut "the same server at the public port, its key in use at home"
-is "$(c 'curl -s http://127.0.0.1:7500/adv | jose fmt -j- -Og payload -SyOg keys -Alo-')" 1 "keys that the public part advertises (its signing key)"
+is "$(opens lime)" opens "The server unlocks at home."
+is "$(opens lime 2)" shut "The public port refuses the server while its home key is active."
+is "$(c 'curl -s http://127.0.0.1:7500/adv | jose fmt -j- -Og payload -SyOg keys -Alo-')" 1 "The public service advertises only its signing key."
 echo "== a laptop away"
-is "$(opens quince)" opens "at home, where it is Automatic"
-is "$(opens quince 2)" shut "away, On demand"
-t public open 5 quince >/dev/null; sleep 25; is "$(opens quince 2)" opens "...after Unlock disk, 25 s before it asks"
-is "$(opens quince 2)" opens "...and at once again, as through a second master"
-sleep 22; is "$(opens quince 2)" shut "...and 20 s after the first time no more"
-t public open 5 quince >/dev/null; is "$(opens quince 2)" opens "...after another Unlock disk"
-t public close quince; is "$(opens quince 2)" shut "...its minutes over"
-t public may 1 1 quince; is "$(opens quince 2)" opens "Automatic"
-t public open 5 quince >/dev/null; is "$(opens quince 2)" opens "Automatic, and Unlock disk pressed"
-sleep 22; is "$(opens quince 2)" opens "...20 s later"
-podman rm -f -t 1 ktp-public >/dev/null; public; sleep 2; is "$(opens quince 2)" shut "after a new start, before it has the newest list"
-t public may 1 1 quince; is "$(opens quince 2)" opens "...and with it"
-t public whose "$(podman exec ktp-public cat /db/machines/quince.thp)" | grep -qx quince,; is $? 0 "its question names it"
-is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "other lines in the log"
+is "$(opens quince)" opens "The laptop unlocks automatically at home."
+is "$(opens quince 2)" shut "The public service refuses an on-demand unlock before approval."
+t public open 5 quince >/dev/null; sleep 25; is "$(opens quince 2)" opens "The laptop unlocks 25 seconds after approval."
+is "$(opens quince 2)" opens "The laptop can ask again immediately through another master."
+sleep 22; is "$(opens quince 2)" shut "The public service refuses another request after 20 seconds."
+t public open 5 quince >/dev/null; is "$(opens quince 2)" opens "Another approval lets the laptop unlock again."
+t public close quince; is "$(opens quince 2)" shut "The public service refuses the laptop after the approval ends."
+t public may 1 1 quince; is "$(opens quince 2)" opens "Automatic unlocking works away from home."
+t public open 5 quince >/dev/null; is "$(opens quince 2)" opens "Manual approval still works in automatic mode."
+sleep 22; is "$(opens quince 2)" opens "Automatic unlocking still works after 20 seconds."
+podman rm -f -t 1 ktp-public >/dev/null; public; sleep 2; is "$(opens quince 2)" shut "The restarted service refuses the laptop before it gets the machine list."
+t public may 1 1 quince; is "$(opens quince 2)" opens "The laptop unlocks once the list arrives."
+t public whose "$(podman exec ktp-public cat /db/machines/quince.thp)" | grep -qx quince,; is $? 0 "The service identifies the laptop that asked."
+is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "The log contains only recovery requests."
 echo "== a stranger who holds connections"
-# (each from a process of its own: one that waits for its turn holds up no other)
-idle() { c "for i in \$(seq $1); do (exec 3<>/dev/tcp/127.0.0.1/7500 && sleep $2) 2>/dev/null & done; wait"; }
-took() { local from; from=$(date +%s%N); echo "$(opens quince 2) after $(( ($(date +%s%N) - from) / 1000000 )) ms"; }
+# Time the image's own BusyBox shell with the client end still open.
+c 'exec 3<>/dev/tcp/127.0.0.1/7500 || exit 1
+   start=$(date +%s%N)
+   timeout 8 cat <&3 >/dev/null || exit 1
+   ms=$(( ($(date +%s%N) - start) / 1000000 ))
+   (( ms >= 4400 && ms <= 5600 ))' || { echo "FAIL  The image did not close an idle connection in five seconds."; bad=1; }
+idle() {
+    # Keep every socket open in one shell. Give nc time to accept each one before its listen queue fills.
+    c 'for ((i=0; i<$1; i++)); do
+           exec {fd}<>/dev/tcp/127.0.0.1/7500 || exit 1
+           sleep 0.01 || exit 1
+       done
+       sleep "$2"' _ "$1" "$2"
+}
 busy() { podman exec ktp-public sh -c 'ps -o args | grep -c "^/usr/libexec/tangd"'; }
 listener() { podman exec ktp-public sh -c 'ps -o pid,args | awk "\$2 == \"nc\" {print \$1}"'; }
+active() {
+    local count
+    count=$(busy) && [[ $count =~ ^[0-9]+$ ]] && (( count >= $1 )) && kill -0 "$load" 2>/dev/null
+}
+under_load() {
+    local load i n=0
+    idle "$1" "$2" & load=$!
+    sleep 2
+    if ! active "$3"; then echo "FAIL  Fewer than $3 idle connections reached Tang."; bad=1; fi
+    is "$(opens lime)" opens "The home disk unlocks during the load."
+    if ! active 1; then echo "FAIL  The load ended before the home check finished."; bad=1; fi
+    for ((i=0; i<$4; i++)); do
+        if [ "$(opens quince 2)" = opens ] && active 1; then n=$((n + 1)); fi
+        sleep 1
+    done
+    echo "The laptop unlocked on $n of $4 attempts under load."
+    if (( n == 0 )); then echo "FAIL  No laptop unlock succeeded under load."; bad=1; fi
+    if [ "$1" = 45 ]; then
+        sleep 7
+        is "$(busy)" 0 "Tang released the idle connections."
+    fi
+    if ! wait "$load"; then echo "FAIL  The connection generator failed."; bad=1; fi
+    sleep 7
+    is "$(opens quince 2)" opens "The laptop unlocks after the load."
+    is "$(opens lime)" opens "The home disk unlocks after the load."
+    is "$(busy)" 0 "No idle connection remains."
+}
 first=$(listener)
-idle 45 10 & sleep 2; echo "      $(busy) connections, what one address can hold: the laptop $(took)"; is "$(opens quince 2)" opens "beside them"
-sleep 7; is "$(busy)" 0 "of them left, although the other side holds them still"; wait $!
-idle 500 12 & sleep 3; n=0; for _ in 1 2 3 4 5 6 7 8; do [ "$(opens quince 2)" != opens ] || n=$((n + 1)); sleep 1; done
-echo "      $(busy) connections, more than it has room for, from many addresses: the laptop got through $n times of 8, a second apart"
-wait $!; sleep 7; is "$(opens quince 2)" opens "and after them"
-is "$(busy)" 0 "of them left"
-is "$(listener)" "$first" "its listener, the same process as before"
-is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "lines about it in the log"
+[ -n "$first" ] || { echo "FAIL  Tang has no listener."; exit 1; }
+under_load 45 12 40 1
+under_load 500 12 100 8
+is "$(listener)" "$first" "The same listener survived both loads."
+is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "Idle connections add no log entries."
 echo "== the laptop is reported stolen"
-t public gone quince; is "$(opens quince 2)" shut "its key is gone"
-is "$(podman exec ktp-public sh -c 'ls /db/machines | grep -c quince')" 0 "files of it left"
-is "$(opens lime)" opens "the server at home, meanwhile"
-from=$(date +%s); podman stop -t 10 ktp-public >/dev/null; is $(($(date +%s) - from < 5)) 1 "it stops at once"
+t public gone quince; is "$(opens quince 2)" shut "The public service refuses the removed laptop."
+is "$(podman exec ktp-public sh -c 'ls /db/machines | grep -c quince')" 0 "The service keeps no files for the removed laptop."
+is "$(opens lime)" opens "The server still unlocks at home."
+from=$(date +%s); podman stop -t 10 ktp-public >/dev/null; is $(($(date +%s) - from < 5)) 1 "The public service stops within five seconds."
 [ $bad = 0 ] && echo PASSED || echo FAILED
 exit $bad

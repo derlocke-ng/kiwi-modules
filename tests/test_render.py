@@ -3451,6 +3451,18 @@ nc_scan cloud
         self.assertIn("-d 10.8.0.25 -p tcp -m multiport --dports 7500,7501 -j DNAT --to-destination 172.128.0.1", rules)
         self.assertIn("-i tun0 -m conntrack --ctstate DNAT -j ACCEPT", rules)
 
+    def test_tang_forwards_at_most_fifteen_ports_per_rule(self):
+        for home, away in ((8, 8), (16, 0), (20, 20)):
+            with self.subTest(home=home, away=away):
+                rings = {"ring%02d" % i: str(7500 + i) for i in range(home)}
+                public = {"ring%02d" % i: str(7600 + i) for i in range(away)}
+                out = self.tang_node("batch%d" % home, tang=dict(rings=rings, public=public))
+                rules = read(out, "kn-vpn-client/post-rules.txt")
+                ports = list(rings.values()) + list(public.values())
+                self.assertEqual(re.findall(r"^iptables -t nat -A PREROUTING -d 10\.8\.0\.25 -p tcp -m multiport "
+                                            r"--dports (\S+) -j DNAT --to-destination 172\.128\.0\.1$", rules, re.M),
+                                 [",".join(ports[i:i + 15]) for i in range(0, len(ports), 15)])
+
     def test_a_public_tang_server_is_a_container_and_a_folder_of_its_own(self):
         """tang.public (kiwi-server backlog 461): what the Internet reaches has none of the machines' keys, and the machines' Tang server
         stays as it was."""
@@ -3459,6 +3471,8 @@ nc_scan cloud
         before, now = (yaml.safe_load(read(x, "docker-compose.yml"))["services"] for x in (plain, out))
         self.assertEqual({k: v for k, v in now.items() if k != "kn-tang-infra-public"}, before)
         public = now["kn-tang-infra-public"]
+        self.assertEqual(public.get("entrypoint"), ["/bin/sh"])
+        self.assertEqual(public.get("command"), ["/public.sh"])
         self.assertEqual(public["ports"], ["7590:7500"])
         self.assertEqual([v.split(":")[0] for v in public["volumes"]], ["/home/user/docker/kn-tang/infra-public", "/home/user/docker/kiwi/tang/public.sh"])
         self.assertFalse([k for k, v in now.items() if k != "kn-tang-infra-public" and "infra-public" in str(v)])
@@ -3469,9 +3483,12 @@ nc_scan cloud
         self.assertIn("kn-tang/infra-public", stack)
         self.assertIn("7590/tcp", stack)
         self.assertIn("--dports 7500,7501,7590 -j DNAT --to-destination 172.128.0.1", read(out, "kn-vpn-client/post-rules.txt"))
-        unit = [read(d, f) for d, _ds, fs in os.walk(out) for f in fs if f == "kn-tang-infra-public.container"]
-        for text in unit:
-            self.assertIn("PodmanArgs=--pids-limit=700", text)
+        name = "kn-tang-infra-public.container"
+        self.assertEqual([d for d, _, files in os.walk(out) if name in files], [os.path.join(out, "quadlets")])
+        unit = read(out, "quadlets/" + name).splitlines()
+        self.assertIn("PodmanArgs=--pids-limit=700", unit)
+        self.assertIn("PodmanArgs=--entrypoint=/bin/sh", unit)
+        self.assertIn("Exec=/public.sh", unit)
 
     def test_what_a_public_tang_server_may_not_be(self):
         def said(name, data):
@@ -3498,6 +3515,10 @@ nc_scan cloud
         self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
         shut = self.relay_master("relays", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"}, unlock_public_closed=["7700"])
         self.assertEqual(read(shut, "km-vpn-server/public.ports").strip(), "")                   # closed, and nothing else changes: no restart
+        for bundle in (out, shut):
+            live = re.search(r"^KS_STACK_LIVE=\((.*)\)$", read(bundle, "stack.sh"), re.M)
+            self.assertIsNotNone(live)
+            self.assertIn("km-vpn-server/public.ports", shlex.split(live.group(1)))
         self.assertEqual([read(shut, f) for f in ("docker-compose.yml", "km-vpn-server/start.sh")], [read(out, f) for f in ("docker-compose.yml", "km-vpn-server/start.sh")])
         ports = " ".join(yaml.safe_load(read(out, "docker-compose.yml"))["services"]["km-vpn-server"]["ports"])
         self.assertIn("7600:7600/tcp", ports)
@@ -3509,6 +3530,13 @@ nc_scan cloud
         self.assertFalse(os.path.exists(os.path.join(self.relay_master("relayq", unlock_relay={"7600": "10.8.0.25:7500"}), "km-vpn-server/public.ports")))
 
     def test_a_connection_to_a_public_tang_server_ends_by_itself(self):
+        self.check_public_connection(["bash"])
+
+    @unittest.skipUnless(shutil.which("busybox"), "The Tang shell test needs BusyBox.")
+    def test_a_public_connection_ends_in_busybox_sh(self):
+        self.check_public_connection(["busybox", "sh"])
+
+    def check_public_connection(self, shell):
         """Without a signal: on Debian 13 AppArmor lets no process in there send one, and idle connections stayed (tests/tang-public.sh)."""
         script = read(self.tang_node("tangi", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")
         self.assertNotIn("exec timeout", script)
@@ -3516,16 +3544,17 @@ nc_scan cloud
         self.assertNotIn("'", one)
         got = os.path.join(tempfile.mkdtemp(dir=self.tmp), "got")
 
-        def ask(text, hold=0):
+        def ask(text):
             """What tangd reads of it, and after how many seconds its input ends, while the other side holds the connection."""
             r, w = os.pipe()
             os.write(w, text)
             began = time.monotonic()
-            p = subprocess.Popen(["bash", "-c", one + "one 2>/dev/null | cat > " + shlex.quote(got)], stdin=r)
+            p = subprocess.Popen(shell + ["-c", one + "one 2>/dev/null | cat > " + shlex.quote(got)], stdin=r)
             try:
-                p.wait(timeout=15)
+                self.assertEqual(p.wait(timeout=8), 0)
             finally:
                 p.kill()
+                p.wait()
                 os.close(r)
                 os.close(w)
             with open(got, "rb") as f:
@@ -3539,7 +3568,7 @@ nc_scan cloud
         self.assertEqual(ask(post % len(body) + body + post % 3 + b"abc")[0], post % len(body) + body)          # one question a connection
         for text in (b"", b"GET /adv HTTP/1.1\r\nHost: x\r\n", post % 9000 + b"x", post % 400 + body):
             said, took = ask(text)
-            self.assertLess(took, 8, text)
+            self.assertAlmostEqual(took, 5, delta=0.6, msg=(shell, text))
         self.assertNotIn(b"xxx", ask(b"x" * 5000)[0])
         self.assertNotIn(b"\r\n\r\n", ask(post.replace(b"%d", b"99999") + b"x")[0])                             # (no question has so much)
 

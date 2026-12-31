@@ -655,6 +655,7 @@ part limits
 filter -A KIWI_LIMITS -m hashlimit --hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name kiwi_relay -j ACCEPT
 {% endif %}
 {% if unlock_public %}
+part public-limit
 filter -A KIWI_LIMITS {{ public_limit }} -j ACCEPT
 {% endif %}
 part
@@ -779,19 +780,38 @@ public_rules() {
 {% endfor %}
             *) continue ;;
         esac
-        echo part limits
+        echo part public-limit
         echo "filter -A KIWI_PUBLIC $to {{ public_limit }} -j ACCEPT"
-        printf 'else\nfilter -A KIWI_PUBLIC %s -j ACCEPT\npart\n' "$to"
+        echo part
     done < "$public_file"
 }
-public_load() { { public_rules && echo whole; } | load filter KIWI_PUBLIC || { "$ipt" -w 5 -F KIWI_PUBLIC; return 1; }; }
+public_notice() {
+    # Keep the latest group and link status when this worker changes only the public gate.
+    read -r word second details < /run/kiwi-firewall && [ "$word" = open ] || return 1
+    flags=${details%public=rules-refused}
+    flags=${flags% }
+    flags="$flags${1:+${flags:+ }$1}"
+    [ "$flags" = "$details" ] || state open "$flags"
+}
+public_load() {
+    if { public_rules && echo whole; } | load filter KIWI_PUBLIC; then
+        [ -z "${public_shut:-}" ] || public_notice ''
+        return 0
+    fi
+    "$ipt" -w 5 -F KIWI_PUBLIC
+    public_notice public=rules-refused
+    return 1
+}
 public_gate() { # the chain anew in one step when the file changed; a load that is refused closes it until the next look
     now=$(sha256sum 2>/dev/null < "$public_file") || now=missing
     [ "$now" != "${public_have:-}" ] || return 0
     if locked public_load; then public_have=$now public_shut=''
     else
         public_have=''
-        if current && [ -z "${public_shut:-}" ]; then public_shut=1; echo "vpn-server: The gate of the public Tang servers did not load. It stays closed and retries every 5 seconds." >&2; fi
+        if current && [ -z "${public_shut:-}" ]; then
+            public_shut=1
+            echo "vpn-server: The rate limit for the public Tang gate did not load. It stays closed and retries every two seconds." >&2
+        fi
     fi
 }
 {% endif %}
@@ -1218,7 +1238,8 @@ shut_down() { rules=$(closed) && { put filter $filter_chains || { sift; put filt
 features && read_groups && gone=$(cut_off) || exit 1
 tidy
 if [ "$again" = closed ]; then : > /run/kiwi-start && shut_down; exit; fi
-{% if unlock_relay or local_rings %}
+{% set defer_lookup = unlock_public and relay_names and (unlock_relay or local_rings) %}
+{% if (unlock_relay or local_rings) and not defer_lookup %}
 relay_look
 {% endif %}
 {% if federation %}
@@ -1236,6 +1257,10 @@ if ! shut_down; then
     echo "vpn-server: The firewall refused the closed rules." >&2
     exit 1
 fi
+{% if defer_lookup %}
+# Close the previous public gate before waiting for a home address.
+relay_look
+{% endif %}
 own_ways
 
 all_rules() {
@@ -1312,6 +1337,11 @@ if ! open_up; then
     echo "vpn-server: The firewall is closed. DNS, the control node and SSH remain available to administrators. It will try again in a minute." >&2
     exit 0
 fi
+{% if unlock_public %}
+if is_left public-limit; then
+    echo "vpn-server: The public Tang ports stay closed because the firewall refused their rate limit." >&2
+fi
+{% endif %}
 stands() {
     names='' without=''
     if [ "$shut" = all ]; then names=all
@@ -1319,6 +1349,9 @@ stands() {
     set -- ${names:+"groups=$names"}
     for i in $left; do case $i in group:*) ;;
 {%- for p in (federation or {}).values() if p.exit %} peer:{{ p.mesh | network }}) is_left wg-fed || set -- "$@" wg-fed ;;{% endfor %} peer:*) ;; wg-*) set -- "$@" "$i" ;; *) without="$without${without:+,}$i" ;; esac; done
+{% if unlock_public %}
+    if is_left public-limit && ! is_left public; then without="$without,public"; fi
+{% endif %}
     set -- "$@" ${without:+"without=$without"}
     publish=1
     state open "$*" && publish=''
@@ -1411,9 +1444,6 @@ watch() {
 {% if unlock_relay or local_rings %}
         [ $((n % 6)) != 0 ] || relay_gate
 {% endif %}
-{% if unlock_public %}
-        public_gate
-{% endif %}
         if [ $((n % 12)) = 0 ]; then
             case " $left " in
                 *" wg-fed "*|*" wg-masters "*|*" peer:"*|*" exit "*) locked change try_again ;;
@@ -1482,6 +1512,10 @@ masters_work
 {% endif %}
 {% if federation %}
 is_left wg-fed || fed_work
+{% endif %}
+{% if unlock_public %}
+# Check independently of home DNS and leave time for the firewall commit.
+( while sleep 2 && current; do public_gate; done ) </dev/null >> "$log" 2>&1 9>&- &
 {% endif %}
 ( watch ) </dev/null >> "$log" 2>&1 9>&- &       # (a function without the brackets keeps a copy of 9, the lock, in busybox)
 stands

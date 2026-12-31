@@ -92,10 +92,14 @@ backup:
 
 validate:
   # one public port for both would open the machines' Tang server to everybody: the rules know a forward by where it leads
-  - when: "unlock_public.values() | select('in', unlock_relay.values() | list) | list"
-    error: "vpn-server.unlock_public: this address and port is in unlock_relay too. Machines' Tang keys are never public: use the Tang server's public part (tang.public)"
-  - when: "unlock_public | select('in', (unlock_relay | list) + (local_rings.values() | list)) | list"
-    error: "vpn-server.unlock_public: this port is in unlock_relay or local_rings too. Use another public port"
+  - when: >-
+      unlock_public | map('port_number') | select('none') | list or
+      unlock_public.values() | map('tang_destination') | selectattr(1, 'none') | list
+    error: "Choose ports from 1 to 65535 for both ends of each vpn-server.unlock_public forward."
+  - when: "unlock_public.values() | map('tang_destination') | select('in', unlock_relay.values() | map('tang_destination') | list) | list"
+    error: "Machines' Tang keys are never public. Use the tang.public destination for vpn-server.unlock_public."
+  - when: "unlock_public | map('port_number') | select('in', ((unlock_relay | list) + (local_rings.values() | list)) | map('port_number') | list) | list"
+    error: "A home ring already uses this vpn-server.unlock_public port. Use another public port."
   - when: "wg_subnet is not ipv4(true) or '/' not in wg_subnet"
     error: "Set wg_subnet to an IPv4 network with a prefix length."
   - when: "mesh_subnet is not ipv4 or '/' not in mesh_subnet"

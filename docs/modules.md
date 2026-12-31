@@ -88,6 +88,16 @@ choose; nothing that keeps data does by default.
 | `hub` | node, master | A hub built on kiwi-framework (Armory or your own fork) as a container behind the reverse proxy. |
 | `turn` | master | coturn, a TURN server for the calls in a hub's chat when two people's networks allow no direct path. It passes the browsers' encrypted media on and keeps nothing. Each call gets a login that expires (`hub.ice_hours`, 12 by default). A hub on the same master finds it, kiwi-server names it to a hub on a node. |
 
+### How Tang handles stopped rings
+
+On a standalone machine, `tang.stopped` keeps each listed home ring ready with automatic starts and restarts disabled.
+In a fleet, kiwi-server keeps the service running and gives it an empty machine list.
+It answers no machine automatically, but you can still use Unlock disk.
+
+The renderer checks who supplies `StackSpec.secrets`.
+A local `machine.Secrets` object or no provider means standalone, even if the machine has a seed.
+It treats an external provider as the kiwi-server fleet, which must manage the machine list.
+
 ### Database dumps after an app is removed
 
 Before a backup, an app can write a database dump to `kiwi/backup/dumps/MODULE` in the

@@ -33,13 +33,41 @@ class Network(unittest.TestCase):
                                  vpn_ip="10.8.0.1" if master else "10.8.0.25", module_config=cfg, **kw)
         return self.renderer.render(spec)
 
+    def test_a_stopped_standalone_ring_is_kept_ready(self):
+        tang = dict(rings={"a": "7500", "b": "7501"}, stopped=["a"])
+        for runtime in ("podman", "docker"):
+            for master in (False, True):
+                for machine_file in (True, False):
+                    with self.subTest(runtime=runtime, master=master, machine_file=machine_file):
+                        if machine_file:
+                            _, bundle = self.warnings({"tang": tang}, master, runtime)
+                        else:
+                            bundle = self.stack({"tang": tang}, master, runtime=runtime)
+                        prefix = "km-tang-" if master else "kn-tang-"
+                        name = prefix + "a"
+                        self.assertEqual(bundle.ready_services, [name])
+                        self.assertNotIn(name, bundle.services)
+                        self.assertIn(prefix + "b", bundle.services)
+                        service = bundle.compose["services"][name]
+                        self.assertEqual(service["profiles"], [modules.READY])
+                        self.assertEqual(service["restart"], "no")
+                        if runtime == "podman":
+                            unit = bundle.quadlets[name + ".container"]
+                            self.assertIn("Restart=no", unit)
+                            self.assertNotIn("WantedBy=", unit)
+
     def test_a_tang_server_that_is_switched_off_runs_on(self):
         """kiwi-server backlog 775: it answers nobody because its list is empty (kiwi-server's tangkeys.py). It was left out of what an
         apply starts, so after the next one Unlock disk found no container to open a disk with."""
+        class Fleet:
+            def has_seed(self):
+                return False
+
         for runtime in ("podman", "docker"):
             for master in (False, True):
                 tang = {"rings": {"a": "7500", "b": "7501"}, "public": {} if master else {"a": "7590"}}
-                on, off = (self.stack({"tang": dict(tang, **more)}, master, runtime=runtime) for more in ({}, {"stopped": ["a"]}))
+                on, off = (self.stack({"tang": dict(tang, **more)}, master, runtime=runtime, secrets=Fleet())
+                           for more in ({}, {"stopped": ["a"]}))
                 names = [("km" if master else "kn") + "-tang-" + n for n in ("a", "b") + (() if master else ("a-public",))]
                 for name in names:
                     self.assertIn(name, off.services)
@@ -934,13 +962,30 @@ esac
 
     def test_ring_ports(self):
         warnings, _ = self.warnings({"tang": dict(rings={"a": "443", "b": "70000"}),
-                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"},
-                                                        unlock_public={"70003": "10.8.0.2:70004"})}, True)
-        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy", "unlock_public", "70003", "70004"):
+                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"})}, True)
+        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy"):
             self.assertIn(word, warnings)
-        warnings, _ = self.warnings({"tang": dict(rings={"a": "7500"}, public={"a": "70005"})})
-        for word in ("tang.public.a", "70005"):
-            self.assertIn(word, warnings)
+
+    def test_public_tang_ports_are_checked_before_rendering(self):
+        for port in ("0", "65536", "70005"):
+            for name, cfg in (("tang", dict(public={"infra": port})),
+                              ("vpn-server", dict(unlock_public={port: "10.8.0.2:7590"})),
+                              ("vpn-server", dict(unlock_public={"7700": "10.8.0.2:" + port}))):
+                with self.subTest(cfg=cfg), self.assertRaisesRegex(KiwiError, "1 to 65535"):
+                    self.warnings({name: cfg}, name == "vpn-server")
+        for port in ("1", "65535"):
+            self.warnings({"tang": dict(public={"infra": port})})
+            self.warnings({"vpn-server": dict(unlock_public={port: "10.8.0.2:" + port})}, True)
+
+    def test_a_public_port_cannot_reuse_a_home_ring(self):
+        for port in ("7500", "07500", 7500):
+            with self.subTest(port=port), self.assertRaisesRegex(KiwiError, "tang.public.*7500"):
+                self.stack({"tang": dict(rings={"a": "7500", "b": "7501"}, public={"b": port}, stopped=["a"])})
+            for config in (dict(local_rings={"a": "7500"}, unlock_public={port: "10.8.0.2:7590"}),
+                           dict(unlock_relay={"7500": "10.8.0.2:7500"}, unlock_public={port: "10.8.0.2:7590"}),
+                           dict(unlock_relay={"7600": "10.8.0.2:7500"}, unlock_public={"7700": "10.8.0.2:%s" % port})):
+                with self.subTest(config=config), self.assertRaisesRegex(KiwiError, "unlock_public"):
+                    self.stack({"vpn-server": config}, True)
 
     def test_host_port_overlap(self):
         for runtime in ("podman", "docker"):

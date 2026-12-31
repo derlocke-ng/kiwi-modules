@@ -374,8 +374,7 @@ def _network_warnings(host):
         _warn(host, "%s: %s %r: %s" % (host.hostname, key, value, reason))
 
     def port(key, value):
-        digits = str(value).lstrip("0")
-        if not (re.fullmatch("[0-9]{1,5}", digits) and int(digits) <= 65535):
+        if modmod._port_number(value) is None:
             warn(key, value, "use a port from 1 to 65535")
 
     dns = apps.get("dns", {})

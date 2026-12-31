@@ -23,7 +23,12 @@ firewall:
   scope: vpn-client
   rules:
     # the mesh reaches the rings too, for a master's relay: on to the host's published ports
-    - "{% if node_type != 'master' and rings %}-t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ ((rings.values() | list) + (public.values() | list)) | join(',') }} -j DNAT --to-destination {{ docker_gateway }}{% endif %}"
+    - |
+      {% if node_type != 'master' and rings %}
+      {% for ports in ((rings.values() | list) + (public.values() | list)) | batch(15) %}
+      -t nat -A PREROUTING -d ${VPN_IP} -p tcp -m multiport --dports {{ ports | join(',') }} -j DNAT --to-destination {{ docker_gateway }}
+      {% endfor %}
+      {% endif %}
 
 templates:
   compose: docker-compose.yml.j2
@@ -50,6 +55,11 @@ validate:
     error: "tang.public: not on a master, which holds no Tang keys. Use a Tang server at home; the master passes a port on to it (vpn-server.unlock_public)"
   - when: "public and rings | select('in', (public | join('-public ') ~ '-public').split()) | list"
     error: "tang.rings: NAME-public is the name of the public part of the Tang server NAME (tang.public). Rename that Tang server"
+  - when: "public.values() | map('port_number') | select('none') | list"
+    error: "Choose a port from 1 to 65535 for tang.public."
+  - when: "public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | list"
+    error: >-
+      tang.public cannot use home port {{ public.values() | map('port_number') | select('in', rings.values() | map('port_number') | list) | first }}.
 
 settings:
   - key: rings
@@ -62,7 +72,9 @@ settings:
   - key: stopped
     type: list
     label: Stopped Tang servers
-    help: "Tang servers a person switched off in kiwi-server: they run on and answer no machine by themselves, so the machines they unlock wait for Unlock disk or their LUKS password. kiwi-server switches them and tells them; nothing else in this stack changes."
+    help: >-
+      A standalone machine keeps these rings ready without starting them.
+      In a fleet, kiwi-server keeps them running with an empty machine list so you can still use Unlock disk.
     default: []
   - key: public
     type: map

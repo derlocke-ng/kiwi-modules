@@ -16,7 +16,11 @@ bad=0
 at() { local n=$1; shift; nsenter --net="/run/netns/$n" "$@"; }
 asks() { if at "$1" timeout 1 bash -c 'exec 3<>/dev/tcp/203.0.113.1/$0' "${2:-7500}" 2>/dev/null; then echo yes; else echo no; fi; }
 t() {       # WHO yes|no WORDS [PORT]
-    local got; got=$(asks "$1" "${4:-}"); if [ "$got" = "$2" ]; then echo "ok    $3: $got"; else echo "FAIL  $3: $got"; bad=1; fi; }
+    local got
+    got=$(asks "$1" "${4:-}")
+    if [ "$got" = "$2" ]; then echo "ok    $got    $3"
+    else echo "FAIL  $got    $3"; bad=1; fi
+}
 ip link add inet type bridge; ip link set inet up
 declare -A AT=([m]=203.0.113.1 [t]=203.0.113.11 [x]=203.0.113.12 [h]=203.0.113.13 [s]=203.0.113.14) VPN=([t]=10.8.0.25 [x]=10.8.0.5) K P
 for n in m t x h s; do
@@ -67,8 +71,40 @@ echo "== a public Tang server"
 t s yes "an address of nobody at the public one" 7700; t s no "...at the machines' one"
 : > "$C/public.ports"; sleep 4; t s no "its port taken out of the file" 7700; t x yes "an enrolled machine at the machines' one"
 echo 7700 > "$C/public.ports"; sleep 4; t s yes "back in the file" 7700
-at s timeout 6 bash -c 'for i in $(seq 1 400); do (exec 3<>/dev/tcp/203.0.113.1/7700) 2>/dev/null & done; sleep 5' & sleep 2
-t h yes "beside a stranger's 400 tries at once" 7700; wait $!
+arrivals() {
+    in_m iptables-nft -t nat -nvxL KIWI_PREROUTING | awk '$3 == "DNAT" && /dpt:7700 / {print $1}'
+}
+before=$(arrivals)
+at s timeout 10 python3 - <<'PY' &
+import errno, socket, time
+
+# Keep accepted connections open while the gate drops excess attempts.
+sockets = [socket.socket() for _ in range(400)]
+for sock in sockets:
+    sock.setblocking(False)
+    if sock.connect_ex(("203.0.113.1", 7700)) not in (0, errno.EINPROGRESS):
+        raise SystemExit("The public connection generator failed.")
+time.sleep(6)
+PY
+load=$!
+sleep 2
+after=$(arrivals)
+if ! [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] || (( after - before < 400 )); then
+    echo "FAIL  The master saw fewer than 400 public connection attempts."
+    bad=1
+fi
+loaded() {
+    local connections
+    connections=$(at t ss -Htn state established 'sport = :7590') &&
+        [ "$(grep -c . <<< "$connections")" -ge 10 ] && kill -0 "$load" 2>/dev/null
+}
+loaded || { echo "FAIL  The public load did not reach the Tang host."; bad=1; }
+t x yes "The enrolled machine reaches its home ring under load."
+t h yes "A second address reaches the public port under load." 7700
+loaded || { echo "FAIL  The public load ended before both checks finished."; bad=1; }
+wait "$load" || { echo "FAIL  The public connection generator failed."; bad=1; }
+t s yes "The public port answers again after the load." 7700
+t x yes "The home ring answers after the load."
 echo "== a home's name"
 echo 203.0.113.13 > "$W/name-home.example.dyndns"; sleep 4; t h yes "its address"
 rm "$W/name-home.example.dyndns"; sleep 5; t h yes "without an answer for 5 s"
