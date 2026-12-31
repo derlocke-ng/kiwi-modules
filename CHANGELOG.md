@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.254.0 — A Podman master restarts without 180 s of waiting
 
 - **VPN server 1.22.4: the names of a linked network that has the same VPN subnet resolve.** The DNS answers of that network's master were
   dropped, because they come from an address this master has too. The setting that lets them in never took effect inside the container.
