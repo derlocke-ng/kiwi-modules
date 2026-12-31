@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Backup 1.8.4** checks again after a failed pause. If the database may still be writing, that app's backup fails.
+
 ## 0.252.0 — Devices are back at once after a master restarts, old database copies go
 
 - **VPN server 1.22.2: after a master restarts, its devices are back at once.** With Podman some took up to two minutes (127 to 133 seconds
