@@ -6759,6 +6759,7 @@ class TestFederation(unittest.TestCase):
         own, loose, local = (["net.ipv4.ip_forward=1", "net.ipv4.conf.all.src_valid_mark=1"], ["net.ipv4.conf.all.rp_filter=2"],
                              ["net.ipv4.conf.default.accept_local=1"])
         two = dict(other_master_psk="C" * 42 + "A=", other_master={"name": "gate-b", "address": "10.8.0.2", "endpoint": "203.0.113.2:51823", "public_key": "B" * 42 + "A="})
+        ranges = {"the same range": ["10.208.0.0/16"], "the same range, two masters": ["10.208.0.0/16"], "the exit": [self.PARTNER["mesh"]]}
         for what, settings, want in (
                 ("no link", {}, []), ("another range", dict(federation={"kiwi2": self.PARTNER}), []),
                 ("the domain alone", dict(federation={"kiwi2": name}), []), ("two masters", two, loose),
@@ -6773,9 +6774,11 @@ class TestFederation(unittest.TestCase):
                     self.assertEqual([x for x in server["sysctls"] if "nonlocal" not in x], own + want)
                     start = read(out, "km-vpn-server/start.sh")
                     self.assertNotRegex(start, r"> */proc/sys/")
-                    # a loose reverse-path check, and own addresses taken in: then nothing on the stack network may have one of the VPN
-                    self.assertEqual("iptables -A INPUT -i eth0 -s 10.8.0.0/16 -j DROP" in start and
-                                     "iptables -A FORWARD -i eth0 -s 10.8.0.0/16 -j DROP" in start, bool(want))
+                    # a loose reverse-path check, and own addresses taken in: then nothing on the stack network may have one of the VPN,
+                    # nor of a linked network
+                    closed = {hook: re.findall(r"(?m)^iptables -A %s -i eth0 -s (\S+) -j DROP$" % hook, start) for hook in ("INPUT", "FORWARD")}
+                    nets = ["10.8.0.0/16"] + ranges.get(what, []) if want else []
+                    self.assertEqual({hook: list(dict.fromkeys(got)) for hook, got in closed.items()}, {"INPUT": nets, "FORWARD": nets})
 
     def test_the_links_address_has_its_ranges_size_on_a_second_master(self):
         """One address, two interfaces (wg0 and the link): Pi-hole takes a range's size from the interface where it finds

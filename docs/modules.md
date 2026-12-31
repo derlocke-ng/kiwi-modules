@@ -51,7 +51,7 @@ choose; nothing that keeps data does by default.
 | `vpn-server` | master | WireGuard connects devices, desktops and nodes to the network. Give the path to the server's `wg0.conf` file, for example `server_config: secrets/gate.conf`. A device can be in several VPN groups (`member_of`): what they give is added up, and what one of them blocks (`block` in a group) stays blocked. A device without a group in `no_group_subnet` reaches the names (DNS) and nothing else. A machine that waits at boot is reached at its own VPN address, port 22 (`unlock_tunnels`: the last /20 of the VPN subnet). A second master in use translates its own range to the VPN subnet for phones with the plain WireGuard app (`phones_subnet`). Two masters in use have a link to each other (`other_master`, UDP 51823): a machine or device that only one of them hears is reached through the other one too. A PC that is at home comes through its site's gateway node with its own VPN address: for a ticket the control node signed (`home_key`, TCP port `home_port` on the VPN) the master takes the address from that node, and gives it back when the PC connects from elsewhere. |
 | `vpn-client` | master, node | gluetun, the tunnel of the machine: to the master on a node, to a commercial VPN on the master. |
 | `dns` | master, node | Pi-hole, a resolver that blocks advertising, for the mesh or the LAN. What is typed into Pi-hole itself (allow and deny lists, clients, blocklists, local names, settings) is in the machine's backup; its query log and its table of devices are not. The DNS keeps running through a backup and a restore; it pauses for about a second when a restore changes a setting. *Restore all* leaves a Pi-hole alone into which a list, a client, a group or a local name was typed; settings alone do not count. `kiwi-stack restore dns` replaces everything with what the backup has. |
-| `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. |
+| `reverse-proxy` | master, node | nginx with TLS, with one address per service that the other modules announce. See [The key in memory](#the-key-in-memory-with-several-linked-networks). |
 | `accounts` | master, node | Kanidm: one account for the network's services, a sign-up page with invite codes and requests, links instead of email; Forgejo signs people in with it. On the VPN only. |
 | `accounts-public` | master, node | A second Kanidm for people who sign up from the Internet, with a database and a sign-up page of its own. It signs them in to Forgejo and Nextcloud and gives nobody rights. |
 | `authenticator` | master, node | 2FAuth: the codes of your two-factor logins in a page of your own, for the VPN only. |
@@ -117,6 +117,16 @@ than before.
 | `dns.query_days` | Pi-hole's query log: which device asked for which name. Its table of devices: address, MAC address and host name. Under 6 days, Pi-hole's text log is not written at all, neither the queries nor, with DHCP on, the leases, because Pi-hole keeps that file about six days by itself. | 91 days, Pi-hole's own default |
 | `reverse-proxy.logs_days` | nginx's log files on a machine with public sites, which fail2ban reads. | today's file and yesterday's copy |
 | `fail2ban.logs_days` | What fail2ban remembers of the addresses it banned, its own log, and the copy of sshd's log it reads (looked at once a day, so up to a day longer). An address stays in its database these days plus three times its last ban; an address banned for good (a ban of `-1`) stays for good. | a day in its database, up to eight weeks of its log, a day of sshd's |
+
+### The key in memory with several linked networks
+
+kiwi-server can link networks that have the same domain, `home` for example. All of them call your machine by the same
+name, and the devices of each one trust only the certificate that their own network signed. So nginx picks the certificate
+by the address a connection comes from, and it then has to read the machine's TLS key at each connection, not once at its start.
+
+The key's file belongs to root, and nginx's processes may not read it. With two or more such networks, nginx's start script
+therefore puts a copy into the memory of its container, at `/dev/shm/kiwi-alias/privkey.pem`. Only nginx's own processes can
+read it. It is written again at each start and is never on the disk. With one such network or none, there is no copy.
 
 ## Accounts for people from outside
 
