@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **VPN server 1.22.3:** the list that two masters give each other also says whose turn it is to restart or update. Before, only Pi-hole said it, so a
+  master whose Pi-hole was stopped or missing could not tell the other one.
 - **Backup 1.8.4** checks again after a failed pause. If the database may still be writing, that app's backup fails.
 
 ## 0.252.0 — Devices are back at once after a master restarts, old database copies go

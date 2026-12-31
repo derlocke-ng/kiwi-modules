@@ -147,6 +147,33 @@ done
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.splitlines()
 
+    def test_the_masters_list_says_whose_turn_it_is(self):
+        """Two masters restart and update one after the other: the word stands in the list they give each other, also without Pi-hole.
+        Only a file of this machine with an address of the turn list counts; else the row says that nobody has a turn."""
+        loop = self.render("vpn-server/masters.sh", masters_port=51823, has_vpn_client=False, phones_subnet="")
+        tell = loop[loop.index("tell()"):loop.index("serving=''")]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            notice = d / "masters.turn"
+
+            def heard():
+                r = subprocess.run(["bash", "-euc", "run=$PWD home=$PWD conf=$PWD/masters.conf SLOW=30\n"
+                                    "declare -A here=([10.8.0.5]=1) via=()\n%s\ntell 500\ncat heard" % tell],
+                                   cwd=d, capture_output=True, text=True, timeout=10)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                return r.stdout.splitlines()
+            free = ["at 500", "10.8.0.5 1", "turn -", "end"]
+            self.assertEqual(heard(), free)
+            notice.write_text("kiwi-master-turn 127.4.5.6\n")
+            self.assertEqual(heard(), ["at 500", "10.8.0.5 1", "turn 127.4.5.6", "end"])
+            for text in ("", "kiwi-master-turn\n", "kiwi-master-turn 10.8.0.1\n", "other 127.4.5.6\n", "kiwi-master-turn 127.4.5.6 x\n"):
+                notice.write_text(text)
+                self.assertEqual(heard(), free, repr(text))
+            notice.unlink()
+            (d / "elsewhere").write_text("kiwi-master-turn 127.4.5.6\n")
+            notice.symlink_to("elsewhere")
+            self.assertEqual(heard(), free)
+
     def test_idle_phone_after_link_restart(self):
         # A counted 1044, 1256 (a new handshake), 1288 and 1320 bytes from the drill's phone pf.
         # Replay those counters with B's keepalives two seconds later. Two repeated lists
