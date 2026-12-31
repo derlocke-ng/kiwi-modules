@@ -298,6 +298,10 @@ choose *Sharing* and copy your **Federated Cloud ID**. Give them the whole addre
 for example `c8a9b915-3c45-4fd0-b512-99da30dcb23b@cloud.example.org`. The part
 before `@` is your account ID. Your sign-in name will not work there.
 
+For somebody in a linked network with the same domain as yours, `home` for example, put your network's outside name into the address:
+`c8a9b915-3c45-4fd0-b512-99da30dcb23b@cloud.papaya.berg-k7mq.home`. Nextcloud's settings page shows it without that name,
+and the other network would look for it on a machine of its own.
+
 When you set up WebDAV by hand, use the ID as the user name and in the address
 `https://cloud.<hostname>/remote.php/dav/files/<id>/`. Copy the address from *Files*,
 under *Files settings*, *WebDAV*. Make an app password in *Personal settings*, *Security*.
