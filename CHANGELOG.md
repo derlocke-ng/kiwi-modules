@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.255.1 — Unlock disk works with a switched-off Tang server
 
 - **Accounts 1.10.7** tells kiwi-server when the ways an account can log in with have changed (as a checksum), so a device can join with a passkey, or
   a password with a second factor, while *Require 2FA* is off. It writes down every reset link. Where it cannot, it makes none.
