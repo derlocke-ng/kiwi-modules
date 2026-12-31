@@ -7,6 +7,8 @@
   linked networks restarts once. Nothing changes elsewhere.
 - **VPN server 1.22.5:** on a master with a second master, with a linked network of the same VPN subnet or with its Internet exit there, the other
   containers cannot send with an address of a linked network either. The VPN server restarts once there.
+- **Authenticator 1.0.4 and OpenCloud 1.0.4 start on a machine where another user has the ID 1000**, as on many cloud images: their empty
+  data folders go to the ID the app runs as. Folders with files in them stay as they are.
 
 ## 0.254.0 — A Podman master restarts without 180 s of waiting
 

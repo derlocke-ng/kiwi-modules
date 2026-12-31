@@ -3,6 +3,7 @@ import contextlib
 import fcntl
 import json
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -31,6 +32,78 @@ class Apps(unittest.TestCase):
         spec = modules.StackSpec("master" if master else "node", "box.home", list(cfg), domain="home",
                                  vpn_ip="10.8.0.1" if master else "10.8.0.2", module_config=cfg, **kw)
         return self.renderer.render(spec)
+
+    def test_stack_folder_owners(self):
+        for runtime in ("podman", "docker"):
+            for user, uid in (("core", 1000), ("user", 1001)):
+                for module, name, folders in (("authenticator", "kn-auth", ["data"]), ("opencloud", "kn-opencloud", ["config", "data"])):
+                    with self.subTest(runtime=runtime, uid=uid, module=module), tempfile.TemporaryDirectory() as tmp:
+                        key = "app_key" if module == "authenticator" else "admin_password"
+                        cfg = {module: {"through_vpn": True, key: "test-secret-value"}}
+                        b = self.stack(cfg, runtime=runtime, service_user=user, docker_dir=tmp)
+                        svc = yaml.safe_load(b.files["docker-compose.yml"][0])["services"][name]
+                        self.assertEqual(svc["user"], "1000:1000")
+                        self.assertFalse(svc.get("cap_add") or svc.get("privileged"))
+                        self.assertEqual(b.files["docker-compose.yml"][1], 0o600)
+                        checks = svc["x-kiwi-check"].split(" && ")
+                        self.assertEqual(len(checks), 2)
+                        vpn, prepare = checks
+                        self.assertIn("/through-vpn.sh has ", vpn)
+                        if runtime == "podman":
+                            unit = b.quadlets[name + ".container"].splitlines()
+                            self.assertIn("User=1000:1000", unit)
+                            self.assertNotIn("test-secret-value", "\n".join(unit))
+                            self.assertEqual(b.files["kiwi/env/" + name + ".env"][1], 0o600)
+                            for cmd in (vpn, prepare):
+                                self.assertIn("ExecStartPre=" + cmd, unit)
+                        script, mode = b.files[name + "/owner.sh"]
+                        self.assertEqual(mode, 0o700)
+                        self.assertNotIn("test-secret-value", script)
+                        parent = Path(tmp, name)
+                        parent.mkdir()
+                        parent.chmod(0o755)
+                        (parent / "owner.sh").write_text(script)
+                        for folder in folders:
+                            self.assertIn(name + "/" + folder, b.dirs)
+                            (parent / folder).mkdir()
+
+                        # The target machine supplies the IDs. Exercise the real check without requiring root.
+                        fake = Path(tmp, "commands")
+                        fake.write_text('''id() { [[ "$*" == "-u -- $account" ]] && echo "$account_id"; }
+stat() { echo "$folder_id"; }
+chown() { [[ $(command stat -c %a .) == 700 ]] && echo "$*"; }
+''')
+                        def run(owner):
+                            env = dict(os.environ, BASH_ENV=str(fake), account=user, account_id=str(uid), folder_id=str(owner))
+                            return subprocess.check_output(shlex.split(prepare), env=env, text=True).splitlines()
+
+                        self.assertEqual(run(2345), [])
+                        self.assertEqual(run(uid), [] if uid == 1000 else ["-h --from=1001 1000:1000 " + f for f in folders])
+                        self.assertEqual(run(1000), [])
+                        for folder in folders:
+                            key = parent / folder / ".key"
+                            key.write_text("existing")
+                            key.chmod(0o600)
+                        self.assertEqual(run(uid), [])
+                        self.assertEqual(key.read_text(), "existing")
+                        self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                        (parent / "data").rename(parent / "old")
+                        (parent / "empty").mkdir()
+                        (parent / "data").symlink_to(parent / "empty")
+                        self.assertEqual(run(uid), [])
+
+    def test_stack_folder_owners_on_master_and_external_storage(self):
+        master = self.stack({"authenticator": {}}, master=True)
+        auth = master.compose["services"]["km-auth"]
+        self.assertIn("km-auth/owner.sh", master.files)
+        self.assertTrue(auth["x-kiwi-check"].endswith("/km-auth/owner.sh 1000 data"))
+        b = self.stack({"opencloud": {"user_id": 1001, "data_dir": "/mnt/files"}})
+        svc = b.compose["services"]["kn-opencloud"]
+        self.assertEqual(svc["user"], "1001:1001")
+        prepare, disk = svc["x-kiwi-check"].split(" && ")
+        self.assertEqual(disk, "/usr/local/bin/kiwi-stack mounted /mnt/files")
+        self.assertTrue(prepare.endswith("owner.sh 1001 config"))
+        self.assertNotIn("/mnt/files", b.files["kn-opencloud/owner.sh"][0])
 
     def test_review_payment_json(self):
         email, password = '"a"@box.home', 'words: # " $x é\U0001f600\U0001f95d \'q\' \\s <1>\nnext'
