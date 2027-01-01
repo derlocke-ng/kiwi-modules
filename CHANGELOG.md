@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Accounts 1.10.10** names the account's id with each reset link and each login, read under the same lock. Kiwi Server uses it to tell the right person
+  about a reset link, also when two accounts had one name after each other.
+
 ## 0.259.0 — The masters' link after a key switch
 
 - **Accounts 1.10.9, accounts-public 1.0.8** confirm *enable* and *disable* only when Kanidm answers after the change, with the same account. Before, an
