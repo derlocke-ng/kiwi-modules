@@ -10453,6 +10453,22 @@ class TestAccess(unittest.TestCase):
         # the second key while the other one's is rotated; and no half of it
         m["master"]["vpn-server"]["other_master"]["next_key"] = "D" * 42 + "A="
         self.assertIn("\nnext %s\n" % ("D" * 42 + "A="), read(self.render("gate-rotated", m), "km-vpn-server/masters.conf"))
+
+    def test_the_link_goes_to_the_next_key_when_both_shook_hands_in_one_second(self):
+        """WireGuard gives a handshake in whole seconds. The other master got its new key in the second its session under the old one was
+        renewed: the old key kept the link, with nobody behind it, until the next handshake (the lab, 1 Jan 2027)."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["vpn-server"].update(other_master=dict(self.OTHER), other_master_psk="C" * 42 + "A=")
+        holds = function(read(self.render("gate-tie", m), "km-vpn-server/masters.sh"), "holds")
+        for shook, nxt, want in (("old 50\nnew 50", "new", "new"), ("new 50\nold 50", "new", "new"), ("old 50\nnew 49", "new", "old"),
+                                 ("old 49\nnew 50", "new", "new"), ("new 0\nold 0", "new", "old"), ("old 50", "", "old"), ("old 0", "", "old")):
+            r = subprocess.run(["bash", "-c", """
+declare -A ours=()
+link=wg-masters holder='' other=10.8.0.2 key=old next=$2
+wg() { if [ "$1" = show ]; then printf '%s\n' "$shook"; else echo "$*"; fi; }
+shook=$1
+""" + holds + "\nholds\n", "_", shook, nxt], capture_output=True, text=True)
+            self.assertIn("set wg-masters peer %s allowed-ips 10.8.0.2/32\n" % want, r.stdout, (shook, r.stderr))
         del m["master"]["vpn-server"]["other_master"]["endpoint"]
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
