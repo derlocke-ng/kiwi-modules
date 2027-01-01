@@ -3549,10 +3549,30 @@ nc_scan cloud
         self.assertIn("a master, which holds no Tang keys", said("tangx4", gate))
         # a master's forward: never the machines' Tang server, and never one public port for both
         for i, (public, words) in enumerate((({"7700": "10.8.0.25:7500"}, "never public"), ({"7600": "10.8.0.25:7590"}, "Use another public port"),
-                                             ({"7700": "lychee:7590"}, "is not a valid value"), ({"7700": "10.8.0.256:7590"}, "is not a valid value"))):
+                                             ({"7700": "lychee:7590"}, "is not a valid value"), ({"7700": "10.8.0.256:7590"}, "is not a valid value"),
+                                             ({"7700": "192.168.50.30:7590"}, "a VPN address of this network"))):
             gate = json.loads(json.dumps(MACHINES["gate"]))
             gate["master"]["vpn-server"].update(unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public=public)
             self.assertIn(words, said("tangy%d" % i, gate))
+
+    def test_a_public_port_is_the_number_that_was_checked(self):
+        """07590 is an octal number for iptables, which refuses it: the whole VPN server stayed closed."""
+        out = self.relay_master("relayz", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"07700": "10.8.0.25:07590"}, unlock_public_closed=["007701"])
+        for f in ("km-vpn-server/start.sh", "docker-compose.yml", "stack.sh", "km-vpn-server/public.ports"):
+            self.assertNotRegex(read(out, f), r"(?<![0-9])0+7[57][0-9]{2}(?![0-9])", f)
+        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
+        out = self.tang_node("tangz", tang={"rings": {"infra": "7500"}, "public": {"infra": "07590"}})
+        self.assertEqual(yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-tang-infra-public"]["ports"], ["7590:7500"])
+        self.assertIn("--dports 7500,7590 ", read(out, "kn-vpn-client/post-rules.txt"))
+        self.assertRegex(read(out, "stack.sh"), r"(?<![0-9])7590/tcp")
+
+    def test_a_public_part_outlives_an_error_of_its_listener(self):
+        """By set -e its loop ended with it, then the container, and every key in its memory was gone."""
+        script = read(self.tang_node("tangserve", tang={"rings": {"infra": "7500"}, "public": {"infra": "7590"}}), "kiwi/tang/public.sh")
+        runs = os.path.join(tempfile.mkdtemp(dir=self.tmp), "runs")
+        r = subprocess.run(["bash", "-c", "set -eu\nONE=x\nsaid() { cat; }\nsetpriv() { echo ran >> %s; return 1; }\nsleep() { [ \"$(wc -l < %s)\" -lt 3 ] || exit 0; }\n%s\nserve"
+                            % (runs, runs, function(script, "serve"))], capture_output=True, text=True, timeout=20)
+        self.assertEqual((read(os.path.dirname(runs), "runs"), r.stderr), ("ran\n" * 3, ""))
 
     def test_without_the_switch_an_older_renderer_takes_these_modules(self):
         """KIWI_MODULES_HOME: the checks of the public ports name filters that only this release has."""

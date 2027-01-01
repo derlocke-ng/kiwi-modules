@@ -1299,6 +1299,33 @@ esac
         self.assertIn("kiwi_public", self.chain(d, "KIWI_PUBLIC")[0])
         self.assertEqual(self.said.count("takes the rate limit"), 1, self.said)
 
+    def test_an_empty_list_proves_no_rate_limit(self):
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC)
+        (d / "public.ports").write_text("")
+        (d / "bin/sleep").write_text("""#!/bin/sh
+[ ! -e finished ] || exit 1
+[ "$1" = 5 ] || exec /bin/sleep 0.05
+echo >> pauses
+case $(wc -l < pauses) in 7) : > refuse ;; 13) /bin/sleep 1; touch finished; exit 1 ;; esac
+""")
+        state, _ = self.start(d, refuse="kiwi_public")
+        self.assertIn("public-limit", state)
+        self.assertNotIn("takes the rate limit", self.said)
+
+    def test_a_port_that_changes_while_the_gate_waits_closes_all_the_same(self):
+        """The gate took the file's sum, waited for the lock and loaded the file of then. The port that was open only then stayed open."""
+        d = self.folder(unlock_public=self.PUBLIC)
+        lock = d / "bin/flock"
+        lock.write_text(lock.read_text().replace("#!/bin/sh\n", "#!/bin/sh\nif [ -e race ]; then rm race; echo 7700 > public.ports; fi\n"))
+        state, _ = self.start(d, pause="""case $1 in
+            1) : > public.ports; touch race ;;
+            2) cp kernel/filter.KIWI_PUBLIC meanwhile; : > public.ports ;;
+            4) exit 1 ;;
+        esac""")
+        self.assertEqual(state, "open", self.said)
+        self.assertIn("-j ACCEPT", (d / "meanwhile").read_text())
+        self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [])
+
     def test_a_public_port_closes_when_it_leaves_its_file(self):
         """kiwi-server takes it out when somebody switches it off, before any apply. The machines' gate is not touched by it."""
         two = dict(self.PUBLIC, **{"7701": NODE + ":7590"})
