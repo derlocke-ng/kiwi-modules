@@ -308,7 +308,7 @@ class AccessRules(unittest.TestCase):
                        site_port=51830, ssh_port=22, has_dns=True, has_reverse_proxy=True, has_tor=True,
                        module_config={k: dict(network_mode="vpn-server") for k in ("dns", "tor", "reverse-proxy")},
                        dns_records=RECORDS, groups={}, isolated_allow=[],
-                       unlock_relay={}, local_rings={}, federation={}, federation_port=51822,
+                       unlock_relay={}, unlock_public={}, local_rings={}, federation={}, federation_port=51822,
                        home_port=51826, relay_names=[], modules=[], runtime="podman")
         if path.startswith("reverse-proxy/"):
             context["running"] = {"fail2ban": {}}

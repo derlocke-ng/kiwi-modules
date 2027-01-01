@@ -5,7 +5,7 @@
 #   tests/netns/on-vm.sh VM tests/netns/tang-gate.sh
 #
 # m is the master (203.0.113.1), t the Tang server's machine on the VPN (10.8.0.25), x an enrolled machine, h a home whose dynamic
-# name opens the gate, s nobody. Each asks the master's public port 7500. The rendered start.sh is changed in its times (a look
+# name opens the gate, s nobody. Each asks the master's public port 7500, and s the one of a public Tang server too (7700). The rendered start.sh is changed in its times (a look
 # every 2 s, an address that nobody gives any more kept for 12 s) and asks this drill's files whether wg0 can be read (nowg) and
 # whether iptables takes a load (norestore).
 set -u
@@ -14,9 +14,13 @@ SRC=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d /tmp/tang-gate.XXXXXX)
 bad=0
 at() { local n=$1; shift; nsenter --net="/run/netns/$n" "$@"; }
-asks() { if at "$1" timeout 1 bash -c 'exec 3<>/dev/tcp/203.0.113.1/7500' 2>/dev/null; then echo yes; else echo no; fi; }
-t() {       # WHO yes|no WORDS
-    local got; got=$(asks "$1"); if [ "$got" = "$2" ]; then echo "ok    $3: $got"; else echo "FAIL  $3: $got"; bad=1; fi; }
+asks() { if at "$1" timeout 1 bash -c 'exec 3<>/dev/tcp/203.0.113.1/$0' "${2:-7500}" 2>/dev/null; then echo yes; else echo no; fi; }
+t() {       # WHO yes|no WORDS [PORT]
+    local got
+    got=$(asks "$1" "${4:-}")
+    if [ "$got" = "$2" ]; then echo "ok    $got    $3"
+    else echo "FAIL  $got    $3"; bad=1; fi
+}
 ip link add inet type bridge; ip link set inet up
 declare -A AT=([m]=203.0.113.1 [t]=203.0.113.11 [x]=203.0.113.12 [h]=203.0.113.13 [s]=203.0.113.14) VPN=([t]=10.8.0.25 [x]=10.8.0.5) K P
 for n in m t x h s; do
@@ -38,7 +42,7 @@ master:
   dns: { network_mode: vpn-server }
   docker_dir: $W/out
   mesh_subnet: 10.8.0.0/16
-  vpn-server: { wg_host: 203.0.113.1, unlock_relay: {"7500": "10.8.0.25:7500"}, relay_names: [home.example.dyndns] }
+  vpn-server: { wg_host: 203.0.113.1, unlock_relay: {"7500": "10.8.0.25:7500"}, unlock_public: {"7700": "10.8.0.25:7590"}, relay_names: [home.example.dyndns] }
 Y
 ( cd "$W" && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/lib" KIWI_MODULES_HOME="$SRC/modules" python3 -m kiwimodules render m.yaml -o out >/dev/null ) \
     || { echo "FAIL  the VPN server did not render"; exit 1; }
@@ -59,9 +63,49 @@ for n in t x; do
     at $n ip addr add ${VPN[$n]}/32 dev wg0; at $n ip link set wg0 up mtu 1380; at $n ip route add 10.8.0.0/16 dev wg0
 done
 at t python3 -m http.server --bind 0.0.0.0 7500 >/dev/null 2>&1 &
+at t python3 -m http.server --bind 0.0.0.0 7590 >/dev/null 2>&1 &
 sleep 5
 echo "== a first start"
 t x yes "an enrolled machine's address"; t s no "an address of nobody"; t h no "a home whose name gives no address"
+echo "== a public Tang server"
+t s yes "an address of nobody at the public one" 7700; t s no "...at the machines' one"
+: > "$C/public.ports"; sleep 4; t s no "its port taken out of the file" 7700; t x yes "an enrolled machine at the machines' one"
+echo 7700 > "$C/public.ports"; sleep 4; t s yes "back in the file" 7700
+arrivals() {
+    in_m iptables-nft -t nat -nvxL KIWI_PREROUTING | awk '$3 == "DNAT" && /dpt:7700 / {print $1}'
+}
+before=$(arrivals) began=$(date +%s)
+at s timeout 10 python3 - <<'PY' &
+import errno, socket, time
+
+# Keep accepted connections open while the gate drops excess attempts.
+sockets = [socket.socket() for _ in range(400)]
+for sock in sockets:
+    sock.setblocking(False)
+    if sock.connect_ex(("203.0.113.1", 7700)) not in (0, errno.EINPROGRESS):
+        raise SystemExit("The public connection generator failed.")
+time.sleep(6)
+PY
+load=$!
+sleep 2
+after=$(arrivals)
+if ! [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] || (( after - before < 400 )); then
+    echo "FAIL  The master saw fewer than 400 public connection attempts."
+    bad=1
+fi
+loaded() {      # (its limit lets 20 through at once and 5 a second after that: never more, and no fewer than half of the first ones)
+    local connections n
+    connections=$(at t ss -Htn state established 'sport = :7590') && n=$(grep -c . <<< "$connections") || return 1
+    [ "$n" -le $((20 + 5 * ($(date +%s) - began + 1))) ] || { echo "FAIL  $n public connections stand $(($(date +%s) - began)) s after the first: its limit lets too many through."; bad=1; }
+    [ "$n" -ge 10 ] && kill -0 "$load" 2>/dev/null
+}
+loaded || { echo "FAIL  The public load did not reach the Tang host."; bad=1; }
+t x yes "The enrolled machine reaches its home ring under load."
+t h yes "A second address reaches the public port under load." 7700
+loaded || { echo "FAIL  The public load ended before both checks finished."; bad=1; }
+wait "$load" || { echo "FAIL  The public connection generator failed."; bad=1; }
+t s yes "The public port answers again after the load." 7700
+t x yes "The home ring answers after the load."
 echo "== a home's name"
 echo 203.0.113.13 > "$W/name-home.example.dyndns"; sleep 4; t h yes "its address"
 rm "$W/name-home.example.dyndns"; sleep 5; t h yes "without an answer for 5 s"

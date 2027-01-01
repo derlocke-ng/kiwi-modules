@@ -19,6 +19,7 @@ from vpn_start import function
 CONTROL = "10.8.0.25"
 RECORDS = access.RECORDS + [(CONTROL, "c.home"), (CONTROL, "control.c.home"), ("10.8.3.9", "d.home")]
 GROUPS = {"kids": dict(subnet="10.8.6.0/24", reach=["box"]), "ops": dict(subnet="10.8.3.0/24", admin=True)}
+NODE = access.NODE
 PARTNER = dict(endpoint="198.51.100.9", public_key="KEY", mesh="10.10.0.0/16", dns="10.10.0.1", share=["box:22"])
 
 # Each stand-in writes a line to `calls`. The kernel: a file TABLE.CHAIN for each chain. `refuse`, `fail`: patterns of rules and of
@@ -66,6 +67,8 @@ class VpnStart(unittest.TestCase):
         files["groups.minimum"] = self.render("vpn-server/groups.rules", output="groups_minimum", **kw)
         if kw.get("federation"):
             files["shares.rules"] = self.render("vpn-server/shares.rules", **kw)
+        if kw.get("unlock_public"):
+            files["public.ports"] = self.render("vpn-server/public.ports", **kw)
         return files
 
     def folder(self, **kw):
@@ -82,6 +85,9 @@ class VpnStart(unittest.TestCase):
             (d / "bin" / name).write_text('#!/bin/sh\nexec %s "$@"\n' % shutil.which(name))        # (no links: a test that puts its own here must not write through one)
             (d / "bin" / name).chmod(0o755)
         for name, text in TOOLS.items():
+            if name == "sleep" and kw.get("unlock_public"):
+                # Drive the public watch alone unless the test supplies its own clock.
+                text = text.replace('"$1" = 5', '"$1" = 2')
             for name in {name, name.replace("-nft", "")}:
                 (d / "bin" / name).write_text("#!/bin/sh\n" + text + "\n")
                 (d / "bin" / name).chmod(0o755)
@@ -1182,6 +1188,211 @@ exec %s "$@"
         (d / "bin/wg").write_text((d / "bin/wg").read_text().replace("#!/bin/sh\n", '#!/bin/sh\n[ -s pauses ] || exit 1\n'))
         state, _calls = self.start(d, refuse="hashlimit", pause="[ $1 -lt 8 ]")
         self.assertEqual((state, self.chain(d, "KIWI_RELAY")), ("open without=limits", ["-A KIWI_RELAY -s 198.51.100.7 -j ACCEPT"]), self.said)
+
+    # a public Tang server beside the machines' one, on the same machine (kiwi-server backlog 461: a laptop away from home)
+    PUBLIC = {"7700": CONTROL + ":7590"}
+    LIMIT = "-m hashlimit --hashlimit-upto 5/sec --hashlimit-burst 20 --hashlimit-mode srcip --hashlimit-name kiwi_public"
+
+    def from_outside(self, d, source, port):
+        """What the master says of a new connection from the Internet to a Tang server's port at home, below the gates' limits."""
+        limits = {"--hashlimit-mode": "srcip"}
+        for text in (self.LIMIT, "--hashlimit-upto 30/min --hashlimit-burst 30 --hashlimit-name kiwi_relay"):
+            words = text.replace("-m hashlimit ", "").split()
+            limits.update({k: v for k, v in zip(words[::2], words[1::2]) if k != "--hashlimit-mode"})
+        name = {"7590": "kiwi_public", "7500": "kiwi_relay"}[port]
+        limits.update({"--hashlimit-name": name, "--hashlimit-upto": "5/sec" if name == "kiwi_public" else "30/min",
+                       "--hashlimit-burst": "20" if name == "kiwi_public" else "30"})
+        return self.verdict(self.rules(d), "KIWI_FORWARD", self.packet(source, CONTROL, port, **dict(limits, **{"-i": "eth0", "-o": "wg0", "--ctstate": "NEW"})))
+
+    def test_a_public_tang_server_takes_everybody_and_the_machines_one_does_not(self):
+        for more in ({}, {"has_vpn_client": True}, {k: v for k, v in self.FULL.items() if k != "unlock_relay"}):
+            d = self.folder(**dict(more, unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC))
+            self.assertEqual(self.start(d)[0], "open", self.said)
+            for source in ("203.0.113.50", "198.51.100.7"):         # a hotel, and an address of the network's machines (wg's stand-in)
+                self.assertEqual(self.from_outside(d, source, "7590"), "ACCEPT", source)
+            self.assertEqual([self.from_outside(d, x, "7500") for x in ("203.0.113.50", "198.51.100.7")], ["DROP", "ACCEPT"])
+            nat = self.chain(d, "KIWI_PREROUTING", "nat") + self.chain(d, "KIWI_POSTROUTING", "nat")
+            self.assertIn("-A KIWI_PREROUTING -i eth0 -p tcp --dport 7700 -j DNAT --to-destination %s:7590" % CONTROL, nat)
+            self.assertIn("-A KIWI_POSTROUTING -o wg0 -d %s -p tcp --dport 7590 -j SNAT --to-source 10.8.0.1" % CONTROL, nat)
+            self.assertEqual(len([x for x in nat if "7500" in x]), 2)
+            marks = self.chain(d, "KIWI_PREROUTING", "mangle") or []
+            self.assertEqual("-A KIWI_PREROUTING -i eth0 -p tcp --dport 7700 -j CONNMARK --set-mark 65" in marks, "has_vpn_client" in more)
+            self.start(d, "closed")
+            self.assertEqual([self.from_outside(d, x, "7590") for x in ("203.0.113.50", "198.51.100.7")], ["DROP", "DROP"])
+
+    def test_a_public_tang_server_alone_needs_no_other_gate(self):
+        d = self.folder(unlock_public=self.PUBLIC, has_vpn_client=True)
+        state, calls = self.start(d, pause="[ $1 -lt 8 ]")
+        self.assertEqual((state, self.from_outside(d, "203.0.113.50", "7590")), ("open", "ACCEPT"), self.said)
+        self.assertIn("-A KIWI_PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark", self.chain(d, "KIWI_PREROUTING", "mangle"))
+        self.assertIsNone(self.chain(d, "KIWI_RELAY"))
+        self.assertNotIn("wg show wg0 endpoints", calls)
+        self.assertNotIn("KIWI_PUBLIC", self.files(unlock_relay={"7500": CONTROL + ":7500"})["start.sh"])
+
+    def test_a_slow_home_lookup_cannot_delay_public_closure(self):
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, relay_names=["home.example"], unlock_public=self.PUBLIC)
+        # Skip the first five home ticks. Remove the port two seconds before the next lookup.
+        (d / "bin/sleep").write_text("""#!/bin/sh
+exec 8>>run/kiwi-start.lock
+flock -w 20 8 || exit 1
+exec 8>&-
+if [ "$1" != 5 ]; then
+    [ ! -e finished ] && /bin/sleep "$1"
+    exit
+fi
+echo >> pauses
+case $(wc -l < pauses) in
+    6) cp kernel/filter.KIWI_PUBLIC before; date +%s%N > removed; : > public.ports; /bin/sleep 2 ;;
+    7) touch finished; exit 1 ;;
+esac
+""")
+        (d / "bin/getent").write_text("""#!/bin/sh
+[ -e removed ] || exit 2
+touch lookup
+/bin/sleep 4
+exit 2
+""")
+        restore = d / "bin/iptables-nft-restore"
+        restore.write_text(restore.read_text() + """
+if [ -e removed ] && [ ! -s kernel/filter.KIWI_PUBLIC ] && [ ! -e closed ]; then date +%s%N > closed; fi
+""")
+        self.assertEqual(self.start(d)[0], "open", self.said)
+        self.assertTrue((d / "lookup").exists())
+        self.assertIn("-j ACCEPT", (d / "before").read_text())
+        self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [])
+        elapsed = (int((d / "closed").read_text()) - int((d / "removed").read_text())) / 1e9
+        self.assertLessEqual(elapsed, 5)
+
+    def test_a_slow_name_keeps_nobody_at_home_out(self):
+        """A restart closed everything before it asked for the home's address: no machine there could unlock for as long as its DNS took."""
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, relay_names=["home.example"], unlock_public=self.PUBLIC)
+        (d / "bin/getent").write_text("""#!/bin/sh
+if [ -e again ] && [ ! -e seen ]; then touch seen; for c in FORWARD RELAY PUBLIC; do cp kernel/filter.KIWI_$c while.$c; done; fi
+exit 2
+""")
+        self.assertEqual(self.start(d, pause="exit 1")[0], "open", self.said)
+        before = {c: self.chain(d, "KIWI_" + c) for c in ("FORWARD", "RELAY", "PUBLIC")}
+        self.assertEqual(len(before["PUBLIC"]), 1)
+        (d / "again").write_text("")
+        self.assertEqual(self.start(d, pause="exit 1")[0], "open", self.said)
+        during = {c: (d / ("while." + c)).read_text().splitlines() for c in before}
+        self.assertEqual(during, dict(before, PUBLIC=[]))
+
+    def test_a_refused_rate_limit_is_tried_again(self):
+        """Refused once at the start, it was left out for good: the public ports stayed closed until somebody restarted the VPN server."""
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC)
+        # The watch's clock (5) counts. The public gate's own (2) runs beside it until the end.
+        (d / "bin/sleep").write_text("""#!/bin/sh
+[ ! -e finished ] || exit 1
+[ "$1" = 5 ] || exec /bin/sleep 0.05
+echo >> pauses
+case $(wc -l < pauses) in
+    7) cp firewall.state refused; cp kernel/filter.KIWI_PUBLIC shut; : > refuse ;;
+    13) /bin/sleep 1; touch finished; exit 1 ;;
+esac
+""")
+        state, _ = self.start(d, refuse="kiwi_public")
+        self.assertIn("public-limit", (d / "refused").read_text())
+        self.assertEqual((d / "shut").read_text(), "")            # (closed until the limit stands)
+        self.assertEqual(state, "open", self.said)
+        self.assertEqual(len(self.chain(d, "KIWI_PUBLIC")), 1)
+        self.assertIn("kiwi_public", self.chain(d, "KIWI_PUBLIC")[0])
+        self.assertEqual(self.said.count("takes the rate limit"), 1, self.said)
+
+    def test_an_empty_list_proves_no_rate_limit(self):
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC)
+        (d / "public.ports").write_text("")
+        (d / "bin/sleep").write_text("""#!/bin/sh
+[ ! -e finished ] || exit 1
+[ "$1" = 5 ] || exec /bin/sleep 0.05
+echo >> pauses
+case $(wc -l < pauses) in 7) : > refuse ;; 13) /bin/sleep 1; touch finished; exit 1 ;; esac
+""")
+        state, _ = self.start(d, refuse="kiwi_public")
+        self.assertIn("public-limit", state)
+        self.assertNotIn("takes the rate limit", self.said)
+
+    def test_a_port_that_changes_while_the_gate_waits_closes_all_the_same(self):
+        """The gate took the file's sum, waited for the lock and loaded the file of then. The port that was open only then stayed open."""
+        d = self.folder(unlock_public=self.PUBLIC)
+        lock = d / "bin/flock"
+        lock.write_text(lock.read_text().replace("#!/bin/sh\n", "#!/bin/sh\nif [ -e race ]; then rm race; echo 7700 > public.ports; fi\n"))
+        state, _ = self.start(d, pause="""case $1 in
+            1) : > public.ports; touch race ;;
+            2) cp kernel/filter.KIWI_PUBLIC meanwhile; : > public.ports ;;
+            4) exit 1 ;;
+        esac""")
+        self.assertEqual(state, "open", self.said)
+        self.assertIn("-j ACCEPT", (d / "meanwhile").read_text())
+        self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [])
+
+    def test_a_public_port_closes_when_it_leaves_its_file(self):
+        """kiwi-server takes it out when somebody switches it off, before any apply. The machines' gate is not touched by it."""
+        two = dict(self.PUBLIC, **{"7701": NODE + ":7590"})
+        rule = "-A KIWI_PUBLIC -d %s -p tcp --dport 7590 " + self.LIMIT + " -j ACCEPT"
+        for text, left in (("", []), ("7701\n", [rule % NODE]), ("7701", [rule % NODE]), ("7700 7701\n7701 x\n77 00\n7500\n*\n\n", []), (None, []),
+                           ("7701\n7700\n", [rule % NODE, rule % CONTROL])):
+            d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=two)
+            (d / "next").write_text(text or "")
+            replace = "rm public.ports" if text is None else "cp next public.ports"
+            state, _calls = self.start(d, pause="""case $1 in
+                1) cp kernel/filter.KIWI_PUBLIC before; %s ;;
+                2) cp kernel/filter.KIWI_PUBLIC live; echo 7700 > public.ports ;;
+                3) exit 1 ;;
+            esac""" % replace)
+            self.assertEqual(state, "open", self.said)
+            self.assertEqual((d / "before").read_text().splitlines(), [rule % CONTROL, rule % NODE])
+            self.assertEqual((d / "live").read_text().splitlines(), left, text)
+            self.assertEqual(self.from_outside(d, "198.51.100.7", "7500"), "ACCEPT")
+            # Start with a different chain and stop the watch before its first poll.
+            self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [rule % CONTROL])
+            if text is None:
+                (d / "public.ports").unlink()
+            else:
+                (d / "public.ports").write_text(text)
+            self.assertEqual(self.start(d, pause="exit 1")[0], "open", self.said)
+            self.assertEqual(self.chain(d, "KIWI_PUBLIC"), left, text)
+            self.assertEqual(self.from_outside(d, "198.51.100.7", "7500"), "ACCEPT")
+
+    def test_a_public_gate_that_does_not_load_is_closed_until_it_does(self):
+        d = self.folder(unlock_public=dict(self.PUBLIC, **{"7701": NODE + ":7590"}))
+        state, _ = self.start(d, pause="""case $1 in
+            1) echo 'KIWI_PUBLIC .*%s' > refuse; echo 7701 > public.ports ;;
+            3) cp kernel/filter.KIWI_PUBLIC shut; cp firewall.state refused; : > refuse ;;
+            5) exit 1 ;;
+        esac""" % NODE)
+        self.assertEqual((d / "shut").read_text(), "")
+        self.assertIn("public=rules-refused", (d / "refused").read_text())
+        self.assertEqual(state, "open")
+        self.assertEqual(self.said.count("did not load. It stays closed"), 1, self.said)
+        self.assertEqual(len(self.chain(d, "KIWI_PUBLIC")), 1)
+
+    def test_the_public_gate_and_the_machines_one_fail_apart(self):
+        both = dict(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC, has_vpn_client=True)
+        for refuse, state, gone, stays in (("dport 7700 -j DNAT", "open without=public", "7700", "7500"), ("dport 7500 -j DNAT", "open without=relay", "7500", "7700")):
+            d = self.folder(**both)
+            self.assertEqual(self.start(d, refuse=refuse)[0], state, self.said)
+            nat = "\n".join(self.chain(d, "KIWI_PREROUTING", "nat"))
+            self.assertNotIn("--dport %s " % gone, nat)
+            self.assertIn("--dport %s " % stays, nat)
+            self.assertIn("-A KIWI_PREROUTING -i wg0 -m connmark --mark 65 -j CONNMARK --restore-mark", self.chain(d, "KIWI_PREROUTING", "mangle"))
+            self.assertEqual(self.from_outside(d, "198.51.100.7", {"7700": "7590", "7500": "7500"}[gone]), "DROP")
+            self.assertEqual(self.from_outside(d, "198.51.100.7", {"7700": "7590", "7500": "7500"}[stays]), "ACCEPT")
+        for refuse in ("hashlimit", "kiwi_public"):
+            d = self.folder(**both)
+            state, _ = self.start(d, refuse=refuse, pause="[ $1 -lt 8 ]")
+            self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [])
+            self.assertEqual(self.from_outside(d, "203.0.113.50", "7590"), "DROP")
+            self.assertEqual(self.from_outside(d, "198.51.100.7", "7500"), "ACCEPT")
+            self.assertEqual(self.from_outside(d, "203.0.113.50", "7500"), "DROP")
+            self.assertEqual("kiwi_relay" in self.chain(d, "KIWI_RELAY")[0], refuse != "hashlimit")
+            self.assertEqual(set(state.removeprefix("open without=").split(",")),
+                             {"public", "public-limit"} | ({"limits"} if refuse == "hashlimit" else set()))
+            self.assertIn("public-limit", (d / "firewall.state").read_text())
+            self.assertIn("public Tang ports stay closed", self.said)
+        # one without connection marks: the answers would leave through the exit
+        d = self.folder(**both)
+        self.assertEqual(sorted(self.start(d, refuse="CONNMARK|connmark")[0].split("without=")[1].split(",")), ["public", "relay"], self.said)
 
     def test_what_a_start_that_was_cut_off_tried_is_gone(self):
         d = self.folder()
