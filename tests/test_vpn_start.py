@@ -1281,13 +1281,19 @@ exit 2
     def test_a_refused_rate_limit_is_tried_again(self):
         """Refused once at the start, it was left out for good: the public ports stayed closed until somebody restarted the VPN server."""
         d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC)
-        state, _ = self.start(d, refuse="kiwi_public", pause="""
-            [ "$(cat kernel/filter.KIWI_PUBLIC)" = "" ] || touch opened
-            [ -e opened ] && [ ! -e freed ] && touch early
-            case $1 in 20) cp firewall.state refused; : > refuse; touch freed ;; esac
-            [ $1 -lt 60 ]""")
+        # The watch's clock (5) counts. The public gate's own (2) runs beside it until the end.
+        (d / "bin/sleep").write_text("""#!/bin/sh
+[ ! -e finished ] || exit 1
+[ "$1" = 5 ] || exec /bin/sleep 0.05
+echo >> pauses
+case $(wc -l < pauses) in
+    7) cp firewall.state refused; cp kernel/filter.KIWI_PUBLIC shut; : > refuse ;;
+    13) /bin/sleep 1; touch finished; exit 1 ;;
+esac
+""")
+        state, _ = self.start(d, refuse="kiwi_public")
         self.assertIn("public-limit", (d / "refused").read_text())
-        self.assertFalse((d / "early").exists())                 # (closed until the limit stands)
+        self.assertEqual((d / "shut").read_text(), "")            # (closed until the limit stands)
         self.assertEqual(state, "open", self.said)
         self.assertEqual(len(self.chain(d, "KIWI_PUBLIC")), 1)
         self.assertIn("kiwi_public", self.chain(d, "KIWI_PUBLIC")[0])
