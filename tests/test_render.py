@@ -3590,7 +3590,7 @@ nc_scan cloud
 
     def test_a_master_publishes_the_port_of_a_public_tang_server(self):
         out = self.relay_master("relayp", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"})
-        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7701\n")
+        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
         shut = self.relay_master("relays", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"}, unlock_public_closed=["7700"])
         self.assertEqual(read(shut, "km-vpn-server/public.ports").strip(), "")                   # closed, and nothing else changes: no restart
         for bundle in (out, shut):
