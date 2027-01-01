@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.259.0 — The masters' link after a key switch
 
 - **Accounts 1.10.9, accounts-public 1.0.8** confirm *enable* and *disable* only when Kanidm answers after the change, with the same account. Before, an
   *enable* was confirmed without an answer.
