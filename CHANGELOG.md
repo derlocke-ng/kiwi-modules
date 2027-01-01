@@ -6,9 +6,15 @@
   folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds, on Debian too, where AppArmor lets no process in the container end another. A key that
   a person opened goes 20 seconds after it was first asked for. Off by default.
 - **VPN server 1.23.0 forwards public Tang ports through `unlock_public`.**
-  If the firewall refuses the per-address rate limit, public ports stay closed and the status lists `public-limit`.
+  If the firewall refuses the per-address rate limit, public ports stay closed, the status lists `public-limit`, and the limit is tried again every 30 seconds.
   The master checks `public.ports` separately from home DNS and closes a removed port within five seconds.
   Use `unlock_public_closed` to keep a port out of that file.
+- **A Tang forward (`unlock_relay`) takes valid IPv4 addresses only.** With 10.8.0.256 the firewall refused its rules and the VPN server closed.
+
+## 0.256.0 — Devices can join with a passkey
+
+- **Accounts 1.10.7** tells kiwi-server when the ways an account can log in with have changed (as a checksum), so a device can join with a passkey, or
+  a password with a second factor, while *Require 2FA* is off. It writes down every reset link. Where it cannot, it makes none.
 
 ## 0.255.1 — Unlock disk works with a switched-off Tang server
 
