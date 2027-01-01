@@ -8385,7 +8385,7 @@ esac
         with open(fake, "w") as f:
             f.write('#!/bin/sh\nB=' + base + '\nk=$(echo "$*" | sed -n "s/.* kanidm //p")\n[ -n "$k" ] && echo "$k" >> $B/log\n'
                     'case "$k" in\n'
-                    '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
+                    '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/noid ] || echo "uuid: 0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
                     '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
                     '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
                     '  "person create staff-group "*|*"--mail taken@corp.example"|"person validity expire-at hugo "*) exit 1 ;;\n'
@@ -8433,12 +8433,17 @@ esac
         r, cmds = run("create", "dora")                                       # the page's: with its link
         self.assertEqual(json.loads(r.stdout)["link"], "https://id.sh3.home/ui/reset?token=abc-1")
         self.assertTrue([c for c in cmds if c.startswith("person credential create-reset-token dora")])
+        anna = {"name": "anna", "id": "0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"}
         r, cmds = run("disable", "anna")
-        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, {"name": "anna", "active": False}), r.stderr)
+        self.assertEqual((r.returncode, json.loads(r.stdout)), (0, dict(anna, active=False)), r.stderr)
         self.assertIn("person validity expire-at anna 1970-01-01T00:00:00+00:00", cmds)
         r, cmds = run("enable", "anna")
-        self.assertEqual(json.loads(r.stdout), {"name": "anna", "active": True})
+        self.assertEqual(json.loads(r.stdout), dict(anna, active=True))
         self.assertIn("person validity expire-at anna clear", cmds)
+        open(os.path.join(base, "noid"), "w").close()                         # (the change goes by the id: none is made without it)
+        r, cmds = run("disable", "anna")
+        self.assertEqual((r.returncode, [c for c in cmds if "expire-at" in c]), (4, []), r.stderr)
+        os.remove(os.path.join(base, "noid"))
         r, _cmds = run("disable", "nobody")
         self.assertEqual((r.returncode, r.stderr.strip()), (3, "accounts: no account nobody"))
         r, cmds = run("update", "anna", "Anna Berg", "anna.berg@corp.example")

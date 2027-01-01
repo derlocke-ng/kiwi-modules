@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Accounts 1.10.8** answers *enable*, *disable* and *delete* with the account's id too, and changes nothing when Kanidm does not say it. So
+  kiwi-server tells two accounts apart that had the same name one after the other.
+- **A Tang forward (`unlock_relay`) to a port above 65535 is refused** before anything is applied. The firewall took no rule for it, and the VPN
+  server stayed closed.
+
 ## 0.257.0 — Tang servers for laptops away from home
 
 - **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
