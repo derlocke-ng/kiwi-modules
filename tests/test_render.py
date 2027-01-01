@@ -3554,8 +3554,8 @@ nc_scan cloud
 
     def test_without_the_switch_an_older_renderer_takes_these_modules(self):
         """KIWI_MODULES_HOME: the checks of the public ports name filters that only this release has."""
-        env = modmod._jinja()
-        with mock.patch.dict(env.filters), mock.patch.object(modmod, "_COMPILED", {}), mock.patch.object(modmod, "_EXPRESSIONS", {}):
+        env = modules._jinja()
+        with mock.patch.dict(env.filters), mock.patch.object(modules, "_COMPILED", {}), mock.patch.object(modules, "_EXPRESSIONS", {}):
             for name in ("port_number", "tang_destination"):
                 del env.filters[name]
             self.tang_node("tango", tang={"rings": {"infra": "7500"}})
