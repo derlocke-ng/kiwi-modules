@@ -3542,7 +3542,7 @@ nc_scan cloud
         node = lambda **tang: dict(SH3, node=dict({k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")},      # noqa: E731
                                                   modules=["vpn-client", "reverse-proxy", "tang"], tang=tang))
         self.assertIn("only Tang servers of this machine", said("tangx1", node(rings={"infra": "7500"}, public={"other": "7590"})))
-        self.assertIn("Rename that Tang server", said("tangx2", node(rings={"infra": "7500", "infra-public": "7501"}, public={"infra": "7590"})))
+        self.assertIn("Rename that Tang server and bind its disks again: with a new name it has new keys", said("tangx2", node(rings={"infra": "7500", "infra-public": "7501"}, public={"infra": "7590"})))
         self.assertIn("7500", said("tangx3", node(rings={"infra": "7500"}, public={"infra": "7500"})))
         gate = json.loads(json.dumps(MACHINES["hub1"]))
         gate["master"].update(modules=gate["master"]["modules"] + ["tang"], tang={"rings": {"away": "7501"}, "public": {"away": "7590"}})
@@ -3557,10 +3557,15 @@ nc_scan cloud
 
     def test_a_public_port_is_the_number_that_was_checked(self):
         """07590 is an octal number for iptables, which refuses it: the whole VPN server stayed closed."""
-        out = self.relay_master("relayz", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"07700": "10.8.0.25:07590"}, unlock_public_closed=["007701"])
+        out = self.relay_master("relayz", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"07700": "10.8.0.25:07590", "007701": "10.8.0.26:7590"},
+                                unlock_public_closed=["007700"])
         for f in ("km-vpn-server/start.sh", "docker-compose.yml", "stack.sh", "km-vpn-server/public.ports"):
             self.assertNotRegex(read(out, f), r"(?<![0-9])0+7[57][0-9]{2}(?![0-9])", f)
-        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
+        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7701\n")
+        # The names of Tang servers are no numbers: 01 and 1 are two
+        out = self.tang_node("tangn", tang={"rings": {"01": "7500", "1": "7501"}, "public": {"01": "07590"}})
+        services = yaml.safe_load(read(out, "docker-compose.yml"))["services"]
+        self.assertEqual((services["kn-tang-01-public"]["ports"], "kn-tang-1-public" in services), (["7590:7500"], False))
         out = self.tang_node("tangz", tang={"rings": {"infra": "7500"}, "public": {"infra": "07590"}})
         self.assertEqual(yaml.safe_load(read(out, "docker-compose.yml"))["services"]["kn-tang-infra-public"]["ports"], ["7590:7500"])
         self.assertIn("--dports 7500,7590 ", read(out, "kn-vpn-client/post-rules.txt"))
@@ -3585,7 +3590,7 @@ nc_scan cloud
 
     def test_a_master_publishes_the_port_of_a_public_tang_server(self):
         out = self.relay_master("relayp", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"})
-        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7700\n")
+        self.assertEqual(read(out, "km-vpn-server/public.ports"), "7701\n")
         shut = self.relay_master("relays", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"}, unlock_public_closed=["7700"])
         self.assertEqual(read(shut, "km-vpn-server/public.ports").strip(), "")                   # closed, and nothing else changes: no restart
         for bundle in (out, shut):
