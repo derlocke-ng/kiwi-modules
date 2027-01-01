@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Accounts 1.10.9, accounts-public 1.0.8** confirm *enable* and *disable* only when Kanidm answers after the change, with the same account. Before, an
+  *enable* was confirmed without an answer.
+- **VPN server 1.23.1**: after a switch of a master's key the link between two masters no longer stays away for up to two minutes when both keys
+  shook hands in the same second.
+
 ## 0.258.0 — Accounts answer with the account's id
 
 - **Accounts 1.10.8** answers *enable*, *disable* and *delete* with the account's id too, and changes nothing when Kanidm does not say it. So

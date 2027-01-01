@@ -361,7 +361,9 @@ case "${1:-}" in
         [ -n "$id" ] || { echo "Kiwi could not check the account ID. The account did not change." >&2; exit 4; }
         if [ "$1" = disable ]; then at=1970-01-01T00:00:00+00:00; else at=clear; fi
         k person validity expire-at "$2" "$at" >/dev/null 2>&1 || { echo "accounts: Kanidm did not take $2's expiry" >&2; exit 4; }
-        k person get "$2" 2>/dev/null | grep -q '^ *account_expire:' && on=false || on=true
+        # (no answer, or another account with the name by now, confirms nothing)
+        is_person "$2" && [ "$(person_id)" = "$id" ] || { echo "accounts: Kanidm did not say whether $2 took its expiry" >&2; exit 4; }
+        grep -q '^ *account_expire:' "$work/person" && on=false || on=true
         printf '{"name": "%s", "id": "%s", "active": %s}\n' "$2" "$id" "$on" ;;
 {% if internal %}
     factors)    # [sums] the policy in force, and who has a second factor. `credential status` knows only the password with its codes or

@@ -8385,9 +8385,9 @@ esac
         with open(fake, "w") as f:
             f.write('#!/bin/sh\nB=' + base + '\nk=$(echo "$*" | sed -n "s/.* kanidm //p")\n[ -n "$k" ] && echo "$k" >> $B/log\n'
                     'case "$k" in\n'
-                    '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/noid ] || echo "uuid: 0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
-                    '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
-                    '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
+                    '  "person get anna") [ ! -f $B/away ] || exit 1; echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/noid ] || echo "uuid: 0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
+                    '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired; [ ! -f $B/cut ] || touch $B/away ;;\n'
+                    '  "person validity expire-at anna clear") rm -f $B/expired; [ ! -f $B/cut ] || touch $B/away ;;\n'
                     '  "person create staff-group "*|*"--mail taken@corp.example"|"person validity expire-at hugo "*) exit 1 ;;\n'
                     '  "person credential create-reset-token dora "*) echo "https://x/ui/reset?token=abc-1" ;;\n'
                     '  "group list -o json") echo \'[{"name": ["staff"], "member": ["anna@id.sh3.home"]}]\' ;;\n'
@@ -8444,6 +8444,11 @@ esac
         r, cmds = run("disable", "anna")
         self.assertEqual((r.returncode, [c for c in cmds if "expire-at" in c]), (4, []), r.stderr)
         os.remove(os.path.join(base, "noid"))
+        for op in ("disable", "enable"):                                      # (Kanidm gone before it was asked again: nothing is confirmed)
+            open(os.path.join(base, "cut"), "w").close()
+            r, cmds = run(op, "anna")
+            self.assertEqual((r.returncode, r.stdout, len([c for c in cmds if "expire-at" in c])), (4, "", 1), op)
+            os.remove(os.path.join(base, "cut")); os.remove(os.path.join(base, "away"))
         r, _cmds = run("disable", "nobody")
         self.assertEqual((r.returncode, r.stderr.strip()), (3, "accounts: no account nobody"))
         r, cmds = run("update", "anna", "Anna Berg", "anna.berg@corp.example")
@@ -10448,6 +10453,22 @@ class TestAccess(unittest.TestCase):
         # the second key while the other one's is rotated; and no half of it
         m["master"]["vpn-server"]["other_master"]["next_key"] = "D" * 42 + "A="
         self.assertIn("\nnext %s\n" % ("D" * 42 + "A="), read(self.render("gate-rotated", m), "km-vpn-server/masters.conf"))
+
+    def test_the_link_goes_to_the_next_key_when_both_shook_hands_in_one_second(self):
+        """WireGuard gives a handshake in whole seconds. The other master got its new key in the second its session under the old one was
+        renewed: the old key kept the link, with nobody behind it, until the next handshake (the lab, 1 Jan 2027)."""
+        m = json.loads(json.dumps(MACHINES["gate"]))
+        m["master"]["vpn-server"].update(other_master=dict(self.OTHER), other_master_psk="C" * 42 + "A=")
+        holds = function(read(self.render("gate-tie", m), "km-vpn-server/masters.sh"), "holds")
+        for shook, nxt, want in (("old 50\nnew 50", "new", "new"), ("new 50\nold 50", "new", "new"), ("old 50\nnew 49", "new", "old"),
+                                 ("old 49\nnew 50", "new", "new"), ("new 0\nold 0", "new", "old"), ("old 50", "", "old"), ("old 0", "", "old")):
+            r = subprocess.run(["bash", "-c", """
+declare -A ours=()
+link=wg-masters holder='' other=10.8.0.2 key=old next=$2
+wg() { if [ "$1" = show ]; then printf '%s\n' "$shook"; else echo "$*"; fi; }
+shook=$1
+""" + holds + "\nholds\n", "_", shook, nxt], capture_output=True, text=True)
+            self.assertIn("set wg-masters peer %s allowed-ips 10.8.0.2/32\n" % want, r.stdout, (shook, r.stderr))
         del m["master"]["vpn-server"]["other_master"]["endpoint"]
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
