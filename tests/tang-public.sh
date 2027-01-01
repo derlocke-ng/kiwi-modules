@@ -8,9 +8,10 @@ set -u
 here=$(cd "$(dirname "$0")/.." && pwd); server=$(cd "$1" && pwd) || exit 2
 w=$(mktemp -d); mkdir "$w/c"; client=localhost/kiwi-tang-client; bad=0
 image=$(sed -n 's/^ *default: \(ghcr.io.*tang:.*\)/\1/p' "$here/modules/tang/module.yaml")
-# (the client last: it has the network of the other two, and is not removed before them)
-end() { podman rm -f -t 1 ktp-home ktp-public >/dev/null 2>&1; podman rm -f -t 1 ktp-client >/dev/null 2>&1; podman volume rm ktp-home ktp-public >/dev/null 2>&1; [ "${1:-}" != all ] || rm -rf "$w"; }
-trap 'end all' EXIT; end
+# Each run has names of its own and takes away those only. (The client last: it has the network of the other two, and is not removed before them)
+k=ktp-${w##*.}
+end() { podman rm -f -t 1 "$k-home" "$k-public" >/dev/null 2>&1; podman rm -f -t 1 "$k-client" >/dev/null 2>&1; podman volume rm "$k-home" "$k-public" >/dev/null 2>&1; rm -rf "$w"; }
+trap end EXIT
 is() {
     if [ "$1" = "$2" ]; then echo "ok    $3"
     else echo "FAIL  $3 The check returned '$1' but expected '$2'."; bad=1; fi
@@ -37,13 +38,13 @@ P
 mapfile -t args < "$w/args" || exit 1
 python3 -B -c "import sys; sys.path.insert(0, '$server/lib'); from kiwiserver import tangkeys; open('$w/keys.sh', 'w').write(tangkeys.SCRIPT)" || exit 2
 # both listen on 7500 in namespaces of their own; the client reaches them as home and public on a pod's network without a way out
-podman run -d --name ktp-client --network none --security-opt label=disable --pids-limit 4096 -v "$w/c:/w" -w /w $client sleep 600 >/dev/null || exit 2
-public() { podman run -d --name ktp-public --network container:ktp-client --security-opt label=disable -v ktp-public:/db \
+podman run -d --name "$k-client" --network none --security-opt label=disable --pids-limit 4096 -v "$w/c:/w" -w /w $client sleep 600 >/dev/null || exit 2
+public() { podman run -d --name "$k-public" --network "container:$k-client" --security-opt label=disable -v "$k-public:/db" \
     -v "$w/out/kiwi/tang/public.sh:/public.sh:ro" "${args[@]}" >/dev/null || exit 1; }
 public
-podman run -d --name ktp-home --network container:ktp-client --security-opt label=disable -e TANG_PORT=7501 -v ktp-home:/db "$image" >/dev/null; sleep 3
-t() { local n=$1; shift; podman exec -i "ktp-$n" sh -s -- "$@" < "$w/keys.sh"; }
-c() { podman exec -i ktp-client bash -c "$@"; }
+podman run -d --name "$k-home" --network "container:$k-client" --security-opt label=disable -e TANG_PORT=7501 -v "$k-home:/db" "$image" >/dev/null; sleep 3
+t() { local n=$1; shift; podman exec -i "$k-$n" sh -s -- "$@" < "$w/keys.sh"; }
+c() { podman exec -i "$k-client" bash -c "$@"; }
 opens() {
     # Clevis returns 1 for both a missing key and local errors. Record the HTTP result of its own request.
     c '
@@ -84,10 +85,10 @@ t public close quince; is "$(opens quince 2)" shut "The public service refuses t
 t public may 1 1 quince; is "$(opens quince 2)" opens "Automatic unlocking works away from home."
 t public open 5 quince >/dev/null; is "$(opens quince 2)" opens "Manual approval still works in automatic mode."
 sleep 22; is "$(opens quince 2)" opens "Automatic unlocking still works after 20 seconds."
-podman rm -f -t 1 ktp-public >/dev/null; public; sleep 2; is "$(opens quince 2)" shut "The restarted service refuses the laptop before it gets the machine list."
+podman rm -f -t 1 "$k-public" >/dev/null; public; sleep 2; is "$(opens quince 2)" shut "The restarted service refuses the laptop before it gets the machine list."
 t public may 1 1 quince; is "$(opens quince 2)" opens "The laptop unlocks once the list arrives."
-t public whose "$(podman exec ktp-public cat /db/machines/quince.thp)" | grep -qx quince,; is $? 0 "The service identifies the laptop that asked."
-is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "The log contains only recovery requests."
+t public whose "$(podman exec "$k-public" cat /db/machines/quince.thp)" | grep -qx quince,; is $? 0 "The service identifies the laptop that asked."
+is "$(podman logs "$k-public" 2>&1 | grep -vc 'POST /rec/')" 0 "The log contains only recovery requests."
 echo "== a stranger who holds connections"
 # Time the image's own BusyBox shell with the client end still open.
 c 'exec 3<>/dev/tcp/127.0.0.1/7500 || exit 1
@@ -103,8 +104,8 @@ idle() {
        done
        sleep "$2"' _ "$1" "$2"
 }
-busy() { podman exec ktp-public sh -c 'ps -o args | grep -c "^/usr/libexec/tangd"'; }
-listener() { podman exec ktp-public sh -c 'ps -o pid,args | awk "\$2 == \"nc\" {print \$1}"'; }
+busy() { podman exec "$k-public" sh -c 'ps -o args | grep -c "^/usr/libexec/tangd"'; }
+listener() { podman exec "$k-public" sh -c 'ps -o pid,args | awk "\$2 == \"nc\" {print \$1}"'; }
 active() {
     local count
     count=$(busy) && [[ $count =~ ^[0-9]+$ ]] && (( count >= $1 )) && kill -0 "$load" 2>/dev/null
@@ -137,11 +138,11 @@ first=$(listener)
 under_load 45 12 40 1
 under_load 500 12 100 8
 is "$(listener)" "$first" "The same listener survived both loads."
-is "$(podman logs ktp-public 2>&1 | grep -vc 'POST /rec/')" 0 "Idle connections add no log entries."
+is "$(podman logs "$k-public" 2>&1 | grep -vc 'POST /rec/')" 0 "Idle connections add no log entries."
 echo "== the laptop is reported stolen"
 t public gone quince; is "$(opens quince 2)" shut "The public service refuses the removed laptop."
-is "$(podman exec ktp-public sh -c 'ls /db/machines | grep -c quince')" 0 "The service keeps no files for the removed laptop."
+is "$(podman exec "$k-public" sh -c 'ls /db/machines | grep -c quince')" 0 "The service keeps no files for the removed laptop."
 is "$(opens lime)" opens "The server still unlocks at home."
-from=$(date +%s); podman stop -t 10 ktp-public >/dev/null; is $(($(date +%s) - from < 5)) 1 "The public service stops within five seconds."
+from=$(date +%s); podman stop -t 10 "$k-public" >/dev/null; is $(($(date +%s) - from < 5)) 1 "The public service stops within five seconds."
 [ $bad = 0 ] && echo PASSED || echo FAILED
 exit $bad

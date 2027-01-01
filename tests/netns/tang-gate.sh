@@ -74,7 +74,7 @@ echo 7700 > "$C/public.ports"; sleep 4; t s yes "back in the file" 7700
 arrivals() {
     in_m iptables-nft -t nat -nvxL KIWI_PREROUTING | awk '$3 == "DNAT" && /dpt:7700 / {print $1}'
 }
-before=$(arrivals)
+before=$(arrivals) began=$(date +%s)
 at s timeout 10 python3 - <<'PY' &
 import errno, socket, time
 
@@ -93,10 +93,11 @@ if ! [[ $before =~ ^[0-9]+$ && $after =~ ^[0-9]+$ ]] || (( after - before < 400 
     echo "FAIL  The master saw fewer than 400 public connection attempts."
     bad=1
 fi
-loaded() {
-    local connections
-    connections=$(at t ss -Htn state established 'sport = :7590') &&
-        [ "$(grep -c . <<< "$connections")" -ge 10 ] && kill -0 "$load" 2>/dev/null
+loaded() {      # (its limit lets 20 through at once and 5 a second after that: never more, and no fewer than half of the first ones)
+    local connections n
+    connections=$(at t ss -Htn state established 'sport = :7590') && n=$(grep -c . <<< "$connections") || return 1
+    [ "$n" -le $((20 + 5 * ($(date +%s) - began + 1))) ] || { echo "FAIL  $n public connections stand $(($(date +%s) - began)) s after the first: its limit lets too many through."; bad=1; }
+    [ "$n" -ge 10 ] && kill -0 "$load" 2>/dev/null
 }
 loaded || { echo "FAIL  The public load did not reach the Tang host."; bad=1; }
 t x yes "The enrolled machine reaches its home ring under load."
