@@ -962,9 +962,16 @@ esac
 
     def test_ring_ports(self):
         warnings, _ = self.warnings({"tang": dict(rings={"a": "443", "b": "70000"}),
-                                     "vpn-server": dict(unlock_relay={"0": "10.8.0.2:70001"}, local_rings={"c": "70002"})}, True)
-        for word in ("tang.rings", "70000", "unlock_relay", "70001", "local_rings", "70002", "443/tcp", "reverse-proxy"):
+                                     "vpn-server": dict(local_rings={"c": "70002"})}, True)
+        for word in ("tang.rings", "70000", "local_rings", "70002", "443/tcp", "reverse-proxy"):
             self.assertIn(word, warnings)
+
+    def test_a_forward_to_no_port_is_refused(self):
+        """The firewall takes no rule for it, and the whole VPN server stayed closed."""
+        for relay in ({"0": "10.8.0.2:7500"}, {"70001": "10.8.0.2:7500"}, {"7500": "10.8.0.2:70001"}, {"7500": "10.8.0.2:0"}):
+            with self.subTest(relay=relay), self.assertRaisesRegex(KiwiError, "unlock_relay.*1 to 65535"):
+                self.warnings({"vpn-server": dict(unlock_relay=relay)}, True)
+        self.warnings({"vpn-server": dict(unlock_relay={"7500": "10.8.0.2:65535"})}, True)
 
     def test_public_tang_ports_are_checked_before_rendering(self):
         for port in ("0", "65536", "70005"):
