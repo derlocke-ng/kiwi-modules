@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.257.0 — Tang servers for laptops away from home
 
 - **Tang 1.1.0: a Tang server at home can be publicly available (`public`), for laptops away from home.** A second container answers them, with a
   folder of its own: only the keys of the laptops chosen for it, never a machine's. It ends each connection after 5 seconds, on Debian too, where AppArmor lets no process in the container end another. A key that
