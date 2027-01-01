@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.258.0 — Accounts answer with the account's id
 
 - **Accounts 1.10.8** answers *enable*, *disable* and *delete* with the account's id too, and changes nothing when Kanidm does not say it. So
   kiwi-server tells two accounts apart that had the same name one after the other.
