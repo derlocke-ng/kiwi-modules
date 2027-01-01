@@ -3528,6 +3528,7 @@ nc_scan cloud
         self.assertEqual([d for d, _, files in os.walk(out) if name in files], [os.path.join(out, "quadlets")])
         unit = read(out, "quadlets/" + name).splitlines()
         self.assertIn("PodmanArgs=--pids-limit=700", unit)
+        self.assertIn("ExecStartPre=/usr/bin/mkdir -p /home/user/docker/kn-tang/infra-public", unit)       # (a restore of an older backup takes it away)
         self.assertIn("PodmanArgs=--entrypoint=/bin/sh", unit)
         self.assertIn("Exec=/public.sh", unit)
 
@@ -3546,10 +3547,19 @@ nc_scan cloud
         self.assertIn("a master, which holds no Tang keys", said("tangx4", gate))
         # a master's forward: never the machines' Tang server, and never one public port for both
         for i, (public, words) in enumerate((({"7700": "10.8.0.25:7500"}, "never public"), ({"7600": "10.8.0.25:7590"}, "Use another public port"),
-                                             ({"7700": "lychee:7590"}, "is not a valid value"))):
+                                             ({"7700": "lychee:7590"}, "is not a valid value"), ({"7700": "10.8.0.256:7590"}, "is not a valid value"))):
             gate = json.loads(json.dumps(MACHINES["gate"]))
             gate["master"]["vpn-server"].update(unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public=public)
             self.assertIn(words, said("tangy%d" % i, gate))
+
+    def test_without_the_switch_an_older_renderer_takes_these_modules(self):
+        """KIWI_MODULES_HOME: the checks of the public ports name filters that only this release has."""
+        env = modmod._jinja()
+        with mock.patch.dict(env.filters), mock.patch.object(modmod, "_COMPILED", {}), mock.patch.object(modmod, "_EXPRESSIONS", {}):
+            for name in ("port_number", "tang_destination"):
+                del env.filters[name]
+            self.tang_node("tango", tang={"rings": {"infra": "7500"}})
+            self.relay_master("relayo", unlock_relay={"7600": "10.8.0.25:7500"})
 
     def test_a_master_publishes_the_port_of_a_public_tang_server(self):
         out = self.relay_master("relayp", unlock_relay={"7600": "10.8.0.25:7500"}, unlock_public={"7700": "10.8.0.25:7590"})
@@ -3724,10 +3734,11 @@ nc_scan cloud
 
     def test_a_relay_needs_a_mesh_address_and_port(self):
         data = json.loads(json.dumps(MACHINES["gate"]))
-        data["master"]["vpn-server"]["unlock_relay"] = {"7500": "papaya:7500"}
-        with contextlib.redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(cli.main(["render", self.write("relay3", data), "-o", os.path.join(self.tmp, "relay3.bundle")]), 1)
-        self.assertIn("is not a valid value", err.getvalue())
+        for i, to in enumerate(("papaya:7500", "10.8.0.256:7500", "10.8.0:7500")):       # (the firewall takes none, and the whole VPN stayed closed)
+            data["master"]["vpn-server"]["unlock_relay"] = {"7500": to}
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(cli.main(["render", self.write("relay3%d" % i, data), "-o", os.path.join(self.tmp, "relay3.bundle")]), 1)
+            self.assertIn("is not a valid value", err.getvalue(), to)
 
     def test_the_infra_ring_is_the_default(self):
         self.assertIn("kn-tang-infra:", read(self.tang_node("tang2"), "docker-compose.yml"))

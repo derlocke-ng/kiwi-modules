@@ -1247,7 +1247,7 @@ case $(wc -l < pauses) in
 esac
 """)
         (d / "bin/getent").write_text("""#!/bin/sh
-if [ ! -e removed ]; then cp kernel/filter.KIWI_FORWARD initial; exit 2; fi
+[ -e removed ] || exit 2
 touch lookup
 /bin/sleep 4
 exit 2
@@ -1257,12 +1257,41 @@ exit 2
 if [ -e removed ] && [ ! -s kernel/filter.KIWI_PUBLIC ] && [ ! -e closed ]; then date +%s%N > closed; fi
 """)
         self.assertEqual(self.start(d)[0], "open", self.said)
-        self.assertIn("-j KIWI_SHUT", (d / "initial").read_text())
         self.assertTrue((d / "lookup").exists())
         self.assertIn("-j ACCEPT", (d / "before").read_text())
         self.assertEqual(self.chain(d, "KIWI_PUBLIC"), [])
         elapsed = (int((d / "closed").read_text()) - int((d / "removed").read_text())) / 1e9
         self.assertLessEqual(elapsed, 5)
+
+    def test_a_slow_name_keeps_nobody_at_home_out(self):
+        """A restart closed everything before it asked for the home's address: no machine there could unlock for as long as its DNS took."""
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, relay_names=["home.example"], unlock_public=self.PUBLIC)
+        (d / "bin/getent").write_text("""#!/bin/sh
+if [ -e again ] && [ ! -e seen ]; then touch seen; for c in FORWARD RELAY PUBLIC; do cp kernel/filter.KIWI_$c while.$c; done; fi
+exit 2
+""")
+        self.assertEqual(self.start(d, pause="exit 1")[0], "open", self.said)
+        before = {c: self.chain(d, "KIWI_" + c) for c in ("FORWARD", "RELAY", "PUBLIC")}
+        self.assertEqual(len(before["PUBLIC"]), 1)
+        (d / "again").write_text("")
+        self.assertEqual(self.start(d, pause="exit 1")[0], "open", self.said)
+        during = {c: (d / ("while." + c)).read_text().splitlines() for c in before}
+        self.assertEqual(during, dict(before, PUBLIC=[]))
+
+    def test_a_refused_rate_limit_is_tried_again(self):
+        """Refused once at the start, it was left out for good: the public ports stayed closed until somebody restarted the VPN server."""
+        d = self.folder(unlock_relay={"7500": CONTROL + ":7500"}, unlock_public=self.PUBLIC)
+        state, _ = self.start(d, refuse="kiwi_public", pause="""
+            [ "$(cat kernel/filter.KIWI_PUBLIC)" = "" ] || touch opened
+            [ -e opened ] && [ ! -e freed ] && touch early
+            case $1 in 20) cp firewall.state refused; : > refuse; touch freed ;; esac
+            [ $1 -lt 60 ]""")
+        self.assertIn("public-limit", (d / "refused").read_text())
+        self.assertFalse((d / "early").exists())                 # (closed until the limit stands)
+        self.assertEqual(state, "open", self.said)
+        self.assertEqual(len(self.chain(d, "KIWI_PUBLIC")), 1)
+        self.assertIn("kiwi_public", self.chain(d, "KIWI_PUBLIC")[0])
+        self.assertEqual(self.said.count("takes the rate limit"), 1, self.said)
 
     def test_a_public_port_closes_when_it_leaves_its_file(self):
         """kiwi-server takes it out when somebody switches it off, before any apply. The machines' gate is not touched by it."""
