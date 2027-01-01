@@ -3528,7 +3528,9 @@ nc_scan cloud
         self.assertEqual([d for d, _, files in os.walk(out) if name in files], [os.path.join(out, "quadlets")])
         unit = read(out, "quadlets/" + name).splitlines()
         self.assertIn("PodmanArgs=--pids-limit=700", unit)
-        self.assertIn("ExecStartPre=/usr/bin/mkdir -p /home/user/docker/kn-tang/infra-public", unit)       # (a restore of an older backup takes it away)
+        # (a restore of an older backup takes its folder away. Without the machines' one a disk is not mounted, and it makes none)
+        self.assertEqual([x for x in unit if x.startswith("ExecStartPre=") and "kn-tang" in x],
+                         ["ExecStartPre=/usr/bin/test -d /home/user/docker/kn-tang/infra", "ExecStartPre=/usr/bin/mkdir -p /home/user/docker/kn-tang/infra-public"])
         self.assertIn("PodmanArgs=--entrypoint=/bin/sh", unit)
         self.assertIn("Exec=/public.sh", unit)
 
