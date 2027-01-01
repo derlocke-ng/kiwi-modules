@@ -8385,9 +8385,9 @@ esac
         with open(fake, "w") as f:
             f.write('#!/bin/sh\nB=' + base + '\nk=$(echo "$*" | sed -n "s/.* kanidm //p")\n[ -n "$k" ] && echo "$k" >> $B/log\n'
                     'case "$k" in\n'
-                    '  "person get anna") echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/noid ] || echo "uuid: 0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
-                    '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired ;;\n'
-                    '  "person validity expire-at anna clear") rm -f $B/expired ;;\n'
+                    '  "person get anna") [ ! -f $B/away ] || exit 1; echo "---"; echo "displayname: anna"; echo "name: anna"; [ -f $B/noid ] || echo "uuid: 0b4f6c9e-1d2a-4c3b-8e5f-a1b2c3d4e5f6"; [ -f $B/expired ] && echo "account_expire: 1970-01-01T00:00:00Z" ;;\n'
+                    '  "person validity expire-at anna 1970-01-01T00:00:00+00:00") touch $B/expired; [ ! -f $B/cut ] || touch $B/away ;;\n'
+                    '  "person validity expire-at anna clear") rm -f $B/expired; [ ! -f $B/cut ] || touch $B/away ;;\n'
                     '  "person create staff-group "*|*"--mail taken@corp.example"|"person validity expire-at hugo "*) exit 1 ;;\n'
                     '  "person credential create-reset-token dora "*) echo "https://x/ui/reset?token=abc-1" ;;\n'
                     '  "group list -o json") echo \'[{"name": ["staff"], "member": ["anna@id.sh3.home"]}]\' ;;\n'
@@ -8444,6 +8444,11 @@ esac
         r, cmds = run("disable", "anna")
         self.assertEqual((r.returncode, [c for c in cmds if "expire-at" in c]), (4, []), r.stderr)
         os.remove(os.path.join(base, "noid"))
+        for op in ("disable", "enable"):                                      # (Kanidm gone before it was asked again: nothing is confirmed)
+            open(os.path.join(base, "cut"), "w").close()
+            r, cmds = run(op, "anna")
+            self.assertEqual((r.returncode, r.stdout, len([c for c in cmds if "expire-at" in c])), (4, "", 1), op)
+            os.remove(os.path.join(base, "cut")); os.remove(os.path.join(base, "away"))
         r, _cmds = run("disable", "nobody")
         self.assertEqual((r.returncode, r.stderr.strip()), (3, "accounts: no account nobody"))
         r, cmds = run("update", "anna", "Anna Berg", "anna.berg@corp.example")
