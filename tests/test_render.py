@@ -4694,6 +4694,18 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
             _out, cards = self._lan(name="lan%d" % bool(second), **({"master_b": second} if second else {}))
             self.assertIn("        ip daddr { %s } jump cards\n" % want, cards({"eth0": "card"}))
 
+    def test_the_address_the_lan_does_not_reach_is_the_one_the_machine_has(self):
+        """The one of its WireGuard config, as mesh.sh takes it, also when vpn_ip in the machine's file is another one."""
+        out, cards = self._lan(vpn_ip="10.8.0.99")
+        self.assertIn("        ip daddr { 10.8.0.1,10.8.0.7 } jump cards\n", cards({"eth0": "card"}))
+        with open(os.path.join(out, "kiwi/mesh/a.conf"), "r+") as f:       # (the second master's config has the same one)
+            text = f.read()
+            f.seek(0)
+            f.truncate()
+        with open(os.path.join(out, "kiwi/mesh/b.conf"), "w") as f:
+            f.write(text)
+        self.assertIn("        ip daddr { 10.8.0.1,10.8.0.7 } jump cards\n", cards({"eth0": "card"}))
+
     def test_an_apply_ends_with_an_error_without_the_units_a_machine_cannot_do_without(self):
         """kiwi-stack's Needed=yes (ks_units_missing): the machine's place on the VPN, what connects its tunnels and follows
         the masters, and a gateway's routes. Until mesh 0.6.1 an apply in which kn-mesh did not start warned and ended well."""
