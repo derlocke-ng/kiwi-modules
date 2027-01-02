@@ -213,6 +213,11 @@ class OffsiteRuns(unittest.TestCase):
         with open(rt, "w") as f:
             f.write(RCLONE)
         os.chmod(rt, 0o755)
+        # the day stays the one a test began on: midnight UTC may pass while it runs (GitHub, 2 Jan 2027: .gone had the new day's folder)
+        self.today = datetime.datetime.now(datetime.timezone.utc).date()
+        with open(os.path.join(self.fake, "date"), "w") as f:
+            f.write('#!/bin/sh\n[ "$*" != "-u +%%F" ] || { echo %s; exit; }\nexec %s "$@"\n' % (self.today, shutil.which("date")))
+        os.chmod(os.path.join(self.fake, "date"), 0o755)
         node = {k: v for k, v in SH3["node"].items() if k in ("vpn_ip", "vpn-client", "reverse-proxy", "pub_iface")}
         node["modules"] = ["vpn-client", "reverse-proxy", "backup-server"]
         node["docker_dir"] = os.path.join(self.tmp, "docker")
@@ -476,7 +481,7 @@ elif cmd == "lsf":'''))
         self.assertFalse(os.path.exists(self.fake + "/log"))
 
     def test_what_was_pruned_here_stays_there_for_a_month(self):
-        today = datetime.datetime.now(datetime.timezone.utc).date()
+        today = self.today
         self.store("sh3.home", list("abcdefgh"))
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual((self.held("sh3.home"), self.good()), (list("abcdefgh"), True))
@@ -523,7 +528,7 @@ elif cmd == "lsf":'''))
             f.write(re.sub(r"^data=[^;\n]*", "data=" + link + "/", script, count=1, flags=re.M))
         self.assertEqual(self.copy(), 0, self.said)
         self.assertEqual(self.held("sh3.home"), list("bcd"))
-        today = datetime.datetime.now(datetime.timezone.utc).date()
+        today = self.today
         self.assertEqual(self.held("sh3.home", ".gone/%s" % today), ["a"])     # (only what this store had and lost)
 
     def test_the_first_night_deletes_nothing_without_a_list_of_an_earlier_one(self):
@@ -643,7 +648,7 @@ elif cmd == "lsf":'''))
         self.assertTrue(os.path.isfile(self.there + pack))
 
     def test_a_full_place_deletes_only_what_is_past_its_days(self):
-        today = datetime.datetime.now(datetime.timezone.utc).date()
+        today = self.today
         self.store("sh3.home", list("abcd"))
         self.store("m1.home", list("xy"))
         self.assertEqual(self.copy(), 0, self.said)
@@ -776,7 +781,7 @@ elif cmd == "lsf":'''))
         self.assertTrue(again and all("--max-duration" in ln for ln in again), again)
         with open(there) as f:
             self.assertEqual(f.read(), "a key")
-        gone = os.path.join(self.there, ".gone", str(datetime.datetime.now(datetime.timezone.utc).date()), key)
+        gone = os.path.join(self.there, ".gone", str(self.today), key)
         self.assertEqual(os.path.getsize(gone), 0)              # (kept for 30 days, as everything replaced there)
 
     def another(self, name, snapshots):
@@ -792,7 +797,7 @@ elif cmd == "lsf":'''))
     def test_a_new_history_that_is_not_in_the_copy_is_no_good_copy(self):
         """The copy left it out, both ways, and said "up to date" every night: that machine had no backup at another place any
         more, and nothing said so (22 Dec 2026, found with the move of a backup server)."""
-        today = datetime.datetime.now(datetime.timezone.utc).date()
+        today = self.today
         self.store("sh3.home", list("abcdefgh"))
         self.store("m1.home", list("xyz"))
         self.assertEqual(self.copy(), 0, self.said)
