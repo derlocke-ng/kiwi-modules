@@ -53,7 +53,16 @@ cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: brid
             case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
         done
     done
-    for n in "${list[@]}"; do if [[ $n =~ ^[a-zA-Z0-9._:@+-]+$ ]]; then echo "$n"; fi; done | LC_ALL=C sort
+    if [ -n "${list[*]}" ]; then printf '%s\n' "${list[@]}" | nameable | LC_ALL=C sort; fi
+}
+nameable() { # the names on stdin that nftables can take, in quotes; the kernel allows nearly every character
+    local n
+    while IFS= read -r n; do
+        case $n in
+            *[\"\\[:cntrl:]]*|*'*') echo "the card $n: nftables cannot take this name. Rename it, or its LAN gets into the VPN" >&2 ;;
+            *) printf '%s\n' "$n" ;;
+        esac
+    done
 }
 field() {   # SECTION KEY FILE: a value of the config
     awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
@@ -708,10 +717,11 @@ N
         fi
         pc_sets || { pc_none; return 1; }
     }
-    cards_seen=''
+    cards_said='' cards_seen=-
     cards_look() {  # a bridge, bond or VLAN made since: its LAN gets no way into the VPN either (vpn-ports.sh)
-        local now; now=$(cards)
-        if [ "$now" != "$cards_seen" ] && /bin/bash "${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}" cards 2>/dev/null; then cards_seen=$now; fi
+        local now said=''; now=$(cards 2>/dev/null)
+        if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}" cards 2>&1); then cards_seen=$now; fi
+        if [ -n "$said" ] && [ "$said" != "$cards_said" ]; then echo "$said" >&2; cards_said=$said; fi
     }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx

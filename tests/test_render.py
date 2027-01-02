@@ -4705,6 +4705,17 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
         run()
         self.assertEqual(read(self.tmp, "vpn-ports.nft"), early + beside)          # (once)
 
+    def test_every_name_of_a_card_that_nftables_can_take(self):
+        """The kernel lets a bridge be called nearly anything. What cannot be written for nftables is said, never left out in
+        silence, and no name is taken for a pattern."""
+        out, cards = self._lan()
+        text = cards({"eth0": "card br~#&,ü", "br~#&,ü": "b?", "b?": "", "eth1": "card br*", "br*": "", "eth2": 'card q"q', 'q"q': "", "bx": ""})
+        self.assertEqual(self._names(text), '"-", "b?", "br~#&,ü", "eth0", "eth1", "eth2"')
+        self.assertEqual(self.said.count("nftables cannot take this name"), 2, self.said)
+        self.assertEqual(self._names(cards("nft")), '"-", "b?", "br~#&,ü", "eth0", "eth1", "eth2"')
+        self.assertIn('{ "-", "b?" }', cards("cards", {"b?": "card"}))
+        self.assertEqual(self._names(read(self.tmp, "vpn-ports.nft")), '"-", "b?"')
+
     def test_the_masters_addresses_count_for_the_lan_as_well(self):
         """While a master is away mesh.sh hands the questions for its DNS server to the other one: for the machine, its virtual machines
         and its containers, and not for its LAN. (tests/netns/vpn-lan.sh has it with the watch and packets.)"""

@@ -174,7 +174,7 @@ keep() {    # RULES: what loaded last, for a start without the stack's folder, o
 # mesh.sh has the list renewed when it changes (`vpn-ports.sh cards`; `cards keep`: those of the last time stay listed)
 sys=${KIWI_MESH_SYS:-/sys/class/net}
 {% include 'mesh/cards.sh.j2' %}
-known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"'; }
+known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"' | nameable 2>/dev/null; }
 names=$(cards)
 # (at a start not every card is there yet)
 case "${1:-} ${2:-}" in "nft "*|"cards keep") names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u) ;; esac

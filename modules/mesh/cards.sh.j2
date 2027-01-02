@@ -10,6 +10,15 @@ cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: brid
             case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
         done
     done
-    for n in "${list[@]}"; do if [[ $n =~ ^[a-zA-Z0-9._:@+-]+$ ]]; then echo "$n"; fi; done | LC_ALL=C sort
+    if [ -n "${list[*]}" ]; then printf '%s\n' "${list[@]}" | nameable | LC_ALL=C sort; fi
+}
+nameable() { # the names on stdin that nftables can take, in quotes; the kernel allows nearly every character
+    local n
+    while IFS= read -r n; do
+        case $n in
+            *[\"\\[:cntrl:]]*|*'*') echo "the card $n: nftables cannot take this name. Rename it, or its LAN gets into the VPN" >&2 ;;
+            *) printf '%s\n' "$n" ;;
+        esac
+    done
 }
 {% endraw %}

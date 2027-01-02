@@ -708,10 +708,11 @@ N
         pc_sets || { pc_none; return 1; }
     }
 {% if not gateway %}
-    cards_seen=''
+    cards_said='' cards_seen=-
     cards_look() {  # a bridge, bond or VLAN made since: its LAN gets no way into the VPN either (vpn-ports.sh)
-        local now; now=$(cards)
-        if [ "$now" != "$cards_seen" ] && /bin/bash "${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}" cards 2>/dev/null; then cards_seen=$now; fi
+        local now said=''; now=$(cards 2>/dev/null)
+        if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}" cards 2>&1); then cards_seen=$now; fi
+        if [ -n "$said" ] && [ "$said" != "$cards_said" ]; then echo "$said" >&2; cards_said=$said; fi
     }
 {% endif %}
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
