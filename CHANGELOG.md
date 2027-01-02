@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.259.1 — Accounts name the account's id
 
 - **Accounts 1.10.10** names the account's id with each reset link and each login, read under the same lock. Kiwi Server uses it to tell the right person
   about a reset link, also when two accounts had one name after each other.
