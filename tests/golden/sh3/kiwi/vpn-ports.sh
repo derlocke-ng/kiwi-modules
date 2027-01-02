@@ -255,7 +255,9 @@ names=$(cards)
 if [ "${1:-}" = nft ]; then names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u); fi
 # ("-" is no card: nftables takes no empty list)
 list="\"-\"$(printf '%s\n' "$names" | sed '/^-\{0,1\}$/d; s/.*/, "&"/' | tr -d '\n')"
-at=$(for x in 10.8.0.25; do
+# The machine's VPN address, and the masters' own: while one of them is away, questions for its DNS server go to the other one
+# (mesh.sh), for the machine, its virtual machines and its containers only
+at=$(for x in 10.8.0.25 10.8.0.1 ''; do
     if [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then echo "$x"; fi; done | LC_ALL=C sort -u | paste -sd ,)
 at=${at:+"ip daddr { $at } jump cards"}
 types='

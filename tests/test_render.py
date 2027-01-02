@@ -4687,6 +4687,13 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
         run()
         self.assertEqual(read(self.tmp, "vpn-ports.nft"), early + beside)          # (once)
 
+    def test_the_masters_addresses_count_for_the_lan_as_well(self):
+        """While a master is away mesh.sh hands the questions for its DNS server to the other one: for the machine, its virtual machines
+        and its containers, and not for its LAN. (tests/netns/vpn-lan.sh has it with the watch and packets.)"""
+        for second, want in ((None, "10.8.0.1,10.8.0.7"), ("10.8.0.2", "10.8.0.1,10.8.0.2,10.8.0.7")):
+            _out, cards = self._lan(name="lan%d" % bool(second), **({"master_b": second} if second else {}))
+            self.assertIn("        ip daddr { %s } jump cards\n" % want, cards({"eth0": "card"}))
+
     def test_an_apply_ends_with_an_error_without_the_units_a_machine_cannot_do_without(self):
         """kiwi-stack's Needed=yes (ks_units_missing): the machine's place on the VPN, what connects its tunnels and follows
         the masters, and a gateway's routes. Until mesh 0.6.1 an apply in which kn-mesh did not start warned and ended well."""
