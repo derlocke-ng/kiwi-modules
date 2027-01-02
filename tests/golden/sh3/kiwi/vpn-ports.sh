@@ -264,7 +264,7 @@ nameable() { # the names on stdin that nftables can take, in quotes; the kernel 
         esac
     done
 }
-known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"' | nameable 2>/dev/null; }
+known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"' | nameable 2>/dev/null || true; }
 names=$(cards)
 # (at a start not every card is there yet)
 case "${1:-} ${2:-}" in "nft "*|"cards keep") names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u) ;; esac
@@ -272,9 +272,9 @@ case "${1:-} ${2:-}" in "nft "*|"cards keep") names=$(printf '%s\n' "$names" "$(
 list="\"-\"$(printf '%s\n' "$names" | sed '/^-\{0,1\}$/d; s/.*/, "&"/' | tr -d '\n')"
 # The machine's VPN address as mesh.sh has it from the masters' configs, and the masters' own: while one of them is away, questions
 # for its DNS server go to the other one (mesh.sh), for the machine, its virtual machines and its containers only
-own() { awk -F '[ \t=,/]+' '/^\[/ {i = $0 == "[Interface]"} i && $1 == "Address" {print $2; exit}' "$1" 2>/dev/null; }
+own() { awk -F '[ \t=,/]+' '/^\[/ {i = $0 == "[Interface]"} {sub(/^[ \t]+/, "")} i && $1 == "Address" {for (n = 2; n <= NF; n++) print $n}' "$1" 2>/dev/null; }
 mesh=${KIWI_MESH_DIR:-${BASH_SOURCE%/*}/mesh}
-at=$(for x in "$(own "$mesh/a.conf")" "$(own "$mesh/b.conf")" 10.8.0.1 ''; do
+at=$(for x in $(own "$mesh/a.conf") $(own "$mesh/b.conf") 10.8.0.1 ''; do
     if [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then echo "$x"; fi; done | LC_ALL=C sort -u | paste -sd ,)
 at=${at:+"ip daddr { $at } jump cards"}
 # (an interface's type: Linux 5.1 and nftables 0.9.1. Without it a new card is closed when it is listed)

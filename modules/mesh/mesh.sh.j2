@@ -719,11 +719,12 @@ N
 {% if not gateway %}
         else
             if (( ports_looks < 30 )); then keep=keep; ports_looks=$(( ports_looks + 1 )); fi
-            now="$keep $(cards 2>/dev/null)"
+            now="$keep $(cards 2>&1)"       # (with what it warns of: a name nftables cannot take)
             if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "$ports" cards $keep 2>&1); then cards_seen=$now; fi
 {% endif %}
         fi
-        if [ -n "$said" ] && [ "$said" != "$ports_said" ]; then echo "$said" >&2; ports_said=$said; fi
+        [ -z "$said" ] || [ "$said" = "$ports_said" ] || echo "$said" >&2
+        ports_said=$said
     }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx

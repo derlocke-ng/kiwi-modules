@@ -4763,6 +4763,22 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
             self._watch(out, t, looks, {"nft": "exit 0"}, KIWI_VPN_PORTS=ports)
             self.assertEqual(read(t, "asked").splitlines(), asked, looks)
 
+    def test_a_later_bridge_with_a_name_for_nobody_is_told(self):
+        """nftables cannot take its name, so the list stays as it is: the watch has it said all the same, once."""
+        out, _cards = self._lan()
+        t = os.path.join(self.tmp, "odd")
+        os.makedirs(os.path.join(t, "sys", "eth9", "device"))
+        ports = os.path.join(t, "ports.sh")
+        with open(ports, "w") as f:
+            f.write('echo "$*" >> "$T/asked"; [ ! -e "$T/sys/br*" ] || echo "the card br*: not this name" >&2\n')
+        with open(os.path.join(t, "at.5"), "w") as f:
+            f.write('#!/bin/bash\nmkdir "$T/sys/br*" "$T/sys/eth9/upper_br*"\n')
+        os.chmod(os.path.join(t, "at.5"), 0o755)
+        with self.assertRaises(AssertionError) as e:        # (_watch wants nothing on stderr)
+            self._watch(out, t, 12, {}, KIWI_VPN_PORTS=ports)
+        self.assertEqual(str(e.exception).count("\n- the card br*: not this name"), 1, str(e.exception))
+        self.assertEqual(read(t, "asked").splitlines(), ["cards keep"] * 2)
+
     def test_every_name_of_a_card_that_nftables_can_take(self):
         """The kernel lets a bridge be called nearly anything. What cannot be written for nftables is said, never left out in
         silence, and no name is taken for a pattern."""
@@ -4792,6 +4808,10 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
         with open(os.path.join(out, "kiwi/mesh/b.conf"), "w") as f:
             f.write(text)
         self.assertIn("        ip daddr { 10.8.0.1,10.8.0.7 } jump cards\n", cards({"eth0": "card"}))
+        for name, line in (("a", "  Address = fd00:9::7/128, 10.8.0.8/32"), ("b", "Address=10.8.0.9/32,fd00:9::9/128")):     # (written by hand)
+            with open(os.path.join(out, "kiwi/mesh/%s.conf" % name), "w") as f:
+                f.write(re.sub(r"(?m)^Address.*$", line, text))
+        self.assertIn("        ip daddr { 10.8.0.1,10.8.0.8,10.8.0.9 } jump cards\n", cards({"eth0": "card"}))
 
     def test_an_nftables_that_knows_no_types_of_interfaces(self):
         """`meta iifkind` needs Linux 5.1 and nftables 0.9.1: without it the apply works, and a new card is closed when it is listed."""
