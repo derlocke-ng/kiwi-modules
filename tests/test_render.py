@@ -4311,8 +4311,9 @@ esac
             command = ["bash", "-c", "\n".join(x[5:] for x in unit.splitlines() if x.startswith("Gone=")).replace("/var/lib/kiwi-mesh", self.tmp)]
         else:
             command = ["bash", os.path.join(out, "kiwi/vpn-ports.sh")]
-        r = subprocess.run(command, text=True, capture_output=True, timeout=12, env=dict(os.environ, D=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"],
-                           KIWI_VPN_PORTS_LAST=os.path.join(self.tmp, "vpn-ports.nft"), **env))
+        r = subprocess.run(command, text=True, capture_output=True, timeout=12, env=dict(dict(os.environ, D=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"],
+                           KIWI_MESH_SYS=os.path.join(self.tmp, "sys"),      # (never this computer's own cards)
+                           KIWI_VPN_PORTS_LAST=os.path.join(self.tmp, "vpn-ports.nft")), **env))
         self.assertEqual(r.returncode, int(env.get("NFT_FAIL", 0)), r.stderr)
         return r.stderr
 
