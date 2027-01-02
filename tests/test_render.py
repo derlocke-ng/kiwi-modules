@@ -4656,6 +4656,24 @@ esac
         for f in ("kiwi/vpn-ports.sh", "kiwi/mesh.sh"):
             self.assertNotRegex(read(gateway, f), r"cards\(\)|set cards|chain way|@cards|cards keep", f)
 
+    def test_the_cards_of_the_last_time_stay_until_the_watch_looks(self):
+        """A bridge, bond or VLAN may come up long after the VPN's start, which waits for the clock for up to a minute and a half: until
+        the watch's first look the names of the last time stay, and every ten seconds the new ones come to them."""
+        out, cards = self._lan()
+        cards({"eth0": "card br0", "br0": ""})
+        self.assertIn('{ "-", "br0", "eth0", "eth1" }', cards("cards", "keep", {"eth0": "card", "eth1": "card"}))
+        self.assertEqual(self._names(read(self.tmp, "vpn-ports.nft")), '"-", "br0", "eth0", "eth1"')
+        self.assertIn('{ "-", "eth0" }', cards("cards", {"eth0": "card"}))
+        t = os.path.join(self.tmp, "clock-run")
+        os.makedirs(t)
+        ports = os.path.join(t, "ports.sh")
+        with open(ports, "w") as f:
+            f.write('echo "$*" >> "$T/asked"\n')
+        self._run_mesh(out, t, {"timedatectl": "echo no", "sleep": "exit 0"}, KIWI_MESH_CLOCK_WAIT="25", KIWI_VPN_PORTS=ports)
+        self.assertEqual(read(t, "asked").splitlines(), ["cards keep"] * 3)        # (its start, then with 20 and with 10 s left)
+        mesh = read(out, "kiwi/mesh.sh")
+        self.assertLess(mesh.index("\nnew_cards\n"), mesh.index("\none a\n"))
+
     def test_rules_that_stay_get_those_for_the_lan(self):
         """The first apply of this version whose rules do not load: what an earlier one loaded stays, and knows nothing of the
         LAN. Its chains go beside it, also in the file for the next start, and the apply says it when that fails too."""

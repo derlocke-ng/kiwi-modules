@@ -171,13 +171,13 @@ keep() {    # RULES: what loaded last, for a start without the stack's folder, o
 # Only a gateway node (the gateway app) carries its LAN into the VPN. On every other machine what comes in by a card of its own
 # ends there: it neither goes on into the VPN nor reaches the machine at its VPN address. The machine, its virtual machines and
 # its containers use the VPN as before. The cards are known by name; a physical one that appears later by its missing type.
-# mesh.sh has the list renewed when it changes (`vpn-ports.sh cards`)
+# mesh.sh has the list renewed when it changes (`vpn-ports.sh cards`; `cards keep`: those of the last time stay listed)
 sys=${KIWI_MESH_SYS:-/sys/class/net}
 {% include 'mesh/cards.sh.j2' %}
 known() { sed -n 's/^ *elements = {\(.*\)} # cards$/\1/p' "$last" 2>/dev/null | grep -o '"[^"]*"' | tr -d '"'; }
 names=$(cards)
-# (at boot the cards may not be there yet: those of the last time count as well)
-if [ "${1:-}" = nft ]; then names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u); fi
+# (at a start not every card is there yet)
+case "${1:-} ${2:-}" in "nft "*|"cards keep") names=$(printf '%s\n' "$names" "$(known)" | LC_ALL=C sort -u) ;; esac
 # ("-" is no card: nftables takes no empty list)
 list="\"-\"$(printf '%s\n' "$names" | sed '/^-\{0,1\}$/d; s/.*/, "&"/' | tr -d '\n')"
 # The machine's VPN address as mesh.sh has it from the masters' configs, and the masters' own: while one of them is away, questions

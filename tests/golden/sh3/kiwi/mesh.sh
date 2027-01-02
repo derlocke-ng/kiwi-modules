@@ -1119,8 +1119,9 @@ N
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
 if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" nft || true; fi
 mkdir -p "$net"
-# (the machine's cards are all there now, which at boot they were not: nothing of its LAN goes into the VPN)
-if [ -r "$ports" ] && command -v nft >/dev/null 2>&1; then /bin/bash "$ports" cards || true; fi
+# (a card, bridge, bond or VLAN that was not there at boot. One may still come: those of the last time stay listed until the watch looks)
+new_cards() { if [ -r "$ports" ] && command -v nft >/dev/null 2>&1; then /bin/bash "$ports" cards keep || true; fi; }
+new_cards
 one a
 one b
 # NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd, and kiwi-mesh-site to the watch
@@ -1161,6 +1162,7 @@ if command -v wg >/dev/null 2>&1; then
     if [ ! -e "$clock" ]; then
         for (( n = ${KIWI_MESH_CLOCK_WAIT:-90}; n > 0; n-- )); do
             [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" != yes ] || break
+            (( n % 10 )) || new_cards
             sleep 1
         done
         [ "$n" -gt 0 ] || echo "mesh: the clock is not synchronized yet: going on"
