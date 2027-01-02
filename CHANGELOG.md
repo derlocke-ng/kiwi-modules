@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Files (Nextcloud) 2.10.1** sees each device's own address again. Since an update of Nextcloud's web server image every device counted as
+  127.0.0.1: one with an old app password locked the sync clients of everybody out, and the log named nobody.
+
 ## 0.259.1 — Accounts name the account's id
 
 - **Accounts 1.10.10** names the account's id with each reset link and each login, read under the same lock. Kiwi Server uses it to tell the right person

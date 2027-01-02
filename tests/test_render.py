@@ -9966,6 +9966,27 @@ exec 3>&1
         self.assertIn("process_control_timeout = 120", before)
         self.assertIn("stop-timeout = 130", before)
 
+    def test_nextclouds_web_server_hands_on_the_address_nginx_saw(self):
+        """The image's Caddyfile takes X-Real-IP away since late 2026: every person was 127.0.0.1, and the refused logins of one device
+        (an old app password) shut the sync clients of everybody out (429, a VM, 2 Jan 2027)."""
+        out = self.render("sh3-address", json.loads(json.dumps(SH3)))
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        for d in ("dinit.d", "bin"):
+            os.makedirs(os.path.join(tmp, d))
+        with open(os.path.join(tmp, "bin", "dinit"), "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(os.path.join(tmp, "bin", "dinit"), 0o755)
+        caddy = ("{\n\tservers {\n\t\ttrusted_proxies static private_ranges 100.64.0.0/10\n\t}\n}\n\nhttp://cloud.example.org:11000 {\n"
+                 "\theader {\n\t\t-Server\n\t}\n%s\trequest_header -Forwarded\n\trequest_header -X-Forwarded-Prefix\n}\n")
+        with open(os.path.join(tmp, "Caddyfile"), "w") as f:
+            f.write(caddy % "\trequest_header -X-Real-IP\n")
+        script = read(out, "nextcloud-aio-apache/kiwi-start.sh").replace("/tmp/", tmp + "/").replace("/etc/dinit.d", tmp + "/dinit.d")
+        for _ in range(2):                      # (a second start finds nothing to take out)
+            r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, env=dict(os.environ, PATH=tmp + "/bin:" + os.environ["PATH"]))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(read(tmp, "Caddyfile"), caddy % "")
+
     def test_nextclouds_database_gets_its_settings_back_after_a_power_cut(self):
         out = self.render("sh3-dbguard", json.loads(json.dumps(SH3)))
         with open(os.path.join(out, "docker-compose.yml")) as f:
