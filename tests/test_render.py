@@ -4780,6 +4780,16 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
             f.write(text)
         self.assertIn("        ip daddr { 10.8.0.1,10.8.0.7 } jump cards\n", cards({"eth0": "card"}))
 
+    def test_an_nftables_that_knows_no_types_of_interfaces(self):
+        """`meta iifkind` needs Linux 5.1 and nftables 0.9.1: without it the apply works, and a new card is closed when it is listed."""
+        _out, cards = self._lan()
+        text = cards({"eth0": "card"})
+        self.assertIn('        meta iifkind != "none" accept\n        counter drop\n', text)
+        old = cards({"eth0": "card"}, NFT_OLD="1")
+        self.assertEqual(self.said, "")
+        self.assertNotIn("iifkind", old)
+        self.assertEqual(old, re.sub(r"(?s)\n        # every other one has a type.*?\n        counter drop", "", text))
+
     def test_an_apply_ends_with_an_error_without_the_units_a_machine_cannot_do_without(self):
         """kiwi-stack's Needed=yes (ks_units_missing): the machine's place on the VPN, what connects its tunnels and follows
         the masters, and a gateway's routes. Until mesh 0.6.1 an apply in which kn-mesh did not start warned and ended well."""

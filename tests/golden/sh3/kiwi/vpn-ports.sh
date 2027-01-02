@@ -277,13 +277,15 @@ mesh=${KIWI_MESH_DIR:-${BASH_SOURCE%/*}/mesh}
 at=$(for x in "$(own "$mesh/a.conf")" "$(own "$mesh/b.conf")" 10.8.0.1 ''; do
     if [[ $x =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then echo "$x"; fi; done | LC_ALL=C sort -u | paste -sd ,)
 at=${at:+"ip daddr { $at } jump cards"}
-types='
+# (an interface's type: Linux 5.1 and nftables 0.9.1. Without it a new card is closed when it is listed)
+types=''
+if echo 'table inet kiwi_probe { chain c { meta iifkind "none" accept; }; }' | nft -c -f - >/dev/null 2>&1; then types='
         # every other one has a type (bridge, veth, tun, wireguard), except these
         iifname "lo" accept
         iifname "vmnet*" accept
         iifname "vboxnet*" accept
         meta iifkind != "none" accept
-        counter drop'
+        counter drop'; fi
 lan="table inet kiwi_vpn_ports {
     set cards {
         type ifname
