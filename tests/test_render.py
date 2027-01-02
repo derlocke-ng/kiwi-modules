@@ -3974,7 +3974,8 @@ nc_scan cloud
                            env=dict(dict(os.environ, PATH=os.path.join(t, "bin") + ":" + path, T=t, KIWI_MESH_NETWORKD=net,
                                          KIWI_MESH_DIR=os.path.join(out, "kiwi", "mesh"), KIWI_MESH_CONF4=os.path.join(t, "conf4"),
                                          KIWI_MESH_CLOCK=os.path.join(t, "clock"), KIWI_MESH_AT=os.path.join(t, "standby"),
-                                         KIWI_MESH_CLOCK_WAIT="0", KIWI_MESH_LINK_WAIT="0"), **env))
+                                         KIWI_MESH_CLOCK_WAIT="0", KIWI_MESH_LINK_WAIT="0",
+                                         KIWI_VPN_PORTS=os.path.join(t, "no-ports")), **env))     # (its rules have tests of their own)
         self.assertEqual(r.returncode, code, r.stderr)
         self.said, self.printed = r.stderr, r.stdout
         return net
@@ -4604,6 +4605,47 @@ esac
         self.assertRegex(unit, r"(?m)^Before=network-pre.target kn-mesh.service kiwi-stack.service$")
         self.assertRegex(unit, r"(?m)^\[X-Kiwi\]\nNeeded=yes$")
         self.assertRegex(read(out, "host-units/kn-mesh.service"), r"(?m)^Wants=.*kn-vpn-ports.service$")
+
+    def test_only_a_gateway_node_carries_its_lan_into_the_vpn(self):
+        """Every other machine keeps its LAN out of the VPN, and off its own VPN address: by the names of its cards, which are
+        the physical ones and the VLANs, bonds and bridges on them, and not the bridges of its VMs and containers. At a start
+        the cards of the last time count as well. tests/netns/vpn-lan.sh has it with the kernel and packets."""
+        self._firewalld()
+        out = self.render("lan", self._ports_node("lan", "mesh"))
+        sysfs, last = os.path.join(self.tmp, "sys"), os.path.join(self.tmp, "vpn-ports.nft")
+        def cards(*args, **on):     # noqa: E306  ({interface: what is on it}; c: a card)
+            shutil.rmtree(sysfs, ignore_errors=True)
+            for name, uppers in on.items():
+                name = name.replace("__", ".")
+                os.makedirs(os.path.join(sysfs, name))
+                with open(os.path.join(sysfs, name, "uevent"), "w") as f:
+                    f.write("DEVTYPE=vxlan\n" if name.startswith("vx") else "INTERFACE=%s\n" % name)
+                for u in uppers.split():
+                    os.mkdir(os.path.join(sysfs, name, "device" if u == "card" else "upper_" + u))
+            r = subprocess.run(["bash", os.path.join(out, "kiwi/vpn-ports.sh"), *args], text=True, capture_output=True,
+                               env=dict(os.environ, D=self.tmp, PATH=self.tmp + ":" + os.environ["PATH"], KIWI_VPN_PORTS_LAST=last, KIWI_MESH_SYS=sysfs))
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return read(self.tmp, "nft.in")
+        names = lambda text: re.search(r"elements = \{ (.*) \} # cards", text).group(1)      # noqa: E731
+        all_of = dict(lo="", eth0="card br0", br0="br0.20", br0__20="", eth1="card bond0", eth2="card bond0", bond0="", vnet0="virbr0",
+                      virbr0="", veth1="knet-a", eth3="card vxlan1", vxlan1="", wg0="")
+        text = cards(**all_of)
+        self.assertEqual(names(text), '"-", "bond0", "br0", "br0.20", "eth0", "eth1", "eth2", "eth3"')
+        self.assertEqual(text, read(self.tmp, "vpn-ports.nft"))
+        self.assertIn("ip daddr 10.8.0.7 jump cards", text)
+        # the list alone is renewed when it changes, and the file for the next start with it
+        self.assertEqual(cards("cards", eth0="card", lo=""), "flush set inet kiwi_vpn_ports cards\nadd element inet kiwi_vpn_ports cards { \"-\", \"eth0\" }\n")
+        self.assertEqual(read(self.tmp, "vpn-ports.nft"), text.replace(names(text), '"-", "eth0"'))
+        self.assertEqual(names(cards("nft", lo="", eth9="card")), '"-", "eth0", "eth9"')
+        self.assertEqual(names(cards("nft")), '"-", "eth0", "eth9"')
+        self.assertEqual(names(cards()), '"-"')
+        # the watch renews it, and a start of the VPN before its interfaces are there
+        mesh = read(out, "kiwi/mesh.sh")
+        self.assertRegex(mesh, r"(?m)^            cards_look$")
+        self.assertLess(mesh.index('/bin/bash "$ports" cards || true'), mesh.index("\none a\n"))
+        gateway = self.render("lan-gw", self._mesh_gateway())
+        for f in ("kiwi/vpn-ports.sh", "kiwi/mesh.sh"):
+            self.assertNotRegex(read(gateway, f), r"cards\(\)|cards_look|set cards|chain way|@cards|ports\" cards", f)
 
     def test_an_apply_ends_with_an_error_without_the_units_a_machine_cannot_do_without(self):
         """kiwi-stack's Needed=yes (ks_units_missing): the machine's place on the VPN, what connects its tunnels and follows
@@ -6817,7 +6859,7 @@ class TestTheSiteAndTheVpnClient(unittest.TestCase):
         self.assertTrue(rules)
         self.assertTrue(all(x.startswith(("meta nfproto ipv4 ", "ip saddr ")) for x in rules), rules)
         self.assertIn("meta l4proto { icmp, ipv6-icmp } accept", chain)                       # the checks' ping stays
-        fallback = script.split("elif nft -f -")[1]
+        fallback = script.split("elif listed <<'N' | nft -f -")[1]
         self.assertIn("meta nfproto ipv4 tcp dport { 22, 2222 } accept", fallback)
 
 

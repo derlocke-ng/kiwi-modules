@@ -1,0 +1,15 @@
+{# Shared by mesh.sh and vpn-ports.sh: the cards behind which other computers are #}
+{% raw %}
+cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: bridges for VMs and containers only, tunnels
+    local x n i list=()
+    for x in "$sys"/*/device; do if [ -e "$x" ]; then x=${x%/device}; list+=("${x##*/}"); fi; done
+    for (( i = 0; i < ${#list[@]}; i++ )); do
+        for x in "$sys/${list[i]}"/upper_*; do
+            n=${x##*/upper_}
+            [ -e "$x" ] && [[ " ${list[*]} " != *" $n "* ]] || continue
+            case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
+        done
+    done
+    for n in "${list[@]}"; do if [[ $n =~ ^[a-zA-Z0-9._:@+-]+$ ]]; then echo "$n"; fi; done | LC_ALL=C sort
+}
+{% endraw %}

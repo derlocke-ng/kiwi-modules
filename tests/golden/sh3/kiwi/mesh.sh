@@ -42,6 +42,19 @@ SITE=kiwi-mesh-site
 near=${KIWI_MESH_NEAR:-/var/lib/kiwi-server/engine/site/peers}
 SITE_PORT=51830
 DIRECT=1
+
+cards() {   # the physical ones, and each VLAN, bond or bridge on one. Not: bridges for VMs and containers only, tunnels
+    local x n i list=()
+    for x in "$sys"/*/device; do if [ -e "$x" ]; then x=${x%/device}; list+=("${x##*/}"); fi; done
+    for (( i = 0; i < ${#list[@]}; i++ )); do
+        for x in "$sys/${list[i]}"/upper_*; do
+            n=${x##*/upper_}
+            [ -e "$x" ] && [[ " ${list[*]} " != *" $n "* ]] || continue
+            case $(cat "$sys/$n/uevent" 2>/dev/null) in *DEVTYPE=vxlan*) ;; *) list+=("$n") ;; esac
+        done
+    done
+    for n in "${list[@]}"; do if [[ $n =~ ^[a-zA-Z0-9._:@+-]+$ ]]; then echo "$n"; fi; done | LC_ALL=C sort
+}
 field() {   # SECTION KEY FILE: a value of the config
     awk -v s="[$1]" -v k="$2" '/^\[/ {in_s = ($0 == s)} in_s && $1 == k {sub(/^[^=]*=[ \t]*/, ""); print; exit}' "$3"
 }
@@ -695,6 +708,11 @@ N
         fi
         pc_sets || { pc_none; return 1; }
     }
+    cards_seen=''
+    cards_look() {  # a bridge, bond or VLAN made since: its LAN gets no way into the VPN either (vpn-ports.sh)
+        local now; now=$(cards)
+        if [ "$now" != "$cards_seen" ] && /bin/bash "${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}" cards 2>/dev/null; then cards_seen=$now; fi
+    }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx
         local -A now=()
@@ -898,6 +916,7 @@ N
             if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}${!n_left[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
             pc_quiet; dns_here; lan_ends
+            cards_look
         fi
         neighbours
         [ "$dns_said" != none ] || dns_here
@@ -1100,6 +1119,8 @@ N
 ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh}
 if [ -r "$ports" ] && command -v nft >/dev/null 2>&1 && ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then /bin/bash "$ports" nft || true; fi
 mkdir -p "$net"
+# (the machine's cards are all there now, which at boot they were not: nothing of its LAN goes into the VPN)
+if [ -r "$ports" ] && command -v nft >/dev/null 2>&1; then /bin/bash "$ports" cards || true; fi
 one a
 one b
 # NetworkManager (CoreOS, desktops) leaves these interfaces to systemd-networkd, and kiwi-mesh-site to the watch
