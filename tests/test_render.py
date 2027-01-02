@@ -4747,8 +4747,21 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
                 self.assertEqual(asked, ["nft"])
                 self.assertEqual(said.count("were gone: loaded again"), 1)
             else:
-                self.assertGreater(asked.count("cards"), 3)
+                self.assertGreater(asked.count("cards keep"), 3)
                 self.assertEqual(warned.count("\n- no cards today"), 1, warned)
+
+    def test_a_bridge_later_than_the_watch_stays_listed(self):
+        """A restart with the clock set: the watch looks before the bridge is up. Its name of the last time stays listed for the
+        watch's first five minutes; then the list is what the machine has, also when nothing changed."""
+        out, _cards = self._lan()
+        for looks, asked in ((20, ["cards keep"]), (36, ["cards keep", "cards"])):
+            t = os.path.join(self.tmp, "late-%d" % looks)
+            os.makedirs(t)
+            ports = os.path.join(t, "ports.sh")
+            with open(ports, "w") as f:
+                f.write('echo "$*" >> "$T/asked"\n')
+            self._watch(out, t, looks, {"nft": "exit 0"}, KIWI_VPN_PORTS=ports)
+            self.assertEqual(read(t, "asked").splitlines(), asked, looks)
 
     def test_every_name_of_a_card_that_nftables_can_take(self):
         """The kernel lets a bridge be called nearly anything. What cannot be written for nftables is said, never left out in

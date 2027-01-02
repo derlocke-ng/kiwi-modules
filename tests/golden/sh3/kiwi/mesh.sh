@@ -717,17 +717,19 @@ N
         fi
         pc_sets || { pc_none; return 1; }
     }
-    ports_said='' cards_seen=-
+    ports_said='' cards_seen=- ports_looks=0
     ports_look() {  # the rules of vpn-ports.sh: back when somebody took them away (`flush ruleset` of nftables.service), and with a
-        # bridge, bond or VLAN made since, whose LAN gets no way into the VPN either (not on a gateway node)
-        local ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh} now said=''
+        # bridge, bond or VLAN made since, whose LAN gets no way into the VPN either (not on a gateway node). Those of the last time stay
+        # listed for its first 30 looks, five minutes: after a restart a bridge may come up later than the watch
+        local ports=${KIWI_VPN_PORTS:-/home/user/docker/kiwi/vpn-ports.sh} now said='' keep=''
         [ -r "$ports" ] && command -v nft >/dev/null 2>&1 || return 0
         if ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then
             if said=$(/bin/bash "$ports" nft 2>&1); then echo "mesh: the rules for the ports open on the VPN were gone: loaded again"; fi
             cards_seen=-
         else
-            now=$(cards 2>/dev/null)
-            if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "$ports" cards 2>&1); then cards_seen=$now; fi
+            if (( ports_looks < 30 )); then keep=keep; ports_looks=$(( ports_looks + 1 )); fi
+            now="$keep $(cards 2>/dev/null)"
+            if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "$ports" cards $keep 2>&1); then cards_seen=$now; fi
         fi
         if [ -n "$said" ] && [ "$said" != "$ports_said" ]; then echo "$said" >&2; ports_said=$said; fi
     }
