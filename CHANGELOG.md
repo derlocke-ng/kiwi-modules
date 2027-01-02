@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.260.0 — Only a gateway node carries its LAN into the VPN
+
+- **WireGuard interfaces (mesh) 0.10.7: only a gateway node carries its LAN into the VPN.** On every other machine what comes in by a card of its own
+  neither goes on into the VPN nor reaches the machine at its VPN address. That counts for a VLAN, bond or bridge on a card as well. The machine itself,
+  its virtual machines and its containers use the VPN as before, and its apps answer at its LAN address as before. A router that sends the VPN
+  subnet to a machine needs the app Gateway there.
+- **The rules for the ports open on the VPN** are loaded after `nftables.service`, and again within ten seconds when its rules were flushed.
+- **Accounts 1.10.11, accounts-public 1.0.9**: the help of *Require 2FA* says what it means for an account that has only a password.
+
 ## 0.259.2 — Nextcloud sees each device's own address
 
 - **Files (Nextcloud) 2.10.1** sees each device's own address again. Since an update of Nextcloud's web server image every device counted as
