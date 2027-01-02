@@ -707,14 +707,22 @@ N
         fi
         pc_sets || { pc_none; return 1; }
     }
+    ports_said='' cards_seen=-
+    ports_look() {  # the rules of vpn-ports.sh: back when somebody took them away (`flush ruleset` of nftables.service), and with a
+        # bridge, bond or VLAN made since, whose LAN gets no way into the VPN either (not on a gateway node)
+        local ports=${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh} now said=''
+        [ -r "$ports" ] && command -v nft >/dev/null 2>&1 || return 0
+        if ! nft list table inet kiwi_vpn_ports >/dev/null 2>&1; then
+            if said=$(/bin/bash "$ports" nft 2>&1); then echo "mesh: the rules for the ports open on the VPN were gone: loaded again"; fi
+            cards_seen=-
 {% if not gateway %}
-    cards_said='' cards_seen=-
-    cards_look() {  # a bridge, bond or VLAN made since: its LAN gets no way into the VPN either (vpn-ports.sh)
-        local now said=''; now=$(cards 2>/dev/null)
-        if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "${KIWI_VPN_PORTS:-{{ docker_dir }}/kiwi/vpn-ports.sh}" cards 2>&1); then cards_seen=$now; fi
-        if [ -n "$said" ] && [ "$said" != "$cards_said" ]; then echo "$said" >&2; cards_said=$said; fi
-    }
+        else
+            now=$(cards 2>/dev/null)
+            if [ "$now" != "$cards_seen" ] && said=$(/bin/bash "$ports" cards 2>&1); then cards_seen=$now; fi
 {% endif %}
+        fi
+        if [ -n "$said" ] && [ "$said" != "$ports_said" ]; then echo "$said" >&2; ports_said=$said; fi
+    }
     pc_quiet() {    # a PC of which nothing came to kiwi-mesh-site for a minute is not there: through a master again
         local x pub rx
         local -A now=()
@@ -918,9 +926,7 @@ N
             if [ -n "$CARRIES" ] && [ -n "${!n_pc[*]}${!n_left[*]}" ] && ! home_rules; then pcs_count=0; fi       # (nor a PC here without its group's rules)
          # (somebody took the table away, and it does not come back)
             pc_quiet; dns_here; lan_ends
-{% if not gateway %}
-            cards_look
-{% endif %}
+            ports_look
         fi
         neighbours
         [ "$dns_said" != none ] || dns_here

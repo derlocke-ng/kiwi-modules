@@ -4722,6 +4722,34 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
         os.close(folder)
         self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("vpn-ports.nft")], ["vpn-ports.nft"])
 
+    def test_the_rules_come_back_after_nftables_own_service(self):
+        """nftables.service begins with `flush ruleset`: the VPN's ports are loaded after it, and the watch has them again when
+        somebody starts it later, on a gateway node too. What does not work it says once."""
+        out, _cards = self._lan()
+        gateway = self.render("flush-gw", self._mesh_gateway())
+        for at, n in ((out, 0), (gateway, 1)):
+            self.assertRegex(read(at, "host-units/kn-vpn-ports.service"), r"(?m)^After=nftables.service$")
+            t = os.path.join(self.tmp, "flush-%d" % n)
+            os.makedirs(t)
+            ports = os.path.join(t, "ports.sh")
+            with open(ports, "w") as f:
+                f.write('echo "$*" >> "$T/asked"; [ "$1" != nft ] || { : > "$T/there"; }; [ "$1" != cards ] || { echo "no cards today"; exit 1; }\n')
+            try:
+                _did, said = self._watch(at, t, 8, {"nft": '[ "$1 $2 $5" != "list table kiwi_vpn_ports" ] && [ "$1 $2 $4" != "list table kiwi_vpn_ports" ] || [ -e "$T/there" ]'},
+                                         KIWI_VPN_PORTS=ports)
+                warned = ""
+            except AssertionError as e:         # (_watch wants nothing on stderr: here the one line of a list that cannot be renewed)
+                said, warned = "", str(e)
+            asked = read(t, "asked").splitlines()
+            self.assertEqual(asked[0], "nft")
+            self.assertEqual(asked.count("nft"), 1)
+            if n:
+                self.assertEqual(asked, ["nft"])
+                self.assertEqual(said.count("were gone: loaded again"), 1)
+            else:
+                self.assertGreater(asked.count("cards"), 3)
+                self.assertEqual(warned.count("\n- no cards today"), 1, warned)
+
     def test_every_name_of_a_card_that_nftables_can_take(self):
         """The kernel lets a bridge be called nearly anything. What cannot be written for nftables is said, never left out in
         silence, and no name is taken for a pattern."""
