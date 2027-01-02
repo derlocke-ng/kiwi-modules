@@ -4705,6 +4705,23 @@ printf '%s\\n' "$text" > "$D/nft.in\"""")
         run()
         self.assertEqual(read(self.tmp, "vpn-ports.nft"), early + beside)          # (once)
 
+    def test_two_changes_of_the_vpns_ports_come_one_after_the_other(self):
+        """An apply and the watch: the second one reads the cards when the first one has written what it loaded. The firewalls'
+        lock on the same folder is taken after this one is given back; whoever waits too long goes on without it."""
+        import fcntl
+        out, cards = self._lan()
+        self._run_ports(out, KIWI_VPN_PORTS_LOCK=self.tmp, KIWI_VPN_PORTS_WAIT="1")      # (with firewalld, in the folder set_ports locks)
+        self.assertTrue(read(self.tmp, "rules"))
+        folder = os.open(self.tmp, os.O_RDONLY)
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        began = time.monotonic()
+        text = cards("nft", {"eth0": "card"}, KIWI_VPN_PORTS_WAIT="1")
+        self.assertGreaterEqual(time.monotonic() - began, 1)
+        self.assertEqual(self._names(text), '"-", "eth0"')
+        self.assertIn("going on beside it", self.said)
+        os.close(folder)
+        self.assertEqual([x for x in os.listdir(self.tmp) if x.startswith("vpn-ports.nft")], ["vpn-ports.nft"])
+
     def test_every_name_of_a_card_that_nftables_can_take(self):
         """The kernel lets a bridge be called nearly anything. What cannot be written for nftables is said, never left out in
         silence, and no name is taken for a pattern."""

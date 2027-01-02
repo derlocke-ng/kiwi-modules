@@ -167,6 +167,12 @@ keep() {    # RULES: what loaded last, for a start without the stack's folder, o
     { mkdir -p "${last%/*}" && new=$(mktemp "$last.XXXXXX") && printf '%s\n' "$1" > "$new" && sync "$new" && mv -f "$new" "$last" && sync "${last%/*}"; } \
         || { [ -z "$new" ] || rm -f "$new"; echo "the ports open on the VPN: they are in force, and could not be kept as the last good ones" >&2; }
 }
+# One at a time: an apply, the VPN's start and its watch read the cards, load and write $last. The firewalls' own lock (set_ports) is
+# taken after this one is given back. Whoever waits too long goes on without it: no reason to have no rules
+lock=${KIWI_VPN_PORTS_LOCK:-/run/kiwi-mesh}
+if mkdir -p "$lock" 2>/dev/null && { exec 9<"$lock"; } 2>/dev/null; then
+    flock -w "${KIWI_VPN_PORTS_WAIT:-20}" 9 || echo "the ports open on the VPN: another change of them takes long: going on beside it" >&2
+fi
 {% if closed %}
 # Only a gateway node (the gateway app) carries its LAN into the VPN. On every other machine what comes in by a card of its own
 # ends there: it neither goes on into the VPN nor reaches the machine at its VPN address. The machine, its virtual machines and
@@ -295,6 +301,7 @@ if load "$rules"; then
     if [ "$rules" != "$(cat "$last" 2>/dev/null)" ]; then
         keep "$rules"
     fi
+    { exec 9<&-; } 2>/dev/null || true
     if [ "${1:-}" != nft ]; then open_ports; fi
     exit 0
 fi
