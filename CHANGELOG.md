@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.259.2 — Nextcloud sees each device's own address
 
 - **Files (Nextcloud) 2.10.1** sees each device's own address again. Since an update of Nextcloud's web server image every device counted as
   127.0.0.1: one with an old app password locked the sync clients of everybody out, and the log named nobody.
